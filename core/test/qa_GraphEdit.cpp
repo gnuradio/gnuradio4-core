@@ -1454,8 +1454,6 @@ const boost::ut::suite<"graph editing"> graphEditTests = [] {
         expect(!stage.out.isConnected()) << "the sink still reads the replaced block's ring";
         for (const gr::Edge& edge : flow.edges()) {
             expect(edge.sourceBlock() != oldBlock && edge.destinationBlock() != oldBlock) << std::format("{}", edge) << ": the edge names the replaced block";
-            expect(edge._sourcePort == edge.sourceBlock()->dynamicOutputPort("out").value()) << std::format("{}", edge) << ": the edge names another source port";
-            expect(edge._destinationPort == edge.destinationBlock()->dynamicInputPort("in").value()) << std::format("{}", edge) << ": the edge names another destination port";
         }
 
         oldBlock.reset();
@@ -1634,6 +1632,24 @@ const boost::ut::suite<"graph editing"> graphEditTests = [] {
         expect(inner.connectPendingEdges());
 
         expect(eq(producer.out.nReaders(), 2UZ)) << "the boundary split the fan-out across two buffers, so one consumer starves";
+    };
+
+    "an edge from an exported output reports its port's readers after later exports grow the subgraph's port list"_test = [] {
+        gr::Graph                             flow;
+        auto                                  wrapper  = std::make_shared<gr::GraphWrapper<gr::Graph>>();
+        auto&                                 inner    = *wrapper->graph();
+        auto&                                 producer = inner.emplaceBlock<qa_edit::Source>();
+        const std::shared_ptr<gr::BlockModel> subgraph = flow.addBlock(wrapper);
+        expect(fatal(wrapper->exportPort(true, producer.unique_name, gr::PortDirection::OUTPUT, "out", "first").has_value()));
+        std::ignore = flow.emplaceBlock<qa_edit::Sink>();
+        expect(fatal(flow.connect(subgraph, gr::PortDefinition{"first"}, flow.blocks()[1], gr::PortDefinition{"in"}).has_value()));
+        expect(fatal(flow.connectPendingEdges()));
+
+        for (std::size_t i = 1UZ; i <= 16UZ; ++i) {
+            auto& later = inner.emplaceBlock<qa_edit::Source>();
+            expect(fatal(wrapper->exportPort(true, later.unique_name, gr::PortDirection::OUTPUT, "out", std::format("later{}", i)).has_value()));
+        }
+        expect(eq(flow.edges()[0].nReaders(), 1UZ)) << "the edge reports the one reader of its own port";
     };
 
     "an unconnected optional output is sized with its connected sibling"_test = [] {

@@ -39,8 +39,9 @@
 // reads it from a plugin's scheduler. BlockModel::requestFinish() adds a virtual
 // entry and Block stores its cooperative finish flag. The scheduler drain virtual
 // interface requires matching plugins to be rebuilt.
-// Composition appends two scheduler virtual entries beyond cooperative finish.
-#define GR_PLUGIN_CURRENT_ABI_VERSION 15
+// Composition appends two scheduler virtual entries beyond cooperative finish. The layout of `gr::Edge` is
+// part of the plugin ABI: `BlockModel::edges()` returns a block group's `gr::Edge` records across the boundary.
+#define GR_PLUGIN_CURRENT_ABI_VERSION 16
 
 namespace gr {
 
