@@ -16,7 +16,7 @@ GR4's high-performance signal processing needs dense N-dimensional storage with:
 
 Tensor<float>              dynamic{{3, 4}};       // 3×4, heap (PMR)
 Tensor<float, 3, 4>        fixed;                 // 3×4, stack (no allocation)
-Tensor<float, dyn, 4>      semi{{3}};             // 3 rows dynamic, 4 cols fixed
+Tensor<float, std::dynamic_extent, 4> semi({3, 4}); // 3 rows dynamic, 4 cols fixed
 TensorView<float>          view{tensor};          // mutable non-owning view
 TensorView<const float>    cview{tensor};         // const non-owning view (read-only)
 ```
@@ -33,18 +33,18 @@ Tensor<float, 2, 3> c;                            // stack-allocated 2×3
 Tensor<float, 2, 3> d{1,2,3,4,5,6};               // with initialiser
 
 // semi-static — mix of compile-time and runtime extents
-Tensor<float, std::dynamic_extent, 4> e{{3}};    // 3 rows dynamic, 4 cols fixed
+Tensor<float, std::dynamic_extent, 4> e({3, 4}); // 3 rows dynamic, 4 cols fixed
 
 // view from raw pointer + shape
 float* ptr = get_buffer();
-TensorView<float> raw{ptr, {rows, cols}};
-TensorView<float> row0 = tensor.slice(0);              // first row as 1D view
-TensorView<float> sub  = tensor.slice({1, 3}, {0, 2}); // submatrix
+TensorView<float> raw{ptr, std::array{rows, cols}};
+TensorView<float> row0 = tensor.slice({{0, 1}});         // first row, as a 1×cols view
+TensorView<float> sub  = tensor.slice({{1, 3}, {0, 2}}); // submatrix: rows [1, 3), columns [0, 2)
 
 // disambiguate ambiguous initializer_list cases
 // N.B. Tensor<int>{{1,2,3}} is ambiguous: rank-3 shape or 1D data?
 Tensor<int> f{data_from, {1,2,3}};               // → [1,2,3] (1D, 3 elements)
-Tensor<int> g{rank_from, {1,2,3}};               // → shape 1×2×3 (6 elements)
+Tensor<int> g{extents_from, {1,2,3}};            // → shape 1×2×3 (6 elements)
 
 // unambiguous cases (type mismatch resolves it):
 Tensor<float> h{{2, 3}};                          // → shape 2×3 (ints → extents)
@@ -114,7 +114,7 @@ Tags and block settings need a single type that holds scalars, strings, tensors,
 #include <gnuradio-4.0/Value.hpp>
 using gr::pmt::Value;
 
-Value v{42};                                      // int64 (inline, no heap)
+Value v{std::int64_t{42}};                        // int64 (inline, no heap)
 Value s{"hello"};                                 // string (heap via PMR)
 Value t{Tensor<float>{{3,3}}};                    // tensor (heap via PMR)
 
@@ -166,7 +166,7 @@ if (v) { /* has value */ }
 // exact type inspection
 v.value_type();           // ValueType enum
 v.container_type();       // ContainerType enum
-v.holds<std::int64_t>();  // true if exact match or convertible
+v.holds<std::int64_t>();  // true if the Value holds T exactly; true for any string type when it holds a string
 ```
 
 ### Direct Access
