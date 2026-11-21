@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <complex>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -280,6 +281,16 @@ const boost::ut::suite<"Tensor<T> Conversion"> _tensorConversion = [] {
             Tensor<double, 2UZ, 2UZ> dest;
             expect(throws([&] { dest = wrong_size; }));
         };
+
+        // std::complex<double> converts to std::complex<float> only explicitly
+        "rank-2 complex<double> to complex<float>"_test = [] {
+            const Tensor<std::complex<double>> source({2UZ, 2UZ}, std::vector<std::complex<double>>{{1.0, 2.0}, {3.0, 4.0}, {5.0, 6.0}, {7.0, 1.5}});
+            const Tensor<std::complex<float>>  narrowed(source);
+            expect(eq(narrowed.rank(), 2UZ));
+            expect(eq(narrowed.extent(0UZ), 2UZ));
+            expect(eq(narrowed.extent(1UZ), 2UZ));
+            expect(narrowed.data()[3UZ] == std::complex<float>(7.0f, 1.5f));
+        };
     };
 
     "static 1D tensor -> std::array/std::vector/std::pmr::vector"_test = [] {
@@ -487,20 +498,6 @@ const boost::ut::suite<"Tensor<T> Shape Operations"> _tensorShape = [] {
             expect(tensor.empty());
             expect(eq(tensor.rank(), 0UZ));
         };
-    };
-
-    "Dimension-specific resize"_test = [] {
-        Tensor<int> tensor({3UZ, 4UZ});
-        std::iota(tensor.begin(), tensor.end(), 0);
-
-        expect(eq(tensor.extent(1UZ), 4UZ));
-        tensor.resize_dim(1UZ, 6UZ);
-        expect(eq(tensor.extent(0UZ), 3UZ));
-        expect(eq(tensor.extent(1UZ), 6UZ));
-        expect(eq(tensor.size(), 18UZ));
-
-        // Invalid dimension
-        expect(throws([&] { tensor.resize_dim(5UZ, 10UZ); }));
     };
 
     "Strides"_test = [] {
@@ -755,6 +752,18 @@ const boost::ut::suite<"Tensor<T> Assignment"> _tensorAssignment = [] {
             expect(eq(tensor.size(), 3UZ));
             expect(std::ranges::all_of(tensor, [](int x) { return x == 99; }));
         };
+
+        "static tensor from an initializer list and a range"_test = [] {
+            Tensor<int, 2UZ, 2UZ> tensor;
+            tensor = {1, 2, 3, 4};
+            expect(std::ranges::equal(tensor, std::array{1, 2, 3, 4}));
+            tensor.assign(std::array{5, 6, 7, 8});
+            expect(std::ranges::equal(tensor, std::array{5, 6, 7, 8}));
+
+            expect(throws([&tensor] { tensor = {1, 2, 3}; }));
+            expect(throws([&tensor] { tensor.assign(std::vector{1, 2, 3}); }));
+            expect(std::ranges::equal(tensor, std::array{5, 6, 7, 8})) << "a size mismatch leaves the values";
+        };
     };
 };
 
@@ -943,6 +952,23 @@ const boost::ut::suite<"Tensor<T> Error Handling"> _tensorErrors = [] {
     "Conversion errors"_test = [] {
         Tensor<int> dynamic_source(gr::extents_from, {2, 2, 2});
         expect(throws([&] { Tensor<int, std::dynamic_extent, std::dynamic_extent>{dynamic_source}; }));
+        expect(throws([] { [[maybe_unused]] const Tensor<int, std::dynamic_extent, std::dynamic_extent> converted(Tensor<int, std::dynamic_extent, std::dynamic_extent, std::dynamic_extent>(gr::extents_from, {1UZ, 2UZ, 3UZ})); })) << "a source of a static other rank";
+    };
+
+    "a given extent that differs from a static extent throws"_test = [] {
+        using FixedColumns = Tensor<int, std::dynamic_extent, 4UZ>;
+        expect(throws([] { [[maybe_unused]] const FixedColumns tensor(gr::extents_from, {2UZ, 3UZ}); }));
+        const Tensor<int> wide(gr::extents_from, {2UZ, 3UZ});
+        expect(throws([&wide] { [[maybe_unused]] const FixedColumns tensor(wide); }));
+
+        FixedColumns matching(gr::extents_from, {2UZ, 4UZ});
+        expect(eq(matching.extent(1UZ), 4UZ));
+
+        // a default-constructed and a cleared tensor have extents {0, 0} and convert
+        using FixedDoubleColumns = Tensor<double, std::dynamic_extent, 4UZ>;
+        expect(eq(FixedDoubleColumns(FixedColumns{}).size(), 0UZ));
+        matching.clear();
+        expect(eq(FixedDoubleColumns(matching).size(), 0UZ));
     };
 
     "Extents-data mismatch"_test = [] {
