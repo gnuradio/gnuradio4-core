@@ -745,15 +745,15 @@ enum class PortCountForFault : std::uint8_t { none, notInteger, noDynamicCollect
     return kDirectMember;
 }
 
+// a setting the block declares as a member of its own outside its struct Settings; a base block's settings are its own
+// direct members
+[[nodiscard]] consteval bool holdsOwnDirectSetting(std::span<const ReflectedMember> members) {
+    return std::ranges::any_of(members, [](const ReflectedMember& member) { return member.role == ReflectedMember::Role::setting && !member.inStruct && !member.fromBaseType && !member.repeatedBase; });
+}
+
 // the hooks a block type declares, which its declaration table records
 template<typename TBlock>
 concept CheckTakesSettingsStruct = requires { static_cast<std::optional<Refused> (TBlock::*)(const typename TBlock::Settings&) const>(&TBlock::checkSettings); };
-
-// the older settings hook: the values before and after the change, and the tags the hook forwards
-template<typename TBlock>
-concept SettingsChangedTakesMaps = requires(TBlock& block, const property_map& oldSettings, const property_map& newSettings) { block.settingsChanged(oldSettings, newSettings); };
-template<typename TBlock>
-concept SettingsChangedForwards = requires(TBlock& block, const property_map& oldSettings, const property_map& newSettings, property_map& forwardSettings) { block.settingsChanged(oldSettings, newSettings, forwardSettings); };
 
 template<typename TBlock>
 concept ApplyTakesSettings = requires { static_cast<void (TBlock::*)(typename TBlock::Settings&)>(&TBlock::applySettings); } || requires { static_cast<void (TBlock::*)(const typename TBlock::Settings&)>(&TBlock::applySettings); };
@@ -803,6 +803,7 @@ template<typename TBlock>
     static_assert(kPortFault != PortCountForFault::notInteger, "PortCountFor annotates an integer setting");
     static_assert(kPortFault != PortCountForFault::noDynamicCollection, "PortCountFor names a dynamic port collection of the block");
     static_assert(kPortFault != PortCountForFault::sizedTwice, "PortCountFor: two settings size one port collection");
+    static_assert(!holdsOwnDirectSetting(kMembers), "a block declares each setting of its own in its struct Settings");
     static_assert(std::ranges::none_of(kMembers, [](const ReflectedMember& member) { return member.name == kNotificationLevelKey; }), "notification_level is a scheduler's setting, which no block declares as a member");
     if constexpr (constexpr std::size_t kTaken = firstBaseNameTaken(kMembers, kOuterNames<TBlock>, baseMemberCountOf<TBlock>()); kTaken != kDirectMember) {
         refuseBaseMemberName<FlatMemberAt<TBlock, kTaken>::kName>();
@@ -817,7 +818,7 @@ template<typename TBlock>
     using Category           = std::remove_cvref_t<decltype(TBlock::blockCategory)>;
     table.isSubgraph         = TBlock::blockCategory == Category::TransparentBlockGroup;
     table.hasCheckHook       = CheckTakesSettingsStruct<TBlock>;
-    table.applyTakesSettings = ApplyTakesSettings<TBlock> || ApplyTakesSettingsAndOld<TBlock> || SettingsChangedTakesMaps<TBlock> || SettingsChangedForwards<TBlock> || AppliesSchedulerSettings<TBlock>;
+    table.applyTakesSettings = ApplyTakesSettings<TBlock> || ApplyTakesSettingsAndOld<TBlock> || AppliesSchedulerSettings<TBlock>;
     table.hasApplyHook       = table.applyTakesSettings || AppliesToMembers<TBlock>;
     return table;
 }
