@@ -306,23 +306,6 @@ bool SettingsBase::holdsInForce(std::string_view key, const pmt::Value& value) c
     return held && sameValue(*held, value);
 }
 
-void SettingsBase::storeInForceAsDefaults() {
-    if (!ready().has_value()) { // a block that is not ready holds no values to keep
-        return;
-    }
-    const std::lock_guard lock(_lock);
-    storeDefaults(_inForce, property_map{});
-}
-
-property_map SettingsBase::pendingValues() const {
-    const std::lock_guard lock(_lock);
-    property_map          pending;
-    for (const auto& [key, change] : _pending.keys) {
-        pending.insert_or_assign(std::pmr::string(key), change.value);
-    }
-    return pending;
-}
-
 std::optional<NotificationLevel> SettingsBase::threshold() const {
     const std::uint8_t own = _ownLevel.load(std::memory_order_relaxed);
     if (own == static_cast<std::uint8_t>(NotificationLevel::off)) {
