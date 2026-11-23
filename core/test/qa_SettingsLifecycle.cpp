@@ -499,15 +499,15 @@ void waitingSetReturnsAfterTheWake(bool nested) {
 const suite<"the scheduler wakes for a block's settings"> wakeTests = [] {
     using enum gr::scheduler::ExecutionPolicy;
     "a waiting set on a running block returns applied after the wake, on each scheduler kind"_test = [] {
-        waitingSetReturnsAfterTheWake<gr::scheduler::Simple<singleThreadedBlocking>>(false);
-        waitingSetReturnsAfterTheWake<gr::scheduler::Simple<multiThreadedBlocking>>(false);
-        waitingSetReturnsAfterTheWake<gr::scheduler::BreadthFirst<multiThreadedBlocking>>(false);
-        waitingSetReturnsAfterTheWake<gr::scheduler::DepthFirst<multiThreadedBlocking>>(false);
+        waitingSetReturnsAfterTheWake<gr::scheduler::Simple<single_threaded_blocking>>(false);
+        waitingSetReturnsAfterTheWake<gr::scheduler::Simple<multi_threaded_blocking>>(false);
+        waitingSetReturnsAfterTheWake<gr::scheduler::BreadthFirst<multi_threaded_blocking>>(false);
+        waitingSetReturnsAfterTheWake<gr::scheduler::DepthFirst<multi_threaded_blocking>>(false);
     };
 
     "a waiting set on a block of a nested scheduler returns applied after the wake"_test = [] {
-        waitingSetReturnsAfterTheWake<gr::scheduler::Simple<singleThreadedBlocking>>(true);
-        waitingSetReturnsAfterTheWake<gr::scheduler::Simple<multiThreadedBlocking>>(true);
+        waitingSetReturnsAfterTheWake<gr::scheduler::Simple<single_threaded_blocking>>(true);
+        waitingSetReturnsAfterTheWake<gr::scheduler::Simple<multi_threaded_blocking>>(true);
     };
 
     "a set from a worker of any scheduler does not wait"_test = [] {
@@ -528,13 +528,13 @@ const suite<"the scheduler wakes for a block's settings"> wakeTests = [] {
         expect(fatal(otherFlow.connect<"out", "in">(otherGain, otherSink).has_value()));
         caller.target = std::addressof(gr::settings::detail::settingsOf(otherGain));
 
-        gr::SchedulerWrapper<gr::scheduler::Simple<multiThreaded>> other;
+        gr::SchedulerWrapper<gr::scheduler::Simple<multi_threaded>> other;
         other.setGraph(std::move(otherFlow));
         const gr::testing::SettingsRunning otherRunning(other);
         expect(fatal(other.start().has_value()));
         expect(fatal(otherRunning.await()));
 
-        gr::SchedulerWrapper<gr::scheduler::Simple<multiThreaded>> scheduler;
+        gr::SchedulerWrapper<gr::scheduler::Simple<multi_threaded>> scheduler;
         scheduler.setGraph(std::move(flow));
         expect(fatal(scheduler.start().has_value()));
         expect(fatal(waitUntil([&] { return caller.called.load(std::memory_order_acquire); })));
@@ -636,7 +636,7 @@ const suite<"the scheduler's own settings"> schedulerSettingsTests = [] {
         auto&     source = flow.emplaceBlock<Ones>({{"n_samples", 0U}});
         auto&     sink   = flow.emplaceBlock<Record>();
         expect(fatal(flow.connect<"out", "in">(source, sink).has_value()));
-        gr::SchedulerWrapper<gr::scheduler::Simple<gr::scheduler::ExecutionPolicy::multiThreaded>> scheduler;
+        gr::SchedulerWrapper<gr::scheduler::Simple<gr::scheduler::ExecutionPolicy::multi_threaded>> scheduler;
         scheduler.setGraph(std::move(flow));
         const gr::testing::SettingsRunning running(scheduler);
         expect(fatal(scheduler.start().has_value()));
@@ -691,7 +691,7 @@ const suite<"the scheduler's own settings"> schedulerSettingsTests = [] {
     };
 
     "a scheduler's pool name is empty by default, and a name no pool has is reported and reads back empty"_test = [] {
-        gr::scheduler::Simple<gr::scheduler::ExecutionPolicy::multiThreaded> scheduler;
+        gr::scheduler::Simple<gr::scheduler::ExecutionPolicy::multi_threaded> scheduler;
         expect(eq(scheduler.get<std::string>("poolName").value_or("?"), std::string()));
         gr::MsgPortIn messages;
         expect(fatal(scheduler.msgOut.connect(messages).has_value()));
@@ -712,7 +712,7 @@ const suite<"the cases of a run's outcome, its delivery and its pool"> outcomeTe
     "a key the start hook fails is a failed value, and a read lists it no more"_test = [] {
         Chain chain({{"code", std::string("A1")}});
         chain.gain.failCodeWithoutValue = true;
-        gr::SchedulerWrapper<gr::scheduler::Simple<multiThreaded>> scheduler;
+        gr::SchedulerWrapper<gr::scheduler::Simple<multi_threaded>> scheduler;
         scheduler.setGraph(std::move(chain.flow));
         const gr::testing::SettingsRunning running(scheduler);
         expect(fatal(scheduler.start().has_value()));
@@ -731,13 +731,13 @@ const suite<"the cases of a run's outcome, its delivery and its pool"> outcomeTe
     "an inherited off silences a nested block, whose failure no default reader prints"_test = [] {
         Chain chain;
         chain.gain.failAbove = 10.f;
-        auto inner           = std::make_shared<gr::SchedulerWrapper<gr::scheduler::Simple<multiThreaded>>>();
+        auto inner           = std::make_shared<gr::SchedulerWrapper<gr::scheduler::Simple<multi_threaded>>>();
         inner->setGraph(std::move(chain.flow));
         expect(fatal(inner->set("notification_level", std::string("off")).has_value()));
         gr::Graph outer;
         outer.addBlock(gr::SchedulerModel::asBlockModelPtr(inner));
-        CerrCapture                                                captured; // swapped in before the workers start
-        gr::SchedulerWrapper<gr::scheduler::Simple<multiThreaded>> scheduler;
+        CerrCapture                                                 captured; // swapped in before the workers start
+        gr::SchedulerWrapper<gr::scheduler::Simple<multi_threaded>> scheduler;
         scheduler.setGraph(std::move(outer));
         const gr::testing::SettingsRunning running(scheduler);
         expect(fatal(scheduler.start().has_value()));

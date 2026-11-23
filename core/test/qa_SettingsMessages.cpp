@@ -210,7 +210,7 @@ struct Plane {
 
 // a scheduler whose idle workers park for up to 30 s, which no wake in these cases waits for, run by runAndWait() on a
 // thread of its own
-template<gr::scheduler::ExecutionPolicy kPolicy = multiThreadedBlocking>
+template<gr::scheduler::ExecutionPolicy kPolicy = multi_threaded_blocking>
 struct ParkedRun {
     gr::scheduler::Simple<kPolicy> scheduler;
     Plane                          plane{scheduler};
@@ -283,7 +283,7 @@ const suite<"the messages between blocks and the runtime's Set"> sendTests = [] 
         sender.target  = std::string(chain.gain.unique_name);
         sender.gains   = {2.f, 3.f};
         sender.refused = {{"no_such_key", 1.f}};
-        ParkedRun<multiThreaded> run(std::move(chain.flow));
+        ParkedRun<multi_threaded> run(std::move(chain.flow));
         expect(fatal(sender.control.connect(run.scheduler.msgIn).has_value())); // the scheduler passes what the sender sends on to its blocks
         // msgIn now reads the sender's port alone, so the host's subscription goes by that port
         gr::sendMessage<gr::message::Command::Subscribe>(sender.control, run.scheduler.unique_name, gr::block::property::kSettingsNotification, property_map{}, "host");
@@ -417,7 +417,7 @@ const suite<"the delivery toward the event stream and the parent"> deliveryTests
         for (std::size_t i = 0UZ; i < 5UZ; ++i) {
             knobs.push_back(std::addressof(flow.emplaceBlock<Knobs>()));
         }
-        ParkedRun<multiThreaded> run(std::move(flow));
+        ParkedRun<multi_threaded> run(std::move(flow));
         run.subscribe();
         // raised before the run, the 20 reach the first delivery, which sends 16 and leaves the last 4 in the event queue
         for (Knobs* block : knobs) {
@@ -463,7 +463,7 @@ const suite<"the runtime's runs report their settings"> runTests = [] {
         expect(fatal(source.has_value() && handle.has_value() && sink.has_value()));
         expect(fatal(graph.connect(*source, "out", *handle, "in").has_value()));
         expect(fatal(graph.connect(*handle, "out", *sink, "in").has_value()));
-        std::expected<gr::Runtime, gr::RuntimeError> runtime = gr::Runtime::create(std::move(graph), "gr::scheduler::Simple<multiThreaded>");
+        std::expected<gr::Runtime, gr::RuntimeError> runtime = gr::Runtime::create(std::move(graph), "gr::scheduler::Simple<multi_threaded>");
         expect(fatal(runtime.has_value())) << (runtime ? std::string{} : runtime.error().message);
         expect(fatal(runtime->start().has_value()));
 
