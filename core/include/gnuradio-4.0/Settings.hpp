@@ -403,10 +403,6 @@ public:
 
     // each refused key as an error notification, for a call no caller waits for
     void notifyRefused(const Rejected& refused) const;
-    // the values in force become the ones a reset returns to
-    void storeInForceAsDefaults();
-    // each change waiting to apply, with its value
-    [[nodiscard]] property_map pendingValues() const;
 
 private:
     // the check takes the block's `Settings` filled from `proposed`, the value each writable key would hold after the call
