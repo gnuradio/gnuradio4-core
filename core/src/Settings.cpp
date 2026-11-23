@@ -168,6 +168,11 @@ bool SettingsBase::lockedOrApplying() const {
     return !lock.owns_lock() || _applying != nullptr;
 }
 
+bool SettingsBase::isSetUp() const {
+    const std::lock_guard lock(_lock);
+    return _setUp;
+}
+
 std::vector<std::pair<std::string_view, std::size_t>> SettingsBase::unsizedCollectionSizes() const {
     std::vector<std::pair<std::string_view, std::size_t>> sizes;
     for (const auto& [collection, sizeOf] : _table.collectionSizes) {

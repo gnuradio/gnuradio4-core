@@ -27,6 +27,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <tuple>
 #include <type_traits>
@@ -1817,10 +1818,10 @@ const boost::ut::suite<"refusals return"> refusalTests = [] {
         const std::expected<settings::Values, settings::Rejected> refused = scale->set({{"gain", 5.0f}, {"qa_undeclared", 1.0f}});
         expect(fatal(!refused.has_value())) << "a key the block does not declare was taken";
         expect(std::ranges::any_of(refused.error(), [](const settings::Rejection& entry) { return entry.key == "qa_undeclared"; })) << messageOf(refused);
-        expect(scaleBlock->settings().get<float>("gain") != 5.0f) << "a refused call staged the declared key beside the undeclared one";
+        expect(scaleBlock->get<float>("gain") != 5.0f) << "a refused call staged the declared key beside the undeclared one";
 
         expect(scale->set({{"gain", 5.0f}}).has_value()) << "a declared key alone is refused";
-        expect(scaleBlock->settings().get<float>("gain") == 5.0f) << "a declared key was not staged";
+        expect(scaleBlock->get<float>("gain") == 5.0f) << "a declared key was not staged";
     };
 
     "a staged value the block cannot convert stages none of the keys beside it"_test = [] {
