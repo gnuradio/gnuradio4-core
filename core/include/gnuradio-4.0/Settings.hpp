@@ -343,6 +343,7 @@ public:
     // reason other than a constructed value leave the block not ready, and `init()` succeeds
     std::expected<void, Rejected> init();
     [[nodiscard]] bool            heldNotReady() const;
+    [[nodiscard]] bool            isSetUp() const;
     // the pending changes apply unless another thread holds the lock or applies; with nothing pending it reads one atomic
     // flag; it returns the failed keys
     Rejected applyStagedParameters() {
