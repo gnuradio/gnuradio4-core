@@ -30,11 +30,15 @@ GR_REGISTER_BLOCK(MyClockSource)
 struct MyClockSource : gr::Block<MyClockSource>, gr::BlockingSync<MyClockSource> {
     gr::PortOut<std::uint8_t> clk;
 
-    gr::Annotated<float, "sample_rate">        sample_rate         = 1000.f; // mandatory field
-    gr::Annotated<gr::Size_t, "chunk_size">    chunk_size          = 100;    // optional
-    gr::Annotated<bool, "use_internal_thread"> use_internal_thread = true;   // optional
+    struct Settings {
+        gr::Annotated<float>      sample_rate         = 1000.f; // mandatory field
+        gr::Annotated<gr::Size_t> chunk_size          = 100;    // optional
+        gr::Annotated<bool>       use_internal_thread = true;   // optional
 
-    GR_MAKE_REFLECTABLE(MyClockSource, clk, sample_rate, chunk_size, use_internal_thread);
+        GR_MAKE_REFLECTABLE(Settings, sample_rate, chunk_size, use_internal_thread);
+    } settings;
+
+    GR_MAKE_REFLECTABLE(MyClockSource, clk, settings);
 
     void start() { this->blockingSyncStart(); }
     void stop()  { this->blockingSyncStop(); }
@@ -65,10 +69,14 @@ struct MyGenerator : gr::Block<MyGenerator<T>>, gr::BlockingSync<MyGenerator<T>>
     gr::PortIn<std::uint8_t, gr::Optional> clk_in;
     gr::PortOut<T>                         out;
 
-    gr::Annotated<float, "sample_rate">     sample_rate = 1000.f;
-    gr::Annotated<gr::Size_t, "chunk_size"> chunk_size  = 100;
+    struct Settings {
+        gr::Annotated<float>      sample_rate = 1000.f;
+        gr::Annotated<gr::Size_t> chunk_size  = 100;
 
-    GR_MAKE_REFLECTABLE(MyGenerator, clk_in, out, sample_rate, chunk_size);
+        GR_MAKE_REFLECTABLE(Settings, sample_rate, chunk_size);
+    } settings;
+
+    GR_MAKE_REFLECTABLE(MyGenerator, clk_in, out, settings);
 
     void start() { this->blockingSyncStart(); }
     void stop()  { this->blockingSyncStop(); }
@@ -171,14 +179,26 @@ const auto nSamples = this->syncSamples(output);
 ```cpp
 // Default: internal timer thread (consistent wall-clock timing)
 struct MySource : Block<MySource>, BlockingSync<MySource> {
-    Annotated<float, "sample_rate"> sample_rate = 1000.f;
-    // use_internal_thread defaults to true
+    struct Settings {
+        Annotated<float> sample_rate = 1000.f;
+        // use_internal_thread defaults to true
+
+        GR_MAKE_REFLECTABLE(Settings, sample_rate);
+    } settings;
+
+    GR_MAKE_REFLECTABLE(MySource, settings);
 };
 
 // Disable internal thread (on-demand or HW-driven)
 struct MyHWSource : Block<MyHWSource>, BlockingSync<MyHWSource> {
-    Annotated<float, "sample_rate">        sample_rate         = 1000.f;
-    Annotated<bool, "use_internal_thread"> use_internal_thread = false;
+    struct Settings {
+        Annotated<float> sample_rate         = 1000.f;
+        Annotated<bool>  use_internal_thread = false;
+
+        GR_MAKE_REFLECTABLE(Settings, sample_rate, use_internal_thread);
+    } settings;
+
+    GR_MAKE_REFLECTABLE(MyHWSource, settings);
 };
 ```
 
@@ -207,8 +227,14 @@ const auto nSamples = this->syncSamples(output, true);  // dropIfBehind = true
 
 ```cpp
 struct MySDRSource : Block<MySDRSource>, BlockingSync<MySDRSource> {
-    Annotated<float, "sample_rate">        sample_rate         = 1e6f;
-    Annotated<bool, "use_internal_thread"> use_internal_thread = false;  // HW has own thread
+    struct Settings {
+        Annotated<float> sample_rate         = 1e6f;
+        Annotated<bool>  use_internal_thread = false; // HW has own thread
+
+        GR_MAKE_REFLECTABLE(Settings, sample_rate, use_internal_thread);
+    } settings;
+
+    GR_MAKE_REFLECTABLE(MySDRSource, settings);
 
     std::atomic<bool> dataReady{false};
     RingBuffer<T>     hwBuffer;
