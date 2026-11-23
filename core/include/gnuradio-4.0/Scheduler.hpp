@@ -957,13 +957,13 @@ public:
             this->emitErrorMessageIfAny("~SchedulerBase()", this->changeStateTo(lifecycle::State::STOPPED));
         }
         for (const std::vector<std::shared_ptr<BlockModel>>& jobList : *_executionOrder) { // a block adopted into a job list need not be in the graph
-            std::ranges::for_each(jobList, [this](const std::shared_ptr<BlockModel>& block) { block->settings().detachScheduler(&_settingsLink); });
+            std::ranges::for_each(jobList, [this](const std::shared_ptr<BlockModel>& block) { settings::detail::settingsOf(*block).detachScheduler(&_settingsLink); });
         }
         _executionOrder.reset(); // force earlier crashes if this is accessed after destruction (e.g. from thread that was kept running)
         linkBlockSettings(*_graph, false);
         std::lock_guard guard(_zombieBlocksMutex);
         for (const std::shared_ptr<BlockModel>& zombie : _zombieBlocks) { // a job list may keep one past the scheduler
-            zombie->settings().detachScheduler(&_settingsLink);
+            settings::detail::settingsOf(*zombie).detachScheduler(&_settingsLink);
         }
     }
 
@@ -2029,7 +2029,7 @@ protected:
                     // message stream; runAndWait() returns the first such error
                     std::expected<void, Error> transitioned = block->changeStateTo(lifecycle::RUNNING);
                     if (!transitioned) {
-                        if (std::expected<void, settings::Rejected> ready = block->settings().ready(); !ready) { // a block that is not ready refused it
+                        if (std::expected<void, settings::Rejected> ready = settings::detail::settingsOf(*block).ready(); !ready) { // a block that is not ready refused it
                             std::ranges::move(settings::keyedByBlock(block->uniqueName(), std::move(ready.error())), std::back_inserter(_startRefused));
                         }
                         if (!firstChildError.has_value()) {
@@ -2601,18 +2601,18 @@ protected:
             if (attach) {
                 joinBlockSettings(*block);
             } else {
-                block->settings().detachScheduler(&_settingsLink);
+                settings::detail::settingsOf(*block).detachScheduler(&_settingsLink);
             }
         });
     }
 
-    void joinBlockSettings(BlockModel& block) { block.settings().attachScheduler(&_settingsLink); }
+    void joinBlockSettings(BlockModel& block) { settings::detail::settingsOf(block).attachScheduler(&_settingsLink); }
 
     // a block that leaves this scheduler once its stop has run, with the blocks of its subgraphs and of a scheduler
     // nested in it. Its settings leave the link after each notification of the stop went to this scheduler's readers.
     // A nested scheduler's blocks keep the link to their own scheduler
     void retireBlockSettings(BlockModel& block) {
-        block.settings().detachScheduler(&_settingsLink);
+        settings::detail::settingsOf(block).detachScheduler(&_settingsLink);
         if (block.blockCategory() == TransparentBlockGroup || block.blockCategory() == ScheduledBlockGroup) {
             std::ranges::for_each(block.blocks(), [this](const std::shared_ptr<BlockModel>& inner) { retireBlockSettings(*inner); });
         }
@@ -3534,7 +3534,7 @@ protected:
             if (checkedBlock) {
                 const auto             nameIt    = blockProperties.find("name");
                 const std::string_view blockName = nameIt != blockProperties.end() ? nameIt->second.value_or(checkedBlock->name()) : checkedBlock->name();
-                gr::detail::checkDeclared(checkedBlock->settings().writableMembers(), blockName, checkedBlock->uniqueName(), checkedBlock->typeName(), blockProperties);
+                gr::detail::checkDeclared(checkedBlock->writableMembers(), blockName, checkedBlock->uniqueName(), checkedBlock->typeName(), blockProperties);
             }
         }
 

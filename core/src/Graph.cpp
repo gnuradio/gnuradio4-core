@@ -209,12 +209,12 @@ void Graph::linkSettings(BlockModel& block) {
         return;
     }
     const std::unique_ptr<SettingsLink>& link = _settingsLinks.emplace_back(std::make_unique<SettingsLink>(*this, block));
-    block.settings().attachGraph(link.get());
+    settings::detail::settingsOf(block).attachGraph(link.get());
 }
 
 void Graph::leaveScheduler(BlockModel& block) {
-    if (settings::detail::SchedulerLink* link = block.settings().schedulerLink(); link != nullptr) {
-        block.settings().detachScheduler(link);
+    if (settings::detail::SchedulerLink* link = settings::detail::settingsOf(block).schedulerLink(); link != nullptr) {
+        settings::detail::settingsOf(block).detachScheduler(link);
     }
     if (block.blockCategory() == block::Category::TransparentBlockGroup) {
         std::ranges::for_each(block.blocks(), [](const std::shared_ptr<BlockModel>& inner) { leaveScheduler(*inner); });
@@ -231,14 +231,14 @@ void Graph::unlinkSettings(BlockModel& block) {
         if (link->block != &block) {
             return false;
         }
-        link->block->settings().detachGraph(link.get());
+        settings::detail::settingsOf(*link->block).detachGraph(link.get());
         return true;
     });
 }
 
 void Graph::unlinkAllSettings() {
     for (const std::unique_ptr<SettingsLink>& link : _settingsLinks) {
-        link->block->settings().detachGraph(link.get());
+        settings::detail::settingsOf(*link->block).detachGraph(link.get());
         leaveScheduler(*link->block);
     }
     _settingsLinks.clear();

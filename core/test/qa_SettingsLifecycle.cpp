@@ -374,6 +374,56 @@ const suite<"settings of a graph's block"> graphLinkTests = [] {
         expect(eq(block.settings.n_inputs, 2U)) << "the failed count stayed in force";
     };
 
+    "a block renamed and placed through its model after it joined a graph keeps both through a run, reads and saves them"_test = [] {
+        gr::Graph flow;
+        std::ignore = flow.emplaceBlock<Ones>();
+        std::ignore = flow.emplaceBlock<Gain>();
+        std::ignore = flow.emplaceBlock<Record>();
+        expect(fatal(flow.connect(flow.blocks()[0], gr::PortDefinition{"out"}, flow.blocks()[1], gr::PortDefinition{"in"}).has_value()));
+        expect(fatal(flow.connect(flow.blocks()[1], gr::PortDefinition{"out"}, flow.blocks()[2], gr::PortDefinition{"in"}).has_value()));
+        const std::shared_ptr<gr::BlockModel> gain = flow.blocks()[1];
+
+        CerrCapture captured;
+        expect(fatal(gain->setName("renamed").has_value()));
+        expect(fatal(gain->set("ui_constraints", property_map{{"x", std::string("left")}}).has_value()));
+        expect(fatal(gain->set("gain", 2.f).has_value()));
+        expect(eq(gain->get<std::string>("name").value_or(""), std::string("renamed"))) << "a read misses the name that waits for the start";
+        const property_map  savedBlock = gr::serializeBlock(gr::globalPluginLoader(), gain, gr::BlockSerializationFlags::Settings);
+        const property_map* parameters = savedBlock.at(std::pmr::string(gr::serialization_fields::BLOCK_PARAMETERS)).get_if<property_map>();
+        expect(fatal(parameters != nullptr));
+        expect(parameters->at(std::pmr::string("name")) == gr::pmt::Value(std::string("renamed"))) << "a save misses the name that waits for the start";
+        gr::scheduler::Simple<> scheduler;
+        expect(fatal(scheduler.exchange(std::move(flow)).has_value()));
+        expect(fatal(scheduler.runAndWait().has_value()));
+
+        expect(eq(gain->name(), std::string_view("renamed"))) << "the run took back the name";
+        expect(eq(gain->get<std::string>("name").value_or(""), std::string("renamed")));
+        const std::expected<gr::settings::Value, Rejected> placed = gain->get("ui_constraints");
+        expect(fatal(placed.has_value()));
+        const property_map* placedMap = placed->value.get_if<property_map>();
+        expect(placedMap != nullptr && placedMap->contains("x")) << "the run took back the UI map";
+        const property_map saved = gr::settings::detail::settingsOf(*gain).savedValues();
+        expect(saved.contains("name") && saved.at("name") == gr::pmt::Value(std::string("renamed"))) << "the saved settings lack the name";
+        const auto savedPlace = saved.find("ui_constraints");
+        expect(savedPlace != saved.end() && savedPlace->second.get_if<property_map>() != nullptr && savedPlace->second.get_if<property_map>()->contains("x")) << "the saved settings lack the UI map";
+        expect(eq(captured.lines("outside applySettings()"), 0UZ)) << captured.str();
+    };
+
+    "a subgraph renamed through its model after it joined a stopped graph saves the new name"_test = [] {
+        gr::Graph flow;
+        auto      wrapper                              = std::make_shared<gr::GraphWrapper<gr::Graph>>();
+        std::ignore                                    = wrapper->graph()->emplaceBlock<Gain>();
+        const std::shared_ptr<gr::BlockModel> subgraph = flow.addBlock(wrapper);
+        expect(fatal(gr::settings::detail::settingsOf(*subgraph).isSetUp())) << "the rename would not go through the subgraph's settings";
+
+        expect(fatal(subgraph->setName("inner").has_value()));
+        expect(eq(subgraph->get<std::string>("name").value_or(""), std::string("inner"))) << "a read misses the new name";
+        expect(eq(subgraph->name(), std::string_view("inner"))) << "no work call reaches a subgraph, so its new name applies at the call";
+        const property_map  savedBlock = gr::serializeBlock(gr::globalPluginLoader(), subgraph, gr::BlockSerializationFlags::Settings);
+        const property_map* parameters = savedBlock.at(std::pmr::string(gr::serialization_fields::BLOCK_PARAMETERS)).get_if<property_map>();
+        expect(fatal(parameters != nullptr));
+        expect(parameters->at(std::pmr::string("name")) == gr::pmt::Value(std::string("inner"))) << "a save writes the subgraph's old name";
+    };
 };
 
 const suite<"the start and the stop of a block's settings"> startTests = [] {
@@ -592,12 +642,12 @@ const suite<"the scheduler's own settings"> schedulerSettingsTests = [] {
         expect(fatal(scheduler.start().has_value()));
         expect(fatal(running.await()));
 
-        const std::expected<gr::settings::Values, Rejected> timeout = scheduler.settings().set("settings_timeout_ms", 250U);
+        const std::expected<gr::settings::Values, Rejected> timeout = scheduler.set("settings_timeout_ms", 250U);
         expect(timeout == gr::settings::Values{{"settings_timeout_ms", Entry{.state = Entry::State::pending, .value = {}, .reason = std::string(gr::settings::kPendingNextStart)}}}) << textOf(timeout);
         expect(eq(gr::settings::detail::settingsOf(source).schedulerLink()->defaultTimeout(), 1000ms)) << "the timeout applied while the scheduler runs";
         std::ignore = scheduler.set("notification_level", std::string("error"));
 
-        const std::expected<gr::settings::Values, Rejected> atStart = scheduler.settings().set("timeout_ms", 50U);
+        const std::expected<gr::settings::Values, Rejected> atStart = scheduler.set("timeout_ms", 50U);
         expect(fatal(!atStart.has_value())) << "a running scheduler took a key that waits for a stop";
         expect(fatal(!atStart.error().empty()));
         expect(eq(atStart.error().front().reason, std::string("not allowed while running")));
@@ -632,10 +682,10 @@ const suite<"the scheduler's own settings"> schedulerSettingsTests = [] {
         expect(scheduler.set({{"settings_timeout_ms", 50U}, {"notification_level", std::string("info")}}).has_value());
         expect(eq(link->defaultTimeout(), 50ms));
         expect(link->level() == gr::settings::NotificationLevel::info);
-        expect(inner->settings().set({{"settings_timeout_ms", 70U}, {"notification_level", std::string("error")}}).has_value());
+        expect(inner->set({{"settings_timeout_ms", 70U}, {"notification_level", std::string("error")}}).has_value());
         expect(eq(link->defaultTimeout(), 70ms));
         expect(link->level() == gr::settings::NotificationLevel::error);
-        expect(inner->settings().set({{"settings_timeout_ms", 0U}, {"notification_level", std::string()}}).has_value());
+        expect(inner->set({{"settings_timeout_ms", 0U}, {"notification_level", std::string()}}).has_value());
         expect(eq(link->defaultTimeout(), 50ms)) << "a nested timeout set back to 0 inherits again";
         expect(link->level() == gr::settings::NotificationLevel::info);
     };
@@ -683,7 +733,7 @@ const suite<"the cases of a run's outcome, its delivery and its pool"> outcomeTe
         chain.gain.failAbove = 10.f;
         auto inner           = std::make_shared<gr::SchedulerWrapper<gr::scheduler::Simple<multiThreaded>>>();
         inner->setGraph(std::move(chain.flow));
-        expect(fatal(inner->settings().set("notification_level", std::string("off")).has_value()));
+        expect(fatal(inner->set("notification_level", std::string("off")).has_value()));
         gr::Graph outer;
         outer.addBlock(gr::SchedulerModel::asBlockModelPtr(inner));
         CerrCapture                                                captured; // swapped in before the workers start
