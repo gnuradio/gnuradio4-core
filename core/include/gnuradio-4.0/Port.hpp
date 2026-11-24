@@ -782,7 +782,6 @@ private:
     mutable std::optional<TagIoType> _tagIoHandler;
     mutable std::atomic<bool>        _hasRings{false};
     mutable std::mutex               _ringsMutex;
-    Tag                              _cachedTag{}; // todo: for now this is only used in the output ports
 
     [[nodiscard]] bool hasRings() const noexcept { return _hasRings.load(std::memory_order_acquire); }
 
