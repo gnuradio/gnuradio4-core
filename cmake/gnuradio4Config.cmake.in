@@ -28,6 +28,7 @@ else()
 endif()
 
 # Optional transitive dependencies of exported targets.
+find_dependency(magic_enum CONFIG)
 if(@ENABLE_TBB@)
   find_dependency(TBB)
 endif()
