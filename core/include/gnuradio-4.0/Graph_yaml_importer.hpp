@@ -9,6 +9,7 @@
 #include <optional>
 #include <ranges>
 #include <set>
+#include <span>
 #include <vector>
 
 #include <gnuradio-4.0/meta/indirect.hpp>
@@ -29,11 +30,10 @@ namespace gr {
  * A key names the one block or subgraph that carries it as its `unique_name` or its `name`. A key no block carries, a
  * key two blocks carry and two keys for one block are refused before any block is made. A key the block does not
  * declare, given or in the file's `parameters`, is refused after the block is constructed and before it joins the graph.
- * A key of a `ctx_parameters` entry that names none of the block's readable members is refused the same way. A key the
- * block does not declare belongs under the entry's `meta_information`. The entry's map replaces those keys of the
- * block's `parameters`. Every block is constructed with the merged parameters, and its settings load the same map. Its
- * constructor, `settingsChanged()` and `start()` see the given values. A port count such as `n_inputs` sizes the ports
- * before the connections are made.
+ * A key the block does not declare belongs under the entry's `meta_information`. The entry's map replaces those keys of
+ * the block's `parameters`. Every block is constructed with the merged parameters, which its settings check and apply
+ * when the graph takes the block. Its constructor, `applySettings()` and `start()` see the given values. A port count
+ * such as `n_inputs` sizes the ports before the connections are made.
  */
 using BlockSettings = std::map<std::string, property_map, std::less<>>;
 
@@ -123,38 +123,6 @@ struct LoadedBlocks {
     }
 };
 
-/// The number of single-character edits that turn one string into the other.
-inline std::size_t editDistance(std::string_view from, std::string_view to) {
-    std::vector<std::size_t> row(to.size() + 1UZ);
-    for (std::size_t j = 0UZ; j < row.size(); ++j) {
-        row[j] = j;
-    }
-    for (std::size_t i = 1UZ; i <= from.size(); ++i) {
-        std::size_t diagonal = row[0];
-        row[0]               = i;
-        for (std::size_t j = 1UZ; j <= to.size(); ++j) {
-            const std::size_t above = row[j];
-            row[j]                  = std::min({row[j] + 1UZ, row[j - 1UZ] + 1UZ, diagonal + (from[i - 1UZ] == to[j - 1UZ] ? 0UZ : 1UZ)});
-            diagonal                = above;
-        }
-    }
-    return row[to.size()];
-}
-
-/// Up to three of the candidates nearest to the name, nearest first, joined for a message.
-inline std::string closestNames(std::string_view name, const std::ranges::input_range auto& candidates) {
-    std::vector<std::pair<std::size_t, std::string_view>> ranked;
-    for (const auto& candidate : candidates) {
-        ranked.emplace_back(editDistance(name, candidate), candidate);
-    }
-    std::ranges::sort(ranked);
-    std::string joined;
-    for (const auto& [distance, candidate] : ranked | std::views::take(3)) {
-        joined += std::format("{}'{}'", joined.empty() ? "" : ", ", candidate);
-    }
-    return joined;
-}
-
 /// What the loader reads of a block before it makes the block.
 struct BlockIdentity {
     std::string type;
@@ -188,18 +156,11 @@ inline std::vector<const property_map*> resolveBlockSettings(const Tensor<pmt::V
     }
 
     std::vector<std::pair<std::size_t, BlockIdentity>> identities;
-    std::set<std::string_view, std::less<>>            carriedKeys;
     for (std::size_t position = 0UZ; position < blocks.size(); ++position) {
         if (const auto grcBlock = checked_access_ptr<const property_map, false>{blocks[position].get_if<property_map>()}; grcBlock != nullptr) {
             identities.emplace_back(position, readBlockIdentity(*grcBlock));
         }
     }
-    for (const auto& [position, identity] : identities) {
-        carriedKeys.insert(identity.uniqueName);
-        carriedKeys.insert(identity.name);
-    }
-    carriedKeys.erase(std::string_view{});
-
     auto describe = [](const std::pair<std::size_t, BlockIdentity>& block) {
         const auto& [position, identity] = block;
         return identity.uniqueName.empty() ? std::format("block {} '{}' of type '{}'", position, identity.name, identity.type) : std::format("block {} '{}' of type '{}' with unique_name '{}'", position, identity.name, identity.type, identity.uniqueName);
@@ -216,7 +177,7 @@ inline std::vector<const property_map*> resolveBlockSettings(const Tensor<pmt::V
         }
 
         if (carriers.empty()) {
-            throw gr::exception(std::format("settings are given for block '{}', and the graph holds no block of that name; the nearest are {}", key, closestNames(key, carriedKeys)));
+            throw gr::exception(std::format("settings are given for block '{}', and the graph holds no block of that name", key));
         }
         if (carriers.size() > 1UZ) {
             std::string named;
@@ -235,13 +196,20 @@ inline std::vector<const property_map*> resolveBlockSettings(const Tensor<pmt::V
     return settingsByPosition;
 }
 
-/// Throws for a key of `parameters` that `declared` does not hold, naming the nearest declared keys.
-inline void checkDeclared(const std::set<std::string>& declared, std::string_view blockName, std::string_view typeName, const property_map& parameters) {
+/// Throws one `settings::RefusedSettings` when `parameters` holds keys `declared` lacks: an entry per key with the reason
+/// "unknown setting", a message naming the block by `blockName` and each key, and `uniqueName` as its block.
+inline void checkDeclared(const std::set<std::string>& declared, std::string_view blockName, std::string_view uniqueName, std::string_view typeName, const property_map& parameters) {
+    settings::Rejected unknown;
+    std::string        names;
     for (const auto& [key, value] : parameters) {
-        const std::string_view name(key.data(), key.size());
-        if (!declared.contains(std::string(name))) {
-            throw gr::exception(std::format("block '{}' of type '{}' declares no setting named '{}'; the nearest are {}", blockName, typeName, name, closestNames(name, declared)));
+        std::string name(key.data(), key.size());
+        if (!declared.contains(name)) {
+            names += std::format("{}'{}'", names.empty() ? "" : ", ", name);
+            unknown.push_back(settings::Rejection{.key = std::move(name), .reason = "unknown setting"});
         }
+    }
+    if (!unknown.empty()) {
+        throw settings::RefusedSettings(std::format("block '{}' of type '{}' declares no setting named {}", blockName, typeName, names), std::move(unknown), uniqueName);
     }
 }
 
@@ -269,36 +237,19 @@ inline property_map readEntryParameters(const property_map& grcBlock, const Bloc
     return *parameters;
 }
 
-/// Loads `parameters`, the entry's `ctx_parameters` and its `tag_couplings` into the block's settings and activates the
-/// default context. `tag_couplings` maps a setting's name to the tag key that sets it.
-inline void loadEntrySettings(BlockModel& block, const property_map& grcBlock, const property_map& parameters, const BlockIdentity& identity) {
-    if (auto loaded = loadRemainingSettings(block, identity.name, identity.type, parameters); !loaded.has_value()) {
-        throw gr::exception(loaded.error().message, loaded.error().sourceLocation);
+/// Loads the entry's `tag_couplings`, a setting's name to the tag key that sets it, and, for a block not constructed with
+/// them, its `parameters`. It throws for an entry whose `ctx_parameters` holds anything but an empty list.
+inline void loadEntrySettings(BlockModel& block, const property_map& grcBlock, const property_map* parametersToLoad, const BlockIdentity& identity) {
+    if (parametersToLoad != nullptr) {
+        loadRemainingSettings(block, identity.name, identity.type, *parametersToLoad);
     }
 
+    // a block holds no context-specific values: a load would drop them, and the next save would write the file
+    // without them
     if (auto it = grcBlock.find("ctx_parameters"); it != grcBlock.end()) {
-        const auto parametersCtx = checked_access_ptr<const Tensor<pmt::Value>, false>{it->second.get_if<Tensor<pmt::Value>>()};
-        if (parametersCtx == nullptr) {
-            throw gr::exception(std::format("Unable to create block '{}' of type '{}': ctx_parameters is not a list", identity.name, identity.type));
-        }
-
-        // a context's keys are checked against the readable members. The writer stores every readable member there.
-        const std::set<std::string> readable = block.settings().readableMembers();
-        for (const auto& ctxPmt : *parametersCtx) {
-            const auto ctxPar = checked_access_ptr<const property_map, false>{ctxPmt.get_if<property_map>()};
-            if (ctxPar == nullptr) {
-                throw gr::exception(std::format("Unable to create block '{}' of type '{}': a ctx_parameters entry is not a map", identity.name, identity.type));
-            }
-
-            const auto ctxName       = ctxPar->at(std::pmr::string(gr::settings::kContextField)).value_or(std::string_view{});
-            const auto ctxTime       = checked_access_ptr<const std::uint64_t, false>{ctxPar->at(std::pmr::string(gr::settings::kContextTimeField)).get_if<std::uint64_t>()};
-            const auto ctxParameters = checked_access_ptr<const property_map, false>{ctxPar->at("parameters").get_if<property_map>()};
-            if (ctxName.data() == nullptr || ctxTime == nullptr || ctxParameters == nullptr) {
-                throw gr::exception(std::format("Unable to create block '{}' of type '{}': a ctx_parameters entry needs a context, a context_time and a parameters map", identity.name, identity.type));
-            }
-
-            checkDeclared(readable, identity.name, block.typeName(), *ctxParameters);
-            block.settings().loadParametersFromPropertyMap(*ctxParameters, SettingsCtx{*ctxTime, ctxName});
+        const auto contexts = checked_access_ptr<const Tensor<pmt::Value>, false>{it->second.get_if<Tensor<pmt::Value>>()};
+        if (!it->second.is_monostate() && (contexts == nullptr || contexts->size() != 0UZ)) {
+            throw gr::exception(std::format("Unable to create block '{}' of type '{}': the loader reads no ctx_parameters; remove the field or leave the list empty", identity.name, identity.type));
         }
     }
 
@@ -307,15 +258,9 @@ inline void loadEntrySettings(BlockModel& block, const property_map& grcBlock, c
         if (couplings == nullptr) {
             throw gr::exception(std::format("Unable to create block '{}' of type '{}': tag_couplings is not a map", identity.name, identity.type));
         }
-        try {
-            block.settings().setTagCouplings(*couplings);
-        } catch (const gr::exception& refused) {
-            throw gr::exception(std::format("Unable to create block '{}' of type '{}': {}", identity.name, identity.type, refused.message));
+        if (const std::expected<void, settings::Rejected> coupled = block.settings().setTagCouplings(*couplings); !coupled) {
+            throw settings::RefusedSettings(std::format("Unable to create block '{}' of type '{}': {}", identity.name, identity.type, settings::describeRejected(coupled.error())), coupled.error(), block.uniqueName());
         }
-    }
-
-    if (const auto failed = block.settings().activateContext(); failed == std::nullopt) {
-        throw gr::exception("Settings for context could not be activated");
     }
 }
 
@@ -338,12 +283,13 @@ inline void loadEntrySettings(BlockModel& block, const property_map& grcBlock, c
     return minBufferSize;
 }
 
-inline LoadedBlocks loadGraphFromMap(PluginLoader& loader, gr::Graph& resultGraph, gr::property_map yaml, const BlockSettings& overrides = {}, std::source_location location = std::source_location::current()) {
+/// Loads a graph file's map into `resultGraph`, or the `graph` of one of its `SUBGRAPH` entries.
+inline LoadedBlocks loadGraphFromMap(PluginLoader& loader, gr::Graph& resultGraph, const gr::property_map& yaml, const BlockSettings& overrides = {}, std::source_location location = std::source_location::current()) {
     LoadedBlocks createdBlocks;
 
     Tensor<pmt::Value> blks;
     if (auto it = yaml.find("blocks"); it != yaml.end()) {
-        if (const auto blkRef = checked_access_ptr<Tensor<pmt::Value>, false>{it->second.get_if<Tensor<pmt::Value>>()}; blkRef != nullptr) {
+        if (const auto blkRef = checked_access_ptr<const Tensor<pmt::Value>, false>{it->second.get_if<Tensor<pmt::Value>>()}; blkRef != nullptr) {
             blks = *blkRef;
         }
     }
@@ -388,7 +334,7 @@ inline LoadedBlocks loadGraphFromMap(PluginLoader& loader, gr::Graph& resultGrap
             }
             const auto&        graphData    = *_graphData;
             gr::Graph&         graph        = *graphWrapper->graph();
-            const LoadedBlocks innerBlocks  = loadGraphFromMap(loader, graph, graphData);
+            const LoadedBlocks innerBlocks  = loadGraphFromMap(loader, graph, graphData, {}, location);
             const auto         exportedIt   = graphData.find("exported_ports");
             const auto         exportedList = exportedIt == graphData.cend() ? Tensor<pmt::Value>() : exportedIt->second.value_or(Tensor<pmt::Value>());
             for (const auto& exportedPort_ : exportedList) {
@@ -475,24 +421,20 @@ inline LoadedBlocks loadGraphFromMap(PluginLoader& loader, gr::Graph& resultGrap
             currentBlock = std::make_shared<GraphWrapper<gr::Graph>>(gr::Graph(loader, parameters));
         }
 
-        if (!split.fromDefinition) {
-            // the settings take the map once, below, and Settings::init() does not apply the constructor's copy again
-            currentBlock->settings().setInitBlockParameters({});
-        }
-        checkDeclared(currentBlock->settings().writableMembers(), blockName, currentBlock->typeName(), parameters);
+        checkDeclared(currentBlock->settings().writableMembers(), blockName, currentBlock->uniqueName(), currentBlock->typeName(), parameters);
 
         currentBlock->setName(blockName);
-        loadEntrySettings(*currentBlock, grcBlock, parameters, identity);
+        // a definition is constructed with its exported parameters alone, so its other keys load as settings
+        loadEntrySettings(*currentBlock, grcBlock, split.fromDefinition ? &parameters : nullptr, identity);
         if (schedulerId.has_value()) {
-            // A scheduler's init() hides the block init() that addBlock() calls. The loader applies the scheduler's
+            // A scheduler's init() hides the block init() that addBlock() calls. The loader initializes the scheduler's
             // settings here.
-            const ApplyStagedParametersResult applied = currentBlock->settings().applyStagedParameters();
-            if (!applied.failedParameters.empty()) {
-                throw gr::exception(std::format("Unable to create block '{}' of type '{}': {}", blockName, *schedulerId, applied.refusal));
+            if (const std::expected<void, settings::Rejected> initialized = currentBlock->settings().init(); !initialized) {
+                throw settings::RefusedSettings(std::format("Unable to create block '{}' of type '{}': {}", blockName, *schedulerId, settings::describeRejected(initialized.error())), initialized.error(), currentBlock->uniqueName());
             }
         }
         restoreMetaInformation(*currentBlock);
-        // a subgraph loads its blocks before it joins the graph. A refused inner block leaves the graph as it was.
+        // a subgraph loads its blocks before it joins the graph, so a refused inner block leaves the graph as it was
         if (isSubgraph) {
             loadGraph(currentBlock);
         }
@@ -503,7 +445,7 @@ inline LoadedBlocks loadGraphFromMap(PluginLoader& loader, gr::Graph& resultGrap
 
     Tensor<pmt::Value> connections;
     if (auto it = yaml.find("connections"); it != yaml.end()) {
-        if (const auto connRef = checked_access_ptr<Tensor<pmt::Value>, false>{it->second.get_if<Tensor<pmt::Value>>()}; connRef != nullptr) {
+        if (const auto connRef = checked_access_ptr<const Tensor<pmt::Value>, false>{it->second.get_if<Tensor<pmt::Value>>()}; connRef != nullptr) {
             connections = *connRef;
         }
     }
@@ -641,8 +583,7 @@ inline gr::property_map saveGraphToMap(PluginLoader& loader, const gr::Graph& ro
 } // namespace detail
 
 /// Reads a graph from a GRC document, with `overrides` merged over the parameters of the top-level blocks its keys name
-/// (see `BlockSettings`). A key no block carries, a key two blocks carry and a key a block does not declare are
-/// refused.
+/// (see `BlockSettings`). A key no block carries, a key two blocks carry and a key a block does not declare are refused.
 inline gr::meta::indirect<gr::Graph> loadGrc(PluginLoader& loader, std::string_view yamlSrc, const BlockSettings& overrides = {}, std::source_location location = std::source_location::current()) {
     gr::meta::indirect<gr::Graph> resultGraph{loader};
     const auto                    yaml = pmt::yaml::deserialize(yamlSrc);
@@ -658,7 +599,7 @@ inline gr::meta::indirect<gr::Graph> loadGrc(PluginLoader& loader, std::string_v
 /// skimming a block sees what it is before how it is configured. Every map in the document is
 /// emitted with these keys first and the remainder lexicographically, which also makes the
 /// output deterministic (the underlying map's own iteration order is a hash artifact).
-inline constexpr std::array<std::string_view, 13> grcYamlKeyOrder{"id", "name", "unique_name", "block_category", "meta_information", "parameters", "ctx_parameters", "tag_couplings", "scheduler", "exported_ports", "blocks", "connections", "graph"};
+inline constexpr std::array<std::string_view, 12> grcYamlKeyOrder{"id", "name", "unique_name", "block_category", "meta_information", "parameters", "tag_couplings", "scheduler", "exported_ports", "blocks", "connections", "graph"};
 
 inline std::string saveGrc(PluginLoader& loader, const gr::Graph& rootGraph) { return pmt::yaml::serialize(detail::saveGraphToMap(loader, rootGraph), grcYamlKeyOrder); }
 
@@ -776,12 +717,10 @@ inline std::expected<void, gr::Error> evaluateRecipeExpressions(Tensor<pmt::Valu
         if (blockEntry == nullptr) {
             continue;
         }
-        // only `parameters` takes expressions; a context's parameters and the tag couplings are read as written
-        for (const std::string_view literalKey : {std::string_view("ctx_parameters"), std::string_view("tag_couplings")}) {
-            if (const auto literalIt = blockEntry->find(std::pmr::string(literalKey)); literalIt != blockEntry->end()) {
-                if (auto found = firstRecipeExpressionIn(literalIt->second); found.has_value()) {
-                    return std::unexpected(gr::Error(std::format("recipe_expression_parse: '{}' in {} is not evaluated; an expression belongs in parameters", recipe::detail::printableEcho(*found), literalKey)));
-                }
+        // only `parameters` takes expressions; the tag couplings are read as written
+        if (const auto couplingsIt = blockEntry->find("tag_couplings"); couplingsIt != blockEntry->end()) {
+            if (auto found = firstRecipeExpressionIn(couplingsIt->second); found.has_value()) {
+                return std::unexpected(gr::Error(std::format("recipe_expression_parse: '{}' in tag_couplings is not evaluated; an expression belongs in parameters", recipe::detail::printableEcho(*found))));
             }
         }
         std::string blockName;
@@ -792,6 +731,17 @@ inline std::expected<void, gr::Error> evaluateRecipeExpressions(Tensor<pmt::Valu
                         blockName.assign(nameView);
                     }
                 }
+                // a derived value below the composite's own level, which a later change finds by the block's name
+                const auto bind = [&outBindings, &namePath, &blockName](std::string_view key, recipe::Binding binding) -> std::expected<void, gr::Error> {
+                    if (blockName.empty()) {
+                        return std::unexpected(gr::Error(std::format("recipe_expression_parse: the block holding the derived '{}' needs a name so the value can re-derive live", recipe::detail::printableEcho(key))));
+                    }
+                    binding.namePath = namePath;
+                    binding.namePath.push_back(blockName);
+                    binding.settingKey = std::string(key);
+                    outBindings.push_back(std::move(binding));
+                    return {};
+                };
                 for (auto& [key, value] : *parameters) {
                     if (auto* sequence = value.get_if<Tensor<pmt::Value>>(); sequence != nullptr) {
                         auto program = evaluateSequenceElements(*sequence, declarations, values);
@@ -799,12 +749,9 @@ inline std::expected<void, gr::Error> evaluateRecipeExpressions(Tensor<pmt::Valu
                             return std::unexpected(program.error());
                         }
                         if (!program->empty() && insideComposite) {
-                            if (blockName.empty()) {
-                                return std::unexpected(gr::Error(std::format("recipe_expression_parse: the block holding a derived '{}' sequence needs a name so the elements can re-evaluate live", recipe::detail::printableEcho(key))));
+                            if (auto bound = bind(key, {.namePath = {}, .settingKey = {}, .expression = {}, .substituted = std::nullopt, .sequence = std::move(*program)}); !bound.has_value()) {
+                                return bound;
                             }
-                            std::vector<std::string> path = namePath;
-                            path.push_back(blockName);
-                            outBindings.push_back({.namePath = std::move(path), .settingKey = std::string(key), .expression = {}, .substituted = std::nullopt, .sequence = std::move(*program)});
                         }
                         continue;
                     }
@@ -834,12 +781,9 @@ inline std::expected<void, gr::Error> evaluateRecipeExpressions(Tensor<pmt::Valu
                     }
                     if (substituted.has_value()) {
                         if (insideComposite) {
-                            if (blockName.empty()) {
-                                return std::unexpected(gr::Error(std::format("recipe_expression_parse: the block holding '={}' needs a name so the parameter can re-substitute live", recipe::detail::printableEcho(reference))));
+                            if (auto bound = bind(key, {.namePath = {}, .settingKey = {}, .expression = {}, .substituted = substituted, .sequence = {}}); !bound.has_value()) {
+                                return bound;
                             }
-                            std::vector<std::string> path = namePath;
-                            path.push_back(blockName);
-                            outBindings.push_back({.namePath = std::move(path), .settingKey = std::string(key), .expression = {}, .substituted = substituted, .sequence = {}});
                         }
                         value = values[*substituted];
                         continue;
@@ -854,12 +798,9 @@ inline std::expected<void, gr::Error> evaluateRecipeExpressions(Tensor<pmt::Valu
                         return std::unexpected(result.error());
                     }
                     if (insideComposite) {
-                        if (blockName.empty()) {
-                            return std::unexpected(gr::Error(std::format("recipe_expression_parse: the block holding '={}' needs a name so the expression can re-evaluate live", recipe::detail::printableEcho(expression->source))));
+                        if (auto bound = bind(key, {.namePath = {}, .settingKey = {}, .expression = *expression, .substituted = std::nullopt, .sequence = {}}); !bound.has_value()) {
+                            return bound;
                         }
-                        std::vector<std::string> path = namePath;
-                        path.push_back(blockName);
-                        outBindings.push_back({.namePath = std::move(path), .settingKey = std::string(key), .expression = *expression, .substituted = std::nullopt, .sequence = {}});
                     }
                     value = std::move(*result);
                 }
@@ -905,7 +846,7 @@ inline std::expected<void, gr::Error> evaluateRecipeExpressions(Tensor<pmt::Valu
 
 } // namespace detail
 
-inline std::expected<std::shared_ptr<gr::BlockModel>, gr::Error> detail::instantiateBlockFromYamlDefinition(PluginLoader& loader, const detail::YamlDefinitionsLoader::Definition& def, const property_map& parameters) noexcept {
+inline std::expected<std::shared_ptr<gr::BlockModel>, gr::Error> detail::instantiateBlockFromYamlDefinition(PluginLoader& loader, const detail::YamlDefinitionsLoader::Definition& def, const property_map& parameters) {
     try {
         // the expressions of a copy of the definition are evaluated against the declarations overlaid with the caller's
         // parameters before the graph loader runs, so the loader reads literal values alone
@@ -943,16 +884,18 @@ inline std::expected<std::shared_ptr<gr::BlockModel>, gr::Error> detail::instant
             return std::unexpected(gr::Error{"YAML definition produced no blocks"});
         }
         if (!declarations.empty()) {
-            // a parameter change on the composite re-evaluates the expressions and stages the results. A
+            // a call that names a parameter on the composite re-evaluates the expressions and sets the results. A
             // scheduler-managed composite has no GraphWrapper to carry the bindings, so its parameters apply at
             // instantiation only.
             if (auto* wrapper = dynamic_cast<GraphWrapper<gr::Graph>*>(blocks.front().get()); wrapper != nullptr) {
-                if (auto attached = wrapper->attachRecipeBindings({.declarations = std::move(declarations), .bindings = std::move(bindings), .values = std::move(*values), .lastStaged = {}}); !attached.has_value()) {
+                if (auto attached = wrapper->attachRecipeBindings({.declarations = std::move(declarations), .bindings = std::move(bindings), .values = std::move(*values)}, parameters, def.metadata.block_type); !attached.has_value()) {
                     return std::unexpected(attached.error());
                 }
             }
         }
         return blocks.front();
+    } catch (const settings::RefusedSettings&) { // the caller receives the refused entries
+        throw;
     } catch (const gr::exception& e) {
         return std::unexpected(gr::Error{e});
     } catch (const std::exception& e) {
