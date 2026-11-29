@@ -116,19 +116,28 @@ inline RecipeParameterSplit splitRecipeParameters(PluginLoader& loader, std::str
     return split;
 }
 
-/// loads a split's `remaining` keys into `block`'s settings; a refusal names the block, its type and the refused key
-inline std::expected<void, gr::Error> loadRemainingSettings(BlockModel& block, std::string_view blockName, std::string_view blockType, const property_map& remaining) {
-    try {
-        block.settings().loadParametersFromPropertyMap(remaining);
-    } catch (const gr::exception& refusal) {
-        return std::unexpected(gr::Error(std::format("Unable to create block '{}' of type '{}': {}", blockName, blockType, refusal.message), refusal.sourceLocation));
+/// loads a split's `remaining` keys into `block`'s settings, and each key the block declares no setting of into its
+/// `meta_information`. Throws `settings::RefusedSettings` for a refused key, naming the block and its type
+inline void loadRemainingSettings(BlockModel& block, std::string_view blockName, std::string_view blockType, const property_map& remaining) {
+    const std::set<std::string> writable = block.settings().writableMembers();
+    property_map                changes;
+    for (const auto& [key, value] : remaining) {
+        if (writable.contains(std::string(key))) {
+            changes.insert_or_assign(key, value);
+        } else {
+            block.metaInformation().insert_or_assign(key, value);
+        }
     }
-    return {};
+    const std::expected<settings::Values, settings::Rejected> loaded = block.settings().set(changes);
+    if (const settings::Rejected refused = loaded ? settings::detail::failedKeys(*loaded) : loaded.error(); !refused.empty()) {
+        throw settings::RefusedSettings(std::format("Unable to create block '{}' of type '{}': {}", blockName, blockType, settings::describeRejected(refused)), refused, block.uniqueName());
+    }
 }
 
 /// builds a block of a definition-backed type from `split.exported`, labels it `blockName` when that is not empty and
-/// loads `split.remaining` as its settings. A refusal names the block, its type and the reason. The value is null when
-/// the loader builds nothing for `blockType`.
+/// loads `split.remaining` as its settings. An error names the block, its type and the reason. A setting the block
+/// refuses throws `settings::RefusedSettings` naming the block; one a block inside the definition refuses throws it
+/// from that block, naming the inner block. The value is null when the loader builds nothing for `blockType`.
 inline std::expected<std::shared_ptr<BlockModel>, gr::Error> instantiateRecipe(PluginLoader& loader, std::string_view blockType, std::string_view blockName, const RecipeParameterSplit& split) {
     std::expected<std::shared_ptr<BlockModel>, gr::Error> instantiated = loader.instantiateOrError(blockType, split.exported);
     if (!instantiated.has_value()) {
@@ -140,9 +149,7 @@ inline std::expected<std::shared_ptr<BlockModel>, gr::Error> instantiateRecipe(P
     if (!blockName.empty()) {
         (*instantiated)->setName(std::string(blockName));
     }
-    if (auto loaded = loadRemainingSettings(**instantiated, blockName, blockType, split.remaining); !loaded.has_value()) {
-        return std::unexpected(loaded.error());
-    }
+    loadRemainingSettings(**instantiated, blockName, blockType, split.remaining);
     return instantiated;
 }
 
