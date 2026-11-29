@@ -148,6 +148,9 @@ protected:
     mutable State _state{lifecycle::State::IDLE};
 
     void setAndNotifyState(State newState) {
+        if constexpr (requires(TDerived d) { d.followLifecycleState(newState); }) {
+            static_cast<TDerived*>(this)->followLifecycleState(newState);
+        }
         if constexpr (requires(TDerived d) { d.stateChanged(newState); }) {
             static_cast<TDerived*>(this)->stateChanged(newState);
         }
@@ -247,6 +250,9 @@ public:
             if (isSatisfiedTransition(oldState, newState)) {
                 notifyTransitionSatisfied(newState, oldState);
                 return {};
+            }
+            if constexpr (requires(TDerived d) { d.followLifecycleState(newState); }) {
+                static_cast<TDerived*>(this)->followLifecycleState(newState);
             }
             if constexpr (requires(TDerived d) { d.stateChanged(newState); }) {
                 static_cast<TDerived*>(this)->stateChanged(newState);

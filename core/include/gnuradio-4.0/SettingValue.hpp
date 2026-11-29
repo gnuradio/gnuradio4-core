@@ -13,12 +13,15 @@
 #include <map>
 #include <optional>
 #include <ranges>
+#include <source_location>
 #include <string>
 #include <string_view>
 #include <type_traits>
 #include <utility>
 #include <vector>
 
+#include <gnuradio-4.0/Exception.hpp>
+#include <gnuradio-4.0/Export.hpp>
 #include <gnuradio-4.0/PmtTypeHelpers.hpp>
 #include <gnuradio-4.0/Tag.hpp>
 #include <gnuradio-4.0/Tensor.hpp>
@@ -57,11 +60,41 @@ using Rejected = std::vector<Rejection>;
     return text;
 }
 
-// the causes of a call's pending value; where several apply, the first is given. A call on a scheduler's worker thread
-// never waits, since the wait could hold the thread that runs the block's work call. A read's pending value gives none
+// the entries as a host reads them, each key as `<block>.<key>` and an entry that names no key as `<block>`, where
+// `block` is the unique name of the refusing block or scheduler
+[[nodiscard]] inline Rejected keyedByBlock(std::string_view block, Rejected rejected) {
+    for (Rejection& entry : rejected) {
+        entry.key = entry.key.empty() ? std::string(block) : std::format("{}.{}", block, entry.key);
+    }
+    return rejected;
+}
+
+// the refusal of settings where no result carries one: a constructor's, or the loader's while it builds a graph. The
+// message names the refused entries, which `rejected` holds, and `block` is the unique name of the block or scheduler
+// that refused them. Its destructor is defined in gnuradio-shared-state, as that of gr::exception, so that a catch in
+// one shared object recognizes the type thrown in another
+struct GNURADIO_EXPORT RefusedSettings : gr::exception {
+    Rejected    rejected;
+    std::string block; // the unique name of the refusing block or scheduler
+
+    RefusedSettings(std::string_view msg, Rejected entries, std::string_view blockName, std::source_location location = std::source_location::current()) : gr::exception(msg, location), rejected(std::move(entries)), block(blockName) {}
+    RefusedSettings(const RefusedSettings&)            = default;
+    RefusedSettings(RefusedSettings&&)                 = default;
+    RefusedSettings& operator=(const RefusedSettings&) = default;
+    RefusedSettings& operator=(RefusedSettings&&)      = default;
+    ~RefusedSettings() override;
+};
+
+// the causes of a call's pending value; where several apply, the first is given. A `noWait` call, or one on a scheduler's
+// worker thread, waits for no apply, since the apply may need that thread. It names the work call, or, while an apply
+// is under way, that apply, which applies the key when it ends; a work call's apply leaves the key to the next work
+// call. A set() on a running scheduler returns each of its keys pending for its next start and waits for no apply. A
+// read's pending value gives no cause
 inline constexpr std::string_view kPendingNotRunning = "not running";
 inline constexpr std::string_view kPendingOnWorker   = "applies at the block's next work call";
+inline constexpr std::string_view kPendingQueued     = "queued while the block's settings are busy";
 inline constexpr std::string_view kPendingTimeout    = "timeout";
+inline constexpr std::string_view kPendingNextStart  = "applies at the scheduler's next start";
 
 // a call's timeout: `noWait` and any negative duration do not wait, and no timeout given waits the scheduler's
 // default, else `kDefaultTimeout`
