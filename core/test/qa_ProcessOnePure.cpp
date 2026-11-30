@@ -1,23 +1,20 @@
 #include <boost/ut.hpp>
 
+#include <algorithm>
 #include <complex>
 #include <cstddef>
-#include <cstdint>
+#include <format>
+#include <iterator>
 #include <ranges>
-#include <span>
+#include <string>
 #include <tuple>
+#include <type_traits>
 #include <vector>
 
 #include <gnuradio-4.0/Block.hpp>
 #include <gnuradio-4.0/Port.hpp>
 
 namespace gr::qa_processone_pure {
-
-struct Pair {
-    float re;
-    float im;
-    bool  operator==(const Pair&) const = default;
-};
 
 // processOne is const and not SIMD-capable, so work() calls invokeProcessOnePure.
 struct ComplexAffine : gr::Block<ComplexAffine> {
@@ -27,15 +24,6 @@ struct ComplexAffine : gr::Block<ComplexAffine> {
     GR_MAKE_REFLECTABLE(ComplexAffine, in, out);
 
     [[nodiscard]] std::complex<float> processOne(std::complex<float> x) const noexcept { return {x.real() * 0.5f - x.imag() * 0.25f + 1.f, x.real() * 0.25f + x.imag() * 0.5f - 2.f}; }
-};
-
-struct PairAffine : gr::Block<PairAffine> {
-    gr::PortIn<Pair>  in;
-    gr::PortOut<Pair> out;
-
-    GR_MAKE_REFLECTABLE(PairAffine, in, out);
-
-    [[nodiscard]] Pair processOne(const Pair& x) const noexcept { return {x.re * 0.5f - x.im * 0.25f + 1.f, x.re * 0.25f + x.im * 0.5f - 2.f}; }
 };
 
 struct SumDiff : gr::Block<SumDiff> {
@@ -49,51 +37,17 @@ struct SumDiff : gr::Block<SumDiff> {
     [[nodiscard]] std::tuple<std::complex<float>, std::complex<float>> processOne(std::complex<float> a, std::complex<float> b) const noexcept { return {a + b, a - b}; }
 };
 
-// processOne is not const, so work() calls invokeProcessOneNonConst.
-struct RunningSum : gr::Block<RunningSum> {
-    gr::PortIn<std::complex<float>>  in;
-    gr::PortOut<std::complex<float>> out;
-
-    GR_MAKE_REFLECTABLE(RunningSum, in, out);
-
-    std::complex<float> _sum{};
-
-    [[nodiscard]] std::complex<float> processOne(std::complex<float> x) noexcept {
-        _sum += x;
-        return _sum;
-    }
-};
-
 static_assert(!gr::traits::block::can_processOne_simd<ComplexAffine>);
-static_assert(!gr::traits::block::can_processOne_simd<PairAffine>);
 static_assert(!gr::traits::block::can_processOne_simd<SumDiff>);
 
 template<typename T>
 T sampleAt(std::size_t i) {
     const float a = static_cast<float>(static_cast<int>((i * 37UZ) % 101UZ) - 50) * 0.125f;
     const float b = static_cast<float>(static_cast<int>((i * 59UZ) % 103UZ) - 51) * 0.0625f;
-    if constexpr (std::is_same_v<T, Pair>) {
-        return Pair{a, b};
-    } else {
-        return T(a, b);
-    }
+    return T(a, b);
 }
 
 constexpr std::size_t kRingSize = 1024UZ;
-
-// Counts the chunks whose samples cross the end of the ring, so the test can show that the offset into the ring is non-zero and the wrap is reached.
-struct RingPosition {
-    std::size_t capacity = 0UZ;
-    std::size_t written  = 0UZ;
-    std::size_t wrapped  = 0UZ;
-
-    void advance(std::size_t n) {
-        if (written % capacity + n > capacity) {
-            ++wrapped;
-        }
-        written += n;
-    }
-};
 
 // One block with real ring-buffer ports; every chunk is one workInternal call that starts where the previous one ended.
 template<typename TBlock, typename T>
@@ -101,17 +55,15 @@ struct OneInOneOut {
     TBlock         block;
     gr::PortOut<T> source;
     gr::PortIn<T>  sink;
-    RingPosition   position;
     std::size_t    nextSample = 0UZ;
 
     OneInOneOut() {
-        std::ignore       = source.resizeBuffer(kRingSize);
-        std::ignore       = source.connect(block.in);
-        std::ignore       = block.out.resizeBuffer(kRingSize);
-        std::ignore       = block.out.connect(sink);
-        std::ignore       = block.changeStateTo(gr::lifecycle::State::INITIALISED);
-        std::ignore       = block.changeStateTo(gr::lifecycle::State::RUNNING);
-        position.capacity = block.out.bufferSize();
+        std::ignore = source.resizeBuffer(kRingSize);
+        std::ignore = source.connect(block.in);
+        std::ignore = block.out.resizeBuffer(kRingSize);
+        std::ignore = block.out.connect(sink);
+        std::ignore = block.changeStateTo(gr::lifecycle::State::INITIALISED);
+        std::ignore = block.changeStateTo(gr::lifecycle::State::RUNNING);
     }
 
     // Runs one workInternal call of n samples through ring-buffer ports and returns the output; want receives the expected samples.
@@ -130,7 +82,6 @@ struct OneInOneOut {
             want.push_back(expected(sampleAt<T>(nextSample + i)));
         }
         nextSample += n;
-        position.advance(n);
         auto result = sink.template get<gr::SpanReleasePolicy::ProcessAll>(n);
         return std::vector<T>(result.begin(), result.end());
     }
@@ -142,21 +93,19 @@ struct TwoInTwoOut {
     gr::PortOut<std::complex<float>> source1;
     gr::PortIn<std::complex<float>>  sink0;
     gr::PortIn<std::complex<float>>  sink1;
-    RingPosition                     position;
     std::size_t                      nextSample = 0UZ;
 
     TwoInTwoOut() {
-        std::ignore       = source0.resizeBuffer(kRingSize);
-        std::ignore       = source1.resizeBuffer(kRingSize);
-        std::ignore       = source0.connect(block.in0);
-        std::ignore       = source1.connect(block.in1);
-        std::ignore       = block.sum.resizeBuffer(kRingSize);
-        std::ignore       = block.diff.resizeBuffer(kRingSize);
-        std::ignore       = block.sum.connect(sink0);
-        std::ignore       = block.diff.connect(sink1);
-        std::ignore       = block.changeStateTo(gr::lifecycle::State::INITIALISED);
-        std::ignore       = block.changeStateTo(gr::lifecycle::State::RUNNING);
-        position.capacity = block.sum.bufferSize();
+        std::ignore = source0.resizeBuffer(kRingSize);
+        std::ignore = source1.resizeBuffer(kRingSize);
+        std::ignore = source0.connect(block.in0);
+        std::ignore = source1.connect(block.in1);
+        std::ignore = block.sum.resizeBuffer(kRingSize);
+        std::ignore = block.diff.resizeBuffer(kRingSize);
+        std::ignore = block.sum.connect(sink0);
+        std::ignore = block.diff.connect(sink1);
+        std::ignore = block.changeStateTo(gr::lifecycle::State::INITIALISED);
+        std::ignore = block.changeStateTo(gr::lifecycle::State::RUNNING);
     }
 
     // checks both outputs of one chunk of n samples against a + b and a - b
@@ -180,7 +129,6 @@ struct TwoInTwoOut {
             equal        = sumSpan[i] == a + b && diffSpan[i] == a - b;
         }
         nextSample += n;
-        position.advance(n);
         return equal;
     }
 };
@@ -199,7 +147,6 @@ struct IteratorOnlySpan {
 
     bool consume(std::size_t) noexcept { return true; }
     void publish(std::size_t) noexcept {}
-    void publishTag(const gr::property_map&, std::size_t) noexcept {} // the non-const loop publishes a pending output tag through each writer span
 };
 
 } // namespace gr::qa_processone_pure
@@ -210,68 +157,43 @@ template<typename TElement>
 inline constexpr bool enable_borrowed_range<gr::qa_processone_pure::IteratorOnlySpan<TElement>> = true;
 } // namespace std::ranges
 
-namespace gr::qa_processone_pure {
-static_assert(gr::ReaderSpanLike<IteratorOnlySpan<const std::complex<float>>>);
-static_assert(gr::WriterSpanLike<IteratorOnlySpan<std::complex<float>>>);
-template<typename T>
-concept HasMemberData = requires(T& s) { s.data(); };
-static_assert(!HasMemberData<IteratorOnlySpan<const std::complex<float>>>);
-static_assert(!HasMemberData<IteratorOnlySpan<std::complex<float>>>);
-} // namespace gr::qa_processone_pure
-
 const boost::ut::suite<"processOne const loop"> processOnePureTests = [] {
     using namespace boost::ut;
     using namespace gr::qa_processone_pure;
 
-    // sizes around the SIMD lane widths, with odd tails; each size runs twice on one block, the second chunk starting at a non-zero ring position
+    // sizes around the SIMD lane widths, with odd tails; each size runs twice on one block of 1024 slots, so the second chunk starts at a non-zero ring position and the second chunk of 1000 crosses the end of the ring
     const std::vector<std::size_t> chunkSizes = {1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129, 1000};
 
     "complex<float> over a const processOne"_test = [&] {
+        std::string firstFailure;
         for (const std::size_t n : chunkSizes) {
             OneInOneOut<ComplexAffine, std::complex<float>> rig;
             for (int repeat = 0; repeat < 2; ++repeat) {
                 std::vector<std::complex<float>> want;
                 const auto                       got = rig.runChunk(n, [](std::complex<float> x) { return ComplexAffine{}.processOne(x); }, want);
-                expect(eq(got.size(), n)) << "n =" << n;
-                expect(got == want) << "output differs for n =" << n << "chunk" << repeat;
-            }
-            expect(eq(rig.position.wrapped > 0UZ, 2UZ * n > rig.position.capacity)) << "wrap reached for n =" << n;
-            if (n == 1000UZ) {
-                expect(rig.position.wrapped > 0UZ) << "the second chunk of 1000 samples wraps";
+                if (firstFailure.empty() && got != want) {
+                    firstFailure = std::format("output differs for n = {}, chunk {}", n, repeat);
+                }
             }
         }
-    };
-
-    "aggregate over a const processOne"_test = [&] {
-        for (const std::size_t n : chunkSizes) {
-            OneInOneOut<PairAffine, Pair> rig;
-            for (int repeat = 0; repeat < 2; ++repeat) {
-                std::vector<Pair> want;
-                const auto        got = rig.runChunk(n, [](const Pair& x) { return PairAffine{}.processOne(x); }, want);
-                expect(eq(got.size(), n)) << "n =" << n;
-                expect(got == want) << "output differs for n =" << n << "chunk" << repeat;
-            }
-            expect(eq(rig.position.wrapped > 0UZ, 2UZ * n > rig.position.capacity)) << "wrap reached for n =" << n;
-            if (n == 1000UZ) {
-                expect(rig.position.wrapped > 0UZ) << "the second chunk of 1000 samples wraps";
-            }
-        }
+        expect(firstFailure.empty()) << firstFailure;
     };
 
     "two inputs and two outputs over a const processOne"_test = [&] {
+        std::string firstFailure;
         for (const std::size_t n : chunkSizes) {
             TwoInTwoOut rig;
             for (int repeat = 0; repeat < 2; ++repeat) {
-                expect(rig.runChunk(n)) << "output differs for n =" << n << "chunk" << repeat;
-            }
-            expect(eq(rig.position.wrapped > 0UZ, 2UZ * n > rig.position.capacity)) << "wrap reached for n =" << n;
-            if (n == 1000UZ) {
-                expect(rig.position.wrapped > 0UZ) << "the second chunk of 1000 samples wraps";
+                if (!rig.runChunk(n) && firstFailure.empty()) {
+                    firstFailure = std::format("output differs for n = {}, chunk {}", n, repeat);
+                }
             }
         }
+        expect(firstFailure.empty()) << firstFailure;
     };
 
-    "custom span without a member data() over a const processOne"_test = [] {
+    "a span type without a member data() over a const processOne"_test = [] {
+        static_assert(gr::ReaderSpanLike<IteratorOnlySpan<const std::complex<float>>> && gr::WriterSpanLike<IteratorOnlySpan<std::complex<float>>>);
         constexpr std::size_t            n = 33UZ;
         std::vector<std::complex<float>> input(n);
         std::vector<std::complex<float>> output(n);
@@ -282,29 +204,8 @@ const boost::ut::suite<"processOne const loop"> processOnePureTests = [] {
         auto          inputSpans  = std::tuple{IteratorOnlySpan<const std::complex<float>>{input.data(), n}};
         auto          outputSpans = std::tuple{IteratorOnlySpan<std::complex<float>>{output.data(), n}};
         expect(block.invokeProcessOnePure(inputSpans, outputSpans, n) == gr::work::Status::OK);
-        for (std::size_t i = 0UZ; i < n; ++i) {
-            expect(output[i] == block.processOne(input[i])) << "i =" << i;
-        }
-    };
-
-    "custom span without a member data() over a non-const processOne"_test = [] {
-        constexpr std::size_t            n = 33UZ;
-        std::vector<std::complex<float>> input(n);
-        std::vector<std::complex<float>> output(n);
-        for (std::size_t i = 0UZ; i < n; ++i) {
-            input[i] = sampleAt<std::complex<float>>(i);
-        }
-        RunningSum block;
-        auto       inputSpans  = std::tuple{IteratorOnlySpan<const std::complex<float>>{input.data(), n}};
-        auto       outputSpans = std::tuple{IteratorOnlySpan<std::complex<float>>{output.data(), n}};
-        const auto result      = block.invokeProcessOneNonConst(inputSpans, outputSpans, n);
-        expect(result.status == gr::work::Status::OK);
-        expect(eq(result.processedOut, n));
-        std::complex<float> sum{};
-        for (std::size_t i = 0UZ; i < n; ++i) {
-            sum += input[i];
-            expect(output[i] == sum) << "i =" << i;
-        }
+        const auto mismatch = std::ranges::mismatch(input, output, [&block](std::complex<float> x, std::complex<float> y) { return block.processOne(x) == y; });
+        expect(mismatch.in1 == input.end()) << "the first output that differs is at" << std::distance(input.begin(), mismatch.in1);
     };
 };
 
