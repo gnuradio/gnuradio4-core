@@ -49,4 +49,27 @@ if(UNIX AND NOT APPLE)
   endif()
 endif()
 
+if(APPLE)
+  set(CPACK_GENERATOR "productbuild")
+  # without an explicit list CPack builds a monolithic package and the component selection the unified installer is
+  # built around is lost
+  set(CPACK_COMPONENTS_ALL CORE DEVELOP Unspecified)
+
+  include("${CMAKE_CURRENT_LIST_DIR}/GrProductBuild.cmake")
+  # the identifier identifies gr-core to pkgutil across releases: never reuse it in another GR installer and never
+  # change it between versions
+  gr_configure_productbuild_installer(
+    IDENTIFIER
+    "org.gnuradio.gr4.core"
+    PACKAGES
+    "gr-core=${CPACK_PACKAGE_VERSION}"
+    REGISTER_COMPONENT
+    CORE
+    PRESELECTED_COMPONENTS
+    CORE
+    DEVELOP)
+  # gr-core owns the shared layout, so it ships the one uninstaller that serves every GR 4 package
+  gr_install_productbuild_uninstaller(COMPONENT CORE)
+endif()
+
 include(CPack)

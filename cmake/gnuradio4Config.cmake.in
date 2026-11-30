@@ -60,4 +60,9 @@ include("${CMAKE_CURRENT_LIST_DIR}/GnuRadioTestHelpers.cmake")
 # gr_install_artifact() and gr_install_runtime_dependencies(), so downstream installs share the GR 4 layout
 include("${CMAKE_CURRENT_LIST_DIR}/GrInstall.cmake")
 
+# gr_configure_productbuild_installer(), so downstream macOS installers share the GR 4 install layout and manifest
+if(APPLE)
+  include("${CMAKE_CURRENT_LIST_DIR}/GrProductBuild.cmake")
+endif()
+
 check_required_components(gnuradio4)

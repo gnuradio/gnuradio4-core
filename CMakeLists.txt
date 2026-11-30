@@ -734,8 +734,18 @@ gr_install_artifact(
         "${CMAKE_CURRENT_SOURCE_DIR}/cmake/GnuRadioTestHelpers.cmake"
         "${CMAKE_CURRENT_SOURCE_DIR}/cmake/GnuRadioTestMain.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/cmake/GrInstall.cmake"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cmake/GrProductBuild.cmake"
   DESTINATION "${GR_CMAKECONFIG_INSTALL_DIR}"
   COMPONENT DEVELOP)
+
+# installer templates shared by every downstream GR installer. They are installed on every platform: the superbuild
+# reads them back out of the install prefix and decides there which ones it needs. USE_SOURCE_PERMISSIONS keeps the
+# shell scripts executable, since pkgbuild refuses a --scripts directory it cannot run.
+gr_install_artifact(
+  DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/packaging/productbuild"
+  DESTINATION "${GR_CMAKECONFIG_INSTALL_DIR}/packaging"
+  COMPONENT DEVELOP
+  USE_SOURCE_PERMISSIONS)
 
 # print effective options
 message(STATUS "================================================")
