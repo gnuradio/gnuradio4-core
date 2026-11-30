@@ -86,7 +86,7 @@ function(gr_ut_main_library RESULT_VAR)
   set(_library gr_ut_main)
   if(NOT TARGET ${_library})
     add_library(${_library} STATIC ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/GnuRadioTestMain.cpp)
-    target_link_libraries(${_library} PRIVATE gnuradio-options ut)
+    target_link_libraries(${_library} PRIVATE gnuradio4::gnuradio-options ut)
   endif()
   set(${RESULT_VAR}
       ${_library}
