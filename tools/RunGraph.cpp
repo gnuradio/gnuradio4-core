@@ -164,7 +164,14 @@ setting the scheduler does not declare included.
 std::atomic<bool> gStopRequested{false};
 
 extern "C" {
-static void onSignal(int) { gStopRequested.store(true, std::memory_order_relaxed); }
+// Windows resets a handler to SIG_DFL before it calls it, and SIG_DFL ends the process on SIGINT, so the handler sets
+// itself again for the next signal
+static void onSignal([[maybe_unused]] int signalNumber) {
+#ifdef _WIN32
+    std::signal(signalNumber, onSignal);
+#endif
+    gStopRequested.store(true, std::memory_order_relaxed);
+}
 }
 
 // Sets onSignal as the handler of SIGINT and SIGTERM, and puts back the handlers it replaced when it goes out of scope.
