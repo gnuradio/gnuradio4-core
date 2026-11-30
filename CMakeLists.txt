@@ -732,6 +732,7 @@ gr_install_artifact(
         "${CMAKE_CURRENT_SOURCE_DIR}/cmake/GnuRadio4PrecompileHeaders.cmake"
         "${CMAKE_CURRENT_SOURCE_DIR}/cmake/VirSimdVersion.cmake"
         "${CMAKE_CURRENT_SOURCE_DIR}/cmake/GnuRadioTestHelpers.cmake"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cmake/GnuRadioTestMain.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/cmake/GrInstall.cmake"
   DESTINATION "${GR_CMAKECONFIG_INSTALL_DIR}"
   COMPONENT DEVELOP)
