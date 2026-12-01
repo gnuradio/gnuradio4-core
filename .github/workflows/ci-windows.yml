@@ -53,9 +53,12 @@ jobs:
       - name: Test
         run: |
           ctest --test-dir build --output-on-failure --timeout 120 --no-tests=error
+      # Windows has no rpath: main.exe finds the core DLLs in build\core through PATH
       - name: Execute main binary
         working-directory: ${{ github.workspace }}/build
-        run: .\core\src\main.exe
+        run: |
+          $env:PATH = "${{ github.workspace }}\build\core;$env:PATH"
+          .\core\src\main.exe
       - name: Install
         run: cmake --install build --prefix "${{ github.workspace }}/install"
 
