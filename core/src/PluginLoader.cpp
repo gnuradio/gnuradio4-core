@@ -15,6 +15,16 @@
 #include <unistd.h>
 #endif
 
+#if defined(INTERNAL_ENABLE_BLOCK_PLUGINS) && defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
 namespace gr {
 namespace {
 
@@ -109,3 +119,41 @@ PluginLoader& globalPluginLoader() {
     return instance;
 }
 } // namespace gr
+
+#if defined(INTERNAL_ENABLE_BLOCK_PLUGINS) && defined(_WIN32)
+namespace gr::detail {
+// The libraries a plugin loads are looked for first in its own directory, the running program's directory and
+// System32. An installed plugin's dependencies sit beside it or beside the programs in bin, and PATH need name neither:
+// LOAD_WITH_ALTERED_SEARCH_PATH alone does not search the program's directory. Failing that, the plugin's directory,
+// the system directories and PATH are searched, which a build tree relies on. Both need an absolute path.
+void* openSharedLibrary(const char* path) noexcept {
+    std::error_code             error;
+    const std::filesystem::path absolutePath = std::filesystem::absolute(path, error);
+    if (error) {
+        return ::LoadLibraryA(path);
+    }
+    if (HMODULE module = ::LoadLibraryExW(absolutePath.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS); module != nullptr) {
+        return module;
+    }
+    return ::LoadLibraryExW(absolutePath.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
+}
+void*       findSharedLibrarySymbol(void* handle, const char* name) noexcept { return reinterpret_cast<void*>(::GetProcAddress(static_cast<HMODULE>(handle), name)); }
+void        closeSharedLibrary(void* handle) noexcept { ::FreeLibrary(static_cast<HMODULE>(handle)); }
+std::string lastSharedLibraryError() {
+    const DWORD code = ::GetLastError();
+    if (code == 0UL) {
+        return {};
+    }
+    char*       text   = nullptr;
+    const DWORD nText  = ::FormatMessageA(FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, nullptr, code, 0UL, reinterpret_cast<char*>(&text), 0UL, nullptr);
+    std::string reason = (nText != 0UL && text != nullptr) ? std::string(text, nText) : std::format("error {}", code);
+    if (text != nullptr) {
+        ::LocalFree(text);
+    }
+    while (!reason.empty() && (reason.back() == '\n' || reason.back() == '\r')) {
+        reason.pop_back();
+    }
+    return reason;
+}
+} // namespace gr::detail
+#endif
