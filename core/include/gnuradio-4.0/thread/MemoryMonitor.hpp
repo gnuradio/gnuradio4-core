@@ -6,10 +6,7 @@
 #include <string>
 
 #if defined(_WIN32) || defined(_WIN64)
-// clang-format off
-#include <windows.h>
-#include <psapi.h>
-// clang-format on
+#include <gnuradio-4.0/detail/Win32.hpp>
 #elif defined(__linux__)
 #include <fstream>
 #include <unistd.h>
@@ -39,11 +36,7 @@ struct Stat {
 
 inline Stat getUsage() {
 #if defined(_WIN32) || defined(_WIN64)
-    PROCESS_MEMORY_COUNTERS pmc;
-    if (!GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof(pmc))) {
-        return {.residentSize = 0UZ};
-    }
-    return {.residentSize = pmc.WorkingSetSize};
+    return {.residentSize = gr::detail::win32::residentSetSize().value_or(0UZ)};
 
 #elif defined(__EMSCRIPTEN__)
     return {.residentSize = 0UZ};

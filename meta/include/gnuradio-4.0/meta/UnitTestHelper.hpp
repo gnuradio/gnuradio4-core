@@ -19,9 +19,9 @@
 #include "formatter.hpp"
 
 #if defined(_WIN32)
-#include <windows.h>
+#include <gnuradio-4.0/detail/Win32.hpp>
 [[maybe_unused]] inline const int _set_console_output = [] {
-    SetConsoleOutputCP(CP_UTF8);
+    gr::detail::win32::setConsoleOutputUtf8();
     return 0;
 }();
 #endif
