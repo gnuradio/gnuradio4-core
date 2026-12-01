@@ -625,12 +625,11 @@ const boost::ut::suite<"port::BitMask"> _bitmask = [] { // NOSONAR (N.B. lambda 
 
     "encodeMask OUTPUT/MESSAGE/optional/connected"_test = [] {
         constexpr BitMask mask = port::encodeMask(OUTPUT, MESSAGE, false, true, true);
-        using enum BitMask;
-        expect(not any(mask, Input));
-        expect(not any(mask, Stream));
-        expect(not any(mask, Synchronous));
+        expect(not any(mask, BitMask::Input));
+        expect(not any(mask, BitMask::Stream));
+        expect(not any(mask, BitMask::Synchronous));
         expect(any(mask, BitMask::Optional));
-        expect(any(mask, Connected));
+        expect(any(mask, BitMask::Connected));
     };
 
     "predicates & decoders"_test = [] {
