@@ -4603,9 +4603,9 @@ const boost::ut::suite<"workers that park"> parkingWorkerTests = [] {
         expect(eq(sink._nInOrder, qa_sched::kFiniteSamples)) << schedulerName << "samples delivered in order";
     };
 
-    "a chain of parked workers delivers every sample under multiThreadedBlocking on Simple"_test       = [&] { deliversEverySample.operator()<qa_sched::PoolParkingScheduler>("Simple"); };
-    "a chain of parked workers delivers every sample under multiThreadedBlocking on BreadthFirst"_test = [&] { deliversEverySample.operator()<qa_sched::PoolParkingBreadthFirst>("BreadthFirst"); };
-    "a chain of parked workers delivers every sample under multiThreadedBlocking on DepthFirst"_test   = [&] { deliversEverySample.operator()<qa_sched::PoolParkingDepthFirst>("DepthFirst"); };
+    "a chain of parked workers delivers every sample under multiThreadedBlocking on Simple"_test       = [&] { deliversEverySample.template operator()<qa_sched::PoolParkingScheduler>("Simple"); };
+    "a chain of parked workers delivers every sample under multiThreadedBlocking on BreadthFirst"_test = [&] { deliversEverySample.template operator()<qa_sched::PoolParkingBreadthFirst>("BreadthFirst"); };
+    "a chain of parked workers delivers every sample under multiThreadedBlocking on DepthFirst"_test   = [&] { deliversEverySample.template operator()<qa_sched::PoolParkingDepthFirst>("DepthFirst"); };
 
     // A pool worker at the idle back-off's longest sleep calls its blocks every few hundred microseconds. A parked
     // one calls them only when the progress sequence moves, a wake arrives or the park times out, and none of these
@@ -4864,10 +4864,11 @@ const boost::ut::suite<"workers that park"> parkingWorkerTests = [] {
         expect(lt(delayMs.value_or(static_cast<double>(kParkTimeout.count())), static_cast<double>(kPromptBound.count()))) << policyName << "the end of the quiescence left the worker parked";
     };
 
-    "a block adopted during a held work quiescence runs within a tenth of the park after the quiescence ends under singleThreadedBlocking"_test = [&] { adoptedUnderQuiescenceRuns.operator()<qa_sched::BlockingProbe>("singleThreadedBlocking", parkingSettings, 1UZ); };
+    "a block adopted during a held work quiescence runs within a tenth of the park after the quiescence ends under singleThreadedBlocking"_test = [&] { adoptedUnderQuiescenceRuns.template operator()<qa_sched::BlockingProbe>("singleThreadedBlocking", parkingSettings, 1UZ); };
     "a block adopted during a held work quiescence runs within a tenth of the park after the quiescence ends under multiThreadedBlocking"_test  = [&] {
         auto pool = qa_sched::fixedPool(qa_sched::kParkingPoolName, kParkingThreads);
-        adoptedUnderQuiescenceRuns.operator()<qa_sched::PoolParkingProbe>("multiThreadedBlocking", poolParkingSettings, 2UZ);
+
+        adoptedUnderQuiescenceRuns.template operator()<qa_sched::PoolParkingProbe>("multiThreadedBlocking", poolParkingSettings, 2UZ);
     };
 
     // The test's thread runs the scheduler's message service, and the message reaches msgIn without a wake (see
@@ -4902,7 +4903,8 @@ const boost::ut::suite<"workers that park"> parkingWorkerTests = [] {
     };
     auto poolRespondsAfterServe = [&](std::string_view what, gr::Graph flow, std::size_t nWorkers, auto serve, auto respondedAt) {
         auto pool = qa_sched::fixedPool(qa_sched::kParkingPoolName, kParkingThreads);
-        respondsAfterServe.operator()<qa_sched::PoolParkingProbe>(what, poolParkingSettings, std::move(flow), nWorkers, serve, respondedAt);
+
+        respondsAfterServe.template operator()<qa_sched::PoolParkingProbe>(what, poolParkingSettings, std::move(flow), nWorkers, serve, respondedAt);
     };
     auto stoppedAt = [](const gr::BlockModel* block) -> std::optional<std::chrono::steady_clock::time_point> { return block != nullptr && block->state() == STOPPED ? std::optional(std::chrono::steady_clock::now()) : std::nullopt; };
 
@@ -4965,16 +4967,17 @@ const boost::ut::suite<"workers that park"> parkingWorkerTests = [] {
         const std::string               sinkName(sink.unique_name);
         std::shared_ptr<gr::BlockModel> sinkModel = flow.blocks().back();
         expect(flow.connect<"out", "in">(source, sink).has_value());
-        respondsAfterServe.operator()<TProbe>(
+        respondsAfterServe.template operator()<TProbe>(
             what, settings, std::move(flow), nWorkers, //
             [&](TProbe& scheduler, gr::MsgPortOut& toScheduler) { qa_sched::serveOnCallingThread(scheduler, [&] { gr::sendMessage<gr::message::Command::Set>(toScheduler, scheduler.unique_name, gr::scheduler::property::kRemoveBlock, gr::property_map{{"uniqueName", sinkName}}); }); }, [&](auto&) { return stoppedAt(sinkModel.get()); });
     };
 
     "a block that a message removes stops within a tenth of the park"_test = [&] {
         auto pool = qa_sched::fixedPool(qa_sched::kParkingPoolName, kParkingThreads);
-        removedBlockStops.operator()<qa_sched::PoolParkingProbe>("removed block", poolParkingSettings, 2UZ);
+
+        removedBlockStops.template operator()<qa_sched::PoolParkingProbe>("removed block", poolParkingSettings, 2UZ);
     };
-    "a block that a message served on another thread removes from a parked singleThreadedBlocking run stops within a tenth of the park"_test = [&] { removedBlockStops.operator()<qa_sched::BlockingProbe>("removed block, singleThreadedBlocking", parkingSettings, 1UZ); };
+    "a block that a message served on another thread removes from a parked singleThreadedBlocking run stops within a tenth of the park"_test = [&] { removedBlockStops.template operator()<qa_sched::BlockingProbe>("removed block, singleThreadedBlocking", parkingSettings, 1UZ); };
 
     // the scheduler starts the added scheduler on a pool of its own and queues it for a job list. The added
     // scheduler's graph moves nothing. The queueing is then the only wake
@@ -5053,16 +5056,18 @@ const boost::ut::suite<"workers that park"> parkingWorkerTests = [] {
         expect(!parkedAfterPause) << caseName << "a worker parked after the scheduler read PAUSED";
     };
 
-    "a singleThreadedBlocking worker does not park while a pause sweeps the blocks"_test                              = [&] { pauseParksNoWorker.operator()<qa_sched::BlockingProbe>("singleThreadedBlocking, released in the sweep", false, parkingSettings); };
-    "a singleThreadedBlocking worker whose work() call spans the start of a pause does not park after the pause"_test = [&] { pauseParksNoWorker.operator()<qa_sched::BlockingProbe>("singleThreadedBlocking, work() spanning the start of the pause", true, parkingSettings); };
+    "a singleThreadedBlocking worker does not park while a pause sweeps the blocks"_test                              = [&] { pauseParksNoWorker.template operator()<qa_sched::BlockingProbe>("singleThreadedBlocking, released in the sweep", false, parkingSettings); };
+    "a singleThreadedBlocking worker whose work() call spans the start of a pause does not park after the pause"_test = [&] { pauseParksNoWorker.template operator()<qa_sched::BlockingProbe>("singleThreadedBlocking, work() spanning the start of the pause", true, parkingSettings); };
     // no pool worker parks in the sweep or within a tenth of the park after PAUSED
     "no pool worker parks while a pause sweeps the blocks under multiThreadedBlocking"_test = [&] {
         auto pool = qa_sched::fixedPool(qa_sched::kParkingPoolName, 1U);
-        pauseParksNoWorker.operator()<qa_sched::PoolParkingProbe>("multiThreadedBlocking, released in the sweep", false, poolParkingSettings);
+
+        pauseParksNoWorker.template operator()<qa_sched::PoolParkingProbe>("multiThreadedBlocking, released in the sweep", false, poolParkingSettings);
     };
     "a pool worker whose work() call spans the start of a pause does not park after the pause under multiThreadedBlocking"_test = [&] {
         auto pool = qa_sched::fixedPool(qa_sched::kParkingPoolName, 1U);
-        pauseParksNoWorker.operator()<qa_sched::PoolParkingProbe>("multiThreadedBlocking, work() spanning the start of the pause", true, poolParkingSettings);
+
+        pauseParksNoWorker.template operator()<qa_sched::PoolParkingProbe>("multiThreadedBlocking, work() spanning the start of the pause", true, poolParkingSettings);
     };
 
     // Each block of a chain has a worker of its own, and the sink has a heartbeat subscriber. The sink's worker
@@ -5175,9 +5180,9 @@ const boost::ut::suite<"workers that park"> parkingWorkerTests = [] {
         expect(eq(sink._nReceived, 0UZ)) << policyName;
     };
 
-    "a block that never takes its remainder ends the graph under multiThreaded"_test                         = [&] { untakenRemainderEnds.operator()<qa_sched::TestScheduler>("multiThreaded"); };
-    "a block that never takes its remainder keeps its worker from parking under singleThreadedBlocking"_test = [&] { untakenRemainderEnds.operator()<qa_sched::BlockingScheduler>("singleThreadedBlocking"); };
-    "a block that never takes its remainder keeps its worker from parking under multiThreadedBlocking"_test  = [&] { untakenRemainderEnds.operator()<qa_sched::PoolParkingScheduler>("multiThreadedBlocking"); };
+    "a block that never takes its remainder ends the graph under multiThreaded"_test                         = [&] { untakenRemainderEnds.template operator()<qa_sched::TestScheduler>("multiThreaded"); };
+    "a block that never takes its remainder keeps its worker from parking under singleThreadedBlocking"_test = [&] { untakenRemainderEnds.template operator()<qa_sched::BlockingScheduler>("singleThreadedBlocking"); };
+    "a block that never takes its remainder keeps its worker from parking under multiThreadedBlocking"_test  = [&] { untakenRemainderEnds.template operator()<qa_sched::PoolParkingScheduler>("multiThreadedBlocking"); };
 };
 
 namespace qa_sched {
