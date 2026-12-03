@@ -124,7 +124,7 @@ if(TARGET grinfo)
   set_property(
     TEST qa_GrInfo
     APPEND
-    PROPERTY ENVIRONMENT "GR_TOOLS_GRINFO=$<TARGET_FILE:grinfo>")
+    PROPERTY ENVIRONMENT "GR_TOOLS_GRINFO=$<TARGET_FILE:grinfo>" "GR_TOOLS_INSTALL_BINDIR=${CMAKE_INSTALL_BINDIR}")
   add_dependencies(qa_GrInfo grinfo)
   set_tests_properties(qa_GrInfo PROPERTIES TIMEOUT 60)
   if(INTERNAL_ENABLE_BLOCK_PLUGINS)
@@ -134,6 +134,7 @@ if(TARGET grinfo)
       APPEND
       PROPERTY ENVIRONMENT
                "GR_TOOLS_CORE_TEST_PLUGINS=${CMAKE_BINARY_DIR}/core/test/plugins"
+               "GR_TOOLS_GOOD_BASE_PLUGIN=$<TARGET_FILE:GoodBasePlugin>"
                "GR_TOOLS_TEST_BLOCK_LIBRARY=${CMAKE_BINARY_DIR}/core/test/block_library"
                "GR_TOOLS_TEST_SCHEDULER_LIBRARY=${CMAKE_BINARY_DIR}/core/test/scheduler_library"
                "GR_TOOLS_TEST_PLUGIN_ABI=${CMAKE_BINARY_DIR}/core/test/plugin_abi"
