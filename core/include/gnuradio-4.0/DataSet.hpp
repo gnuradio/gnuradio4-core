@@ -61,6 +61,20 @@ concept TensorLikeV2 = PacketLike<T> && requires(T t, const std::size_t n_items)
  * values, and ranges, as well as metadata and timing events. This struct provides a flexible way to store and organize
  * data with associated metadata, and can be customized for different types of data and applications.
  */
+namespace detail {
+// a DataSetLike type without an axis_value_type alias keeps its axis in its sample type, as every one
+// did before DataSet gained a separate axis type
+template<typename T>
+struct axis_value {
+    using type = typename T::value_type;
+};
+template<typename T>
+requires requires { typename T::axis_value_type; }
+struct axis_value<T> {
+    using type = typename T::axis_value_type;
+};
+} // namespace detail
+
 template<typename U, typename T = std::remove_cvref_t<U>>
 concept DataSetLike = TensorLikeV2<T> && requires(T t, const std::size_t n_items) {
     typename T::value_type;
@@ -71,8 +85,7 @@ concept DataSetLike = TensorLikeV2<T> && requires(T t, const std::size_t n_items
     // axis layout:
     requires std::is_same_v<decltype(t.axis_names), std::vector<std::string>>;
     requires std::is_same_v<decltype(t.axis_units), std::vector<std::string>>;
-    typename T::axis_value_type;
-    requires std::is_same_v<decltype(t.axis_values), std::vector<std::vector<typename T::axis_value_type>>>;
+    requires std::is_same_v<decltype(t.axis_values), std::vector<std::vector<typename detail::axis_value<T>::type>>>;
 
     // signal data storage
     requires std::is_same_v<decltype(t.signal_names), std::vector<std::string>>;
