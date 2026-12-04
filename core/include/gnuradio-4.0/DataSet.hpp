@@ -87,11 +87,10 @@ concept DataSetLike = TensorLikeV2<T> && requires(T t, const std::size_t n_items
 };
 
 // TAxis is the type of the axis coordinates and is deliberately independent of the sample type T:
-// how a signal was sampled is not a property of what was measured. A time axis in seconds needs a
-// fractional type even when the samples are integers, while an index axis is correctly an integer
-// even when the samples are not. It defaults to T so that existing declarations keep their current
-// meaning; state it explicitly whenever the axis is not in the same domain as the samples.
-template<typename T, typename TAxis = T>
+// how a signal was sampled is not a property of what was measured. It defaults to double, which holds
+// a time in seconds to well below a nanosecond for decades, and every integer index up to 2^53; float
+// already loses whole sample indices past 2^24. State a narrower type only where space matters more.
+template<typename T, typename TAxis = double>
 struct DataSet {
     using value_type           = T;
     using axis_value_type      = TAxis;
@@ -191,7 +190,7 @@ static_assert(DataSetLike<DataSet<std::byte>>, "DataSet<std::byte> concept confo
 static_assert(DataSetLike<DataSet<float>>, "DataSet<float> concept conformity");
 static_assert(DataSetLike<DataSet<double>>, "DataSet<double> concept conformity");
 static_assert(DataSetLike<DataSet<std::int32_t, double>>, "DataSet with an axis type distinct from its sample type");
-static_assert(std::is_same_v<DataSet<float>::axis_value_type, float>, "the axis type defaults to the sample type");
+static_assert(std::is_same_v<DataSet<float>::axis_value_type, double>, "the axis type defaults to double");
 
 template<typename T>
 struct Packet {
