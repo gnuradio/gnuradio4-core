@@ -50,7 +50,9 @@ class GNURadio4Core(ConanFile):
 
         components = self.cpp_info.components
 
-        components["options"].set_property("cmake_target_name", "gnuradio4::gnuradio-options")
+        components["options"].set_property(
+            "cmake_target_name", "gnuradio4::gnuradio-options"
+        )
         if self.settings.compiler == "msvc":
             components["options"].cxxflags = [
                 "/Zc:preprocessor",
@@ -76,23 +78,34 @@ class GNURadio4Core(ConanFile):
         components["meta"].includedirs = ["include"]
         components["meta"].requires = ["options", "vir"]
 
-        components["shared-state"].set_property("cmake_target_name", "gnuradio4::gnuradio-shared-state")
+        components["shared-state"].set_property(
+            "cmake_target_name", "gnuradio4::gnuradio-shared-state"
+        )
         components["shared-state"].includedirs = ["include"]
         components["shared-state"].libs = ["gnuradio-shared-state"]
 
         components["core"].set_property("cmake_target_name", "gnuradio4::gnuradio-core")
         components["core"].includedirs = ["include"]
         components["core"].libs = ["gnuradio-core"]
-        components["core"].requires = ["options", "meta", "shared-state", "magic_enum::magic_enum", "vir"]
+        components["core"].requires = [
+            "options",
+            "meta",
+            "shared-state",
+            "magic_enum::magic_enum",
+            "vir",
+        ]
 
-        components["blocklib-core"].set_property("cmake_target_name", "gnuradio4::gnuradio-blocklib-core")
+        components["blocklib-core"].set_property(
+            "cmake_target_name", "gnuradio4::gnuradio-blocklib-core"
+        )
         components["blocklib-core"].includedirs = ["include"]
         components["blocklib-core"].libs = ["gnuradio-blocklib-core"]
         components["blocklib-core"].requires = ["core"]
 
         if self.settings.os != "Emscripten":
-            components["plugin"].set_property("cmake_target_name", "gnuradio4::gnuradio-plugin")
+            components["plugin"].set_property(
+                "cmake_target_name", "gnuradio4::gnuradio-plugin"
+            )
             components["plugin"].includedirs = ["include"]
             components["plugin"].libs = ["gnuradio-plugin"]
             components["plugin"].requires = ["options", "core", "blocklib-core"]
-        
