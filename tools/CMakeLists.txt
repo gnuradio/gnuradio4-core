@@ -61,10 +61,12 @@ endif()
 target_compile_definitions(graphdoc PRIVATE GR_TOOLS_INSTALLED_PLUGIN_DIRECTORY="${GR_INSTALLED_PLUGIN_DIRECTORY}")
 set_target_properties(graphdoc PROPERTIES INSTALL_RPATH "${GR_TOOLS_INSTALL_RPATH}")
 # exported, so a downstream project names the installed tools as gnuradio4::graphdoc, gnuradio4::rungraph and
-# gnuradio4::grinfo instead of searching the prefix for them
+# gnuradio4::grinfo instead of searching the prefix for them. They go in their own export set, which
+# find_package(gnuradio4 COMPONENTS tools) loads: an imported target makes find_package() fail when its file is missing,
+# and the programs are often absent where the CMake files are present (a cross-compile sysroot, a -dev package).
 gr_install_artifact(
   TARGETS graphdoc
-  EXPORT gnuradio4Targets
+  EXPORT gnuradio4ToolsTargets
   COMPONENT CORE)
 
 # rungraph, the program over gnuradio-rungraph
@@ -77,7 +79,7 @@ if(GR_ENABLE_BLOCK_REGISTRY)
   set_target_properties(rungraph PROPERTIES INSTALL_RPATH "${GR_TOOLS_INSTALL_RPATH}")
   gr_install_artifact(
     TARGETS rungraph
-    EXPORT gnuradio4Targets
+    EXPORT gnuradio4ToolsTargets
     COMPONENT CORE)
 endif()
 
@@ -99,7 +101,7 @@ if(GR_ENABLE_BLOCK_REGISTRY)
   set_target_properties(grinfo PROPERTIES INSTALL_RPATH "${GR_TOOLS_INSTALL_RPATH}")
   gr_install_artifact(
     TARGETS grinfo
-    EXPORT gnuradio4Targets
+    EXPORT gnuradio4ToolsTargets
     COMPONENT CORE)
 endif()
 
