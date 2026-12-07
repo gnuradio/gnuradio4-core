@@ -30,10 +30,12 @@
 #include "good_base_plugin.hpp"
 
 /**
- * @brief gr::tools::runGraph called twice in one process, with core's test blocks linked into the test.
+ * @brief gr::tools::runGraph called in process, with core's test blocks linked into the test.
  *
- * The first call runs an endless graph until SIGINT stops it. The second runs a graph that ends on its own. The case
- * pins that the first call puts back the handlers it replaced, and that its signal does not stop the second call.
+ * The first case runs an endless graph until SIGINT stops it, then a graph that ends on its own, pinning that the
+ * first call puts back the handlers it replaced and its signal does not stop the second. The second case checks that
+ * --set refuses a value holding a second key after a newline, which qa_RunGraph's popen() launcher cannot pass through
+ * cmd.exe on Windows.
  */
 
 namespace {
@@ -149,5 +151,20 @@ const boost::ut::suite<"rungraph library"> runGraphLibraryTests = [] {
         const Call second = callRunGraph({"--graph", assetPath("source_to_sink.yaml"), "--set", "source.event_count=100"});
         expect(eq(second.exitCode, 0)) << second.output;
         expect(second.output.contains("rungraph: the graph ended on its own")) << "the signal to the first call does not stop the second" << second.output;
+    };
+
+    // Tested in process rather than through qa_RunGraph's popen() launcher, because cmd.exe on Windows ends the
+    // command line at the newline: gnuradio/gnuradio4-core#257
+    "a --set whose value holds a second key is refused"_test = [] {
+        const Call schedulerSetting = callRunGraph({"--graph", "unread.yaml", "--set", "timeout_ms=10\nno_such_setting: 1"});
+        expect(eq(schedulerSetting.exitCode, 2)) << schedulerSetting.output;
+        expect(schedulerSetting.output.contains("the value of --set timeout_ms holds more than one key")) << schedulerSetting.output;
+        expect(!schedulerSetting.output.contains("no_such_setting")) << "the second key never reaches the scheduler" << schedulerSetting.output;
+        expect(!schedulerSetting.output.contains("unread.yaml")) << "the refusal comes before the graph is read" << schedulerSetting.output;
+
+        const Call blockSetting = callRunGraph({"--graph", "unread.yaml", "--set", "src.count=1\nother: 2"});
+        expect(eq(blockSetting.exitCode, 2)) << blockSetting.output;
+        expect(blockSetting.output.contains("the value of --set count holds more than one key")) << blockSetting.output;
+        expect(!blockSetting.output.contains("unread.yaml")) << blockSetting.output;
     };
 };

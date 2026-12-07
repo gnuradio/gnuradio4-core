@@ -227,23 +227,6 @@ const boost::ut::suite<"RunGraph"> runGraphTests = [] {
         expect(withoutValue.output.contains("--set takes <key>=<value>")) << withoutValue.output;
     };
 
-#ifndef _WIN32
-    // cmd.exe, which runs the command line on Windows, ends it at the newline the value holds:
-    // gnuradio/gnuradio4-core#257
-    "a --set whose value holds a second key is refused"_test = [] {
-        const Result schedulerSetting = run({"--graph", "unread.yaml", "--set", "timeout_ms=10\nno_such_setting: 1"});
-        expect(eq(schedulerSetting.exitCode, 2)) << schedulerSetting.output;
-        expect(schedulerSetting.output.contains("the value of --set timeout_ms holds more than one key")) << schedulerSetting.output;
-        expect(!schedulerSetting.output.contains("no_such_setting")) << "the second key never reaches the scheduler" << schedulerSetting.output;
-        expect(!schedulerSetting.output.contains("unread.yaml")) << "the refusal comes before the graph is read" << schedulerSetting.output;
-
-        const Result blockSetting = run({"--graph", "unread.yaml", "--set", "src.count=1\nother: 2"});
-        expect(eq(blockSetting.exitCode, 2)) << blockSetting.output;
-        expect(blockSetting.output.contains("the value of --set count holds more than one key")) << blockSetting.output;
-        expect(!blockSetting.output.contains("unread.yaml")) << blockSetting.output;
-    };
-#endif
-
     "a scheduler key the registry does not hold is refused with the keys it holds"_test = [] {
         const Result refused = run({"--graph", "unread.yaml", "--scheduler", "no::such::Scheduler"});
         expect(eq(refused.exitCode, 2)) << refused.output;
