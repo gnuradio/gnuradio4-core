@@ -61,6 +61,20 @@ concept TensorLikeV2 = PacketLike<T> && requires(T t, const std::size_t n_items)
  * values, and ranges, as well as metadata and timing events. This struct provides a flexible way to store and organize
  * data with associated metadata, and can be customized for different types of data and applications.
  */
+namespace detail {
+// a DataSetLike type without an axis_value_type alias keeps its axis in its sample type, as every one
+// did before DataSet gained a separate axis type
+template<typename T>
+struct axis_value {
+    using type = typename T::value_type;
+};
+template<typename T>
+requires requires { typename T::axis_value_type; }
+struct axis_value<T> {
+    using type = typename T::axis_value_type;
+};
+} // namespace detail
+
 template<typename U, typename T = std::remove_cvref_t<U>>
 concept DataSetLike = TensorLikeV2<T> && requires(T t, const std::size_t n_items) {
     typename T::value_type;
@@ -71,7 +85,7 @@ concept DataSetLike = TensorLikeV2<T> && requires(T t, const std::size_t n_items
     // axis layout:
     requires std::is_same_v<decltype(t.axis_names), std::vector<std::string>>;
     requires std::is_same_v<decltype(t.axis_units), std::vector<std::string>>;
-    requires std::is_same_v<decltype(t.axis_values), std::vector<std::vector<typename T::value_type>>>;
+    requires std::is_same_v<decltype(t.axis_values), std::vector<std::vector<typename detail::axis_value<T>::type>>>;
 
     // signal data storage
     requires std::is_same_v<decltype(t.signal_names), std::vector<std::string>>;
@@ -85,9 +99,14 @@ concept DataSetLike = TensorLikeV2<T> && requires(T t, const std::size_t n_items
     requires std::is_same_v<decltype(t.timing_events), std::vector<std::vector<std::pair<std::ptrdiff_t, gr::pmt::Value::Map>>>>;
 };
 
-template<typename T>
+// TAxis is the type of the axis coordinates and is deliberately independent of the sample type T:
+// how a signal was sampled is not a property of what was measured. It defaults to double, which holds
+// a time in seconds to well below a nanosecond for decades, and every integer index up to 2^53; float
+// already loses whole sample indices past 2^24. State a narrower type only where space matters more.
+template<typename T, typename TAxis = double>
 struct DataSet {
     using value_type           = T;
+    using axis_value_type      = TAxis;
     using tensor_layout_type   = std::variant<LayoutRight, LayoutLeft, std::string>;
     using pmt_map              = gr::property_map;
     using idx_pmt_map          = std::pair<std::ptrdiff_t, pmt_map>;
@@ -95,9 +114,9 @@ struct DataSet {
     std::int64_t timestamp     = 0;   // UTC timestamp [ns]; optional — 0 means unset, and a consumer must not derive a time from it
 
     // axis layout:
-    std::vector<std::string>    axis_names{};  // axis quantity, e.g. time, frequency, …
-    std::vector<std::string>    axis_units{};  // axis base SI-unit
-    std::vector<std::vector<T>> axis_values{}; // explicit axis values
+    std::vector<std::string>        axis_names{};  // axis quantity, e.g. time, frequency, …
+    std::vector<std::string>        axis_units{};  // axis base SI-unit
+    std::vector<std::vector<TAxis>> axis_values{}; // explicit axis values
 
     // signal data layout:
     std::vector<std::int32_t> extents{}; // extents[dim0_size, dim1_size, …] i.e. [axis_values[0].size(), axis_values[1].size(), …]
@@ -118,13 +137,13 @@ struct DataSet {
 
     [[nodiscard]] std::size_t nDimensions() const noexcept { return extents.size(); }
 
-    [[nodiscard]] std::size_t        axisCount() const noexcept { return axis_names.size(); }
-    [[nodiscard]] std::string&       axisName(std::size_t axisIdx = 0UZ) { return axis_names[_axCheck(axis_names, axisIdx)]; }
-    [[nodiscard]] std::string_view   axisName(std::size_t axisIdx = 0UZ) const { return axis_names[_axCheck(axis_names, axisIdx)]; }
-    [[nodiscard]] std::string&       axisUnit(std::size_t axisIdx = 0UZ) { return axis_units[_axCheck(axis_units, axisIdx)]; }
-    [[nodiscard]] std::string_view   axisUnit(std::size_t axisIdx = 0UZ) const { return axis_units[_axCheck(axis_units, axisIdx)]; }
-    [[nodiscard]] std::span<T>       axisValues(std::size_t axisIdx = 0UZ) { return axis_values[_axCheck(axis_values, axisIdx)]; }
-    [[nodiscard]] std::span<const T> axisValues(std::size_t axisIdx = 0UZ) const { return axis_values[_axCheck(axis_values, axisIdx)]; }
+    [[nodiscard]] std::size_t            axisCount() const noexcept { return axis_names.size(); }
+    [[nodiscard]] std::string&           axisName(std::size_t axisIdx = 0UZ) { return axis_names[_axCheck(axis_names, axisIdx)]; }
+    [[nodiscard]] std::string_view       axisName(std::size_t axisIdx = 0UZ) const { return axis_names[_axCheck(axis_names, axisIdx)]; }
+    [[nodiscard]] std::string&           axisUnit(std::size_t axisIdx = 0UZ) { return axis_units[_axCheck(axis_units, axisIdx)]; }
+    [[nodiscard]] std::string_view       axisUnit(std::size_t axisIdx = 0UZ) const { return axis_units[_axCheck(axis_units, axisIdx)]; }
+    [[nodiscard]] std::span<TAxis>       axisValues(std::size_t axisIdx = 0UZ) { return axis_values[_axCheck(axis_values, axisIdx)]; }
+    [[nodiscard]] std::span<const TAxis> axisValues(std::size_t axisIdx = 0UZ) const { return axis_values[_axCheck(axis_values, axisIdx)]; }
 
     [[nodiscard]] constexpr std::size_t size() const noexcept { return signal_names.size(); }
     [[nodiscard]] std::string&          signalName(std::size_t signalIdx = 0UZ) { return signal_names[_idxCheck(signal_names, signalIdx)]; }
@@ -183,6 +202,8 @@ private:
 static_assert(DataSetLike<DataSet<std::byte>>, "DataSet<std::byte> concept conformity");
 static_assert(DataSetLike<DataSet<float>>, "DataSet<float> concept conformity");
 static_assert(DataSetLike<DataSet<double>>, "DataSet<double> concept conformity");
+static_assert(DataSetLike<DataSet<std::int32_t, double>>, "DataSet with an axis type distinct from its sample type");
+static_assert(std::is_same_v<DataSet<float>::axis_value_type, double>, "the axis type defaults to double");
 
 template<typename T>
 struct Packet {

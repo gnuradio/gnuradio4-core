@@ -16,8 +16,8 @@ const boost::ut::suite<"DataSet<T>"> _dataSetAPI = [] {
         ds.axis_names  = {"Time", "Frequency"};
         ds.axis_units  = {"s", "Hz"};
         ds.axis_values = {
-            {0.f, 1.f, 2.f, 3.f},        // axis=0
-            {100.f, 200.f, 300.f, 400.f} // axis=1
+            {0., 1., 2., 3.},        // axis=0
+            {100., 200., 300., 400.} // axis=1
         };
 
         ds.signal_names      = {"sigA", "sigB"};
@@ -45,8 +45,8 @@ const boost::ut::suite<"DataSet<T>"> _dataSetAPI = [] {
 
             auto timeVals = ds.axisValues(0);
             expect(eq(timeVals.size(), 4UZ));
-            timeVals[2] = 42.f;
-            expect(eq(ds.axisValues(0)[2], 42.f));
+            timeVals[2] = 42.;
+            expect(eq(ds.axisValues(0)[2], 42.));
         };
 
         "non-const usage - signals"_test = [&] {
@@ -70,7 +70,7 @@ const boost::ut::suite<"DataSet<T>"> _dataSetAPI = [] {
             expect(eq(constDs.axisCount(), 2UZ));
             expect(eq(constDs.axisName(0), "Time_modified"sv));
             expect(eq(constDs.axisUnit(1), "kHz"sv));
-            expect(eq(constDs.axisValues(0)[2], 42.f));
+            expect(eq(constDs.axisValues(0)[2], 42.));
         };
 
         "const usage - reading signals"_test = [&] {
@@ -129,7 +129,7 @@ const boost::ut::suite<"DataSet accessors check the vector they read"> _dataSetS
     "an index past a shorter axis_units throws"_test = [] {
         gr::DataSet<float> ds;
         ds.axis_names              = {"Time", "Frequency"};
-        ds.axis_values             = {{0.f, 1.f}, {100.f, 200.f}};
+        ds.axis_values             = {{0., 1.}, {100., 200.}};
         ds.axis_units              = {"s"};
         const std::size_t lastAxis = ds.axisCount() - 1UZ;
         const auto&       constDs  = ds;
