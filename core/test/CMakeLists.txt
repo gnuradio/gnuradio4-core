@@ -265,19 +265,11 @@ if(GR_ENABLE_BLOCK_REGISTRY)
 endif()
 set_tests_properties(${_CORE_DEADLOCK_TESTS} PROPERTIES TIMEOUT 120)
 
-# two cases bound a block's reply to a parked run's echo request at a tenth of the park on the wall clock; with other
-# tests on the same CPUs the reply can exceed that bound
-set_tests_properties(qa_SchedulerLifecycle PROPERTIES RUN_SERIAL TRUE)
-
 # a thread that outlives a case stalls the case's wait on the thread count
 set_tests_properties(qa_thread_pool_limit PROPERTIES TIMEOUT 60)
 
 # a program that does not end at its exit stalls the test
 set_tests_properties(qa_GraphAtExit PROPERTIES TIMEOUT 60)
-
-# the cases time a parked worker's wake on the wall clock
-add_ut_test(qa_SchedulerNestedProgress)
-set_tests_properties(qa_SchedulerNestedProgress PROPERTIES TIMEOUT 60)
 
 # waiters of the graph's progress sequence, woken by the blocks' work calls
 add_ut_test(qa_ProgressWake)
@@ -399,6 +391,35 @@ if(GR_ENABLE_BLOCK_REGISTRY AND INTERNAL_ENABLE_BLOCK_PLUGINS)
   message(STATUS "Standard-block registry/message integration tests removed from gnuradio4-core")
 endif()
 
+# These cases look for races, load the scheduler, a pool or a buffer, or time a wake against a park. A shared runner's
+# speed decides their result. CI does not build them; developers run them with ctest -L analysis.
+if(GR_QA_ANALYSIS)
+  set(_CORE_ANALYSIS_TESTS
+      qa_SchedulerDrain_analysis
+      qa_SchedulerLifecycle_analysis
+      qa_SchedulerNestedProgress_analysis
+      qa_SchedulerStartStop_analysis
+      qa_TagStore_analysis
+      qa_thread_pool_analysis)
+  foreach(TEST_NAME IN LISTS _CORE_ANALYSIS_TESTS)
+    add_ut_test(${TEST_NAME})
+  endforeach()
+  # the cases time wakes and count calls over wall-clock windows; a test running beside them skews both
+  set_tests_properties(
+    ${_CORE_ANALYSIS_TESTS}
+    PROPERTIES LABELS
+               analysis
+               RUN_SERIAL
+               TRUE
+               TIMEOUT
+               300)
+  if(GR_ENABLE_BLOCK_REGISTRY AND INTERNAL_ENABLE_BLOCK_PLUGINS)
+    # the cases with blocks from a shared object load that object
+    add_dependencies(qa_SchedulerLifecycle_analysis cross_object_library)
+    target_compile_definitions(qa_SchedulerLifecycle_analysis PRIVATE GR_TEST_WITH_BLOCK_LIBRARY)
+  endif()
+endif()
+
 # Cases that do not yet pass under MSVC, listed individually so each can be re-enabled on its own.
 if(MSVC)
   set_tests_properties(
@@ -411,7 +432,9 @@ if(MSVC)
     # gnuradio/gnuradio4-core#251
     cf_KeepsTagOffsets_forwardtags_deduced
     cf_Resampling_forwardtags_deduced
-    # their untaken-remainder cases fail under the multithreaded and blocking policies: gnuradio/gnuradio4-core#255
+    # gnuradio/gnuradio4-core#255: untaken-remainder cases failed under MSVC with the multithreaded and blocking
+    # policies. qa_SchedulerDrain keeps one, the multithreaded arm of its block that never takes its remainder. Neither
+    # file has run under MSVC since it was disabled.
     qa_SchedulerDrain
     qa_SchedulerLifecycle
     PROPERTIES DISABLED TRUE)
