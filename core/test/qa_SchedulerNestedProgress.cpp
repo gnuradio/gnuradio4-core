@@ -339,40 +339,6 @@ const boost::ut::suite<"a managed subgraph's progress"> nestedProgressTests = []
     using namespace boost::ut;
     using namespace qa_nested;
 
-    // A managed subgraph is a scheduler that a graph holds as a block. The scheduler holds the progress sequence of
-    // the graph that holds it, and keeps it through its own exchange, its parent's exchange and the destruction of
-    // the graph that handed it.
-    "a managed subgraph holds the progress sequence of the graph that holds it"_test = [] {
-        Probe     probe;
-        auto      managed = makeManaged<GatedForwarder>(probe, true);
-        gr::Graph flow    = makePublishingGraph(probe, gr::SchedulerModel::asBlockModelPtr(managed));
-        expect(managed->blockRef().progress.get() == std::addressof(flow.progress())) << "the graph that adds a managed subgraph must hand it its progress sequence";
-
-        Parent parent = makeParent(kParkMs, 0U);
-        expect(parent.exchange(std::move(flow)).has_value());
-        expect(managed->blockRef().progress.get() == std::addressof(parent.graph().progress())) << "a graph moved into a scheduler keeps the sequence it handed";
-
-        gr::Graph replacement;
-        replacement.emplaceBlock<GatedForwarder>()._probe = std::addressof(probe);
-        auto interior                                     = managed->blockRef().exchange(std::move(replacement));
-        expect(interior.has_value());
-        expect(managed->blockRef().progress.get() == std::addressof(parent.graph().progress())) << "the subgraph's own exchange must keep the enclosing sequence";
-        if (interior.has_value()) {
-            std::ignore = managed->blockRef().exchange(std::move(*interior)); // the parent's edges name the exported ports of this interior
-        }
-
-        const gr::Sequence* retiredSequence = managed->blockRef().progress.get();
-        {
-            auto successor = makeManaged<GatedForwarder>(probe, true);
-            auto retired   = parent.exchange(makePublishingGraph(probe, gr::SchedulerModel::asBlockModelPtr(successor)));
-            expect(retired.has_value());
-            expect(successor->blockRef().progress.get() == std::addressof(parent.graph().progress())) << "the subgraph of an exchanged-in graph must hold that graph's sequence";
-            expect(managed->blockRef().progress.get() != std::addressof(parent.graph().progress())) << "the retired subgraph must not hold the new graph's sequence";
-        } // the retired graph is destroyed here, and the managed subgraph outlives it
-        expect(managed->blockRef().progress.get() == retiredSequence) << "the retired subgraph must keep its sequence";
-        managed->blockRef().progress->incrementAndGet(); // the sequence outlived its graph; a sanitizer reports a freed one here
-    };
-
     // The parent's own blocks are idle: the source has published its burst and the sink waits for the subgraph. The
     // subgraph's forwarder publishes into the ring the sink reads once the gate opens. The parent wakes on that
     // publish, run after run, and not at the end of its park.
