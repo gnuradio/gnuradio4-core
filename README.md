@@ -73,6 +73,8 @@ echo 1 | sudo tee /sys/block/zram0/reset
 - **`GR_QA_PCH`** (default: ON): one precompiled header shared across the test executables,
   which pay for the same `Block`/`Graph`/`Scheduler` closure. Tests that pin their own
   optimization level keep parsing the headers, since the shared one no longer matches them.
+- **`GR_QA_ANALYSIS`** (default: OFF): builds the tests that look for races, load the scheduler or a pool, or time
+  wakes, with the ctest label `analysis`; run them with `ctest -L analysis`. CI leaves it off.
 - **`GR_BLOCKLIB_BUILD_LIBS`** (default: ON): OFF skips the compiled block-registration libraries
   entirely (headers-only install) — for consumers that instantiate blocks directly and never use
   the runtime `BlockRegistry`, this removes almost the entire block-library build cost.

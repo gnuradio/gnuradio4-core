@@ -6,6 +6,10 @@ include("${CMAKE_CURRENT_LIST_DIR}/GnuRadio4PrecompileHeaders.cmake")
 # instead, held by an anchor target that carries the compile options add_ut_test gives its tests.
 option(GR_QA_PCH "Share one precompiled header across the test executables" ON)
 
+# This option builds the tests that look for races, load the scheduler or a pool, or time wakes, and registers them
+# under the ctest label analysis. Developers run them while changing that code; CI leaves the option off.
+option(GR_QA_ANALYSIS "Build the analysis tests: races, load and timing, which CI does not run" OFF)
+
 # Names the anchor target that owns the shared precompiled header, creating it on first use. It is built lazily because
 # this module is included before the option and library targets it has to mirror exist.
 #
