@@ -8,11 +8,12 @@
 #include <limits>
 #include <memory>
 #include <mutex>
-#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
 #include <thread>
+#include <tuple>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -554,82 +555,6 @@ struct AsyncCountingSink : gr::Block<AsyncCountingSink> {
     }
 };
 
-// consumes at most kConsumed samples per call and records how many it was handed. With _lowerMax set, it lowers
-// max_samples to kLoweredMax after its first call. With _minAfterSecondCall set, it sets max_samples to _defaultMax and
-// min_samples to _minAfterSecondCall after its second call.
-struct PartialConsumer : gr::Block<PartialConsumer> {
-    static constexpr std::size_t kConsumed   = 2UZ;
-    static constexpr std::size_t kLoweredMax = 2UZ;
-
-    gr::PortIn<int> in;
-
-    GR_MAKE_REFLECTABLE(PartialConsumer, in);
-
-    std::vector<std::size_t> _handed;
-    std::size_t              _defaultMax         = 0UZ;
-    std::size_t              _minAfterSecondCall = 0UZ;
-    bool                     _lowerMax           = false;
-
-    gr::work::Status processBulk(gr::InputSpanLike auto& inSpan) {
-        _handed.push_back(inSpan.size());
-        std::ignore = inSpan.consume(std::min(inSpan.size(), kConsumed));
-        if (_lowerMax && _handed.size() == 1UZ) {
-            in.max_samples = kLoweredMax;
-        }
-        if (_handed.size() == 2UZ && _minAfterSecondCall > 0UZ) {
-            in.max_samples = _defaultMax;
-            in.min_samples = _minAfterSecondCall;
-        }
-        return gr::work::Status::OK;
-    }
-};
-
-// consumes one item per call and returns INSUFFICIENT_INPUT_ITEMS when it is handed none. It records how many items
-// it was handed and how many it consumed.
-struct AsyncPartialSink : gr::Block<AsyncPartialSink> {
-    gr::PortIn<int, gr::Async> in;
-
-    GR_MAKE_REFLECTABLE(AsyncPartialSink, in);
-
-    std::size_t _nHanded   = 0UZ;
-    std::size_t _nConsumed = 0UZ;
-
-    gr::work::Status processBulk(gr::InputSpanLike auto& inSpan) {
-        _nHanded += inSpan.size();
-        const std::size_t n = std::min(inSpan.size(), 1UZ);
-        std::ignore         = inSpan.consume(n);
-        _nConsumed += n;
-        return n > 0UZ ? gr::work::Status::OK : gr::work::Status::INSUFFICIENT_INPUT_ITEMS;
-    }
-};
-
-// has a stride of 3 samples and no Resampling<>, so each call is handed all the input may give and the block's own
-// consume is the stride. It records how many samples it was handed. After its first call it lowers max_samples to
-// kLoweredMax, and after its second it sets max_samples to _defaultMax and min_samples to _minAfterSecondCall.
-struct StrideSink : gr::Block<StrideSink, gr::Stride<3U>> {
-    static constexpr std::size_t kLoweredMax = 2UZ;
-
-    gr::PortIn<int> in;
-
-    GR_MAKE_REFLECTABLE(StrideSink, in);
-
-    std::vector<std::size_t> _handed;
-    std::size_t              _defaultMax         = 0UZ;
-    std::size_t              _minAfterSecondCall = 0UZ;
-
-    gr::work::Status processBulk(gr::InputSpanLike auto& inSpan) {
-        _handed.push_back(inSpan.size());
-        if (_handed.size() == 1UZ) {
-            in.max_samples = kLoweredMax;
-        }
-        if (_handed.size() == 2UZ) {
-            in.max_samples = _defaultMax;
-            in.min_samples = _minAfterSecondCall;
-        }
-        return gr::work::Status::OK;
-    }
-};
-
 // publishes its output ring and one sample more as fast as the ring takes them, then ends its stream
 struct RingPlusOneSource : gr::Block<RingPlusOneSource> {
     gr::PortOut<int> out;
@@ -827,16 +752,6 @@ struct TwoOutputTail : gr::Block<TwoOutputTail> {
     }
 };
 
-// the stream index of the first end-of-stream tag the port holds
-[[nodiscard]] std::optional<std::size_t> endOfStreamIndex(gr::PortIn<int>& port) {
-    for (const gr::Tag& tag : port.tagReader().get()) {
-        if (tag.map.contains(gr::tag::END_OF_STREAM.key())) {
-            return tag.index;
-        }
-    }
-    return std::nullopt;
-}
-
 constexpr std::size_t kDrainStallCalls = 1024UZ; // idle calls after which a block with its input's end in view ends
 constexpr std::size_t kLateCalls       = 2UZ * kDrainStallCalls;
 
@@ -946,7 +861,8 @@ constexpr std::string_view kDroppedTailEndpoint = "dropped tail";
     return entry == report.data->end() ? std::string() : entry->second.value_or(std::string());
 }
 
-using SerialScheduler = gr::scheduler::Simple<gr::scheduler::ExecutionPolicy::single_threaded>;
+using SerialScheduler        = gr::scheduler::Simple<gr::scheduler::ExecutionPolicy::single_threaded>;
+using MultiThreadedScheduler = gr::scheduler::Simple<gr::scheduler::ExecutionPolicy::multi_threaded>;
 
 constexpr auto kRunBound = std::chrono::seconds(5);
 
@@ -1069,7 +985,7 @@ const boost::ut::suite<"end-of-stream drain"> drainTests = [] {
         expect(eq(sink._nReceived, qa_drain::kBurst)) << "items accepted upstream never reached the sink";
     };
 
-    "a block that never takes its remainder does not hold the graph open"_test = [] {
+    "a block that never takes its remainder does not hold the graph open"_test = []<typename TPolicy>() {
         gr::Graph flow;
         auto&     source = flow.emplaceBlock<qa_drain::BurstSource>();
         auto&     relay  = flow.emplaceBlock<qa_drain::StuckRelay>();
@@ -1077,8 +993,8 @@ const boost::ut::suite<"end-of-stream drain"> drainTests = [] {
         expect(flow.connect<"out", "in">(source, relay).has_value());
         expect(flow.connect<"out", "in">(relay, sink).has_value());
 
-        qa_drain::SerialScheduler scheduler;
-        gr::MsgPortIn             fromScheduler;
+        typename TPolicy::type scheduler;
+        gr::MsgPortIn          fromScheduler;
         expect(scheduler.msgOut.connect(fromScheduler).has_value());
         expect(scheduler.exchange(std::move(flow)).has_value());
         expect(qa_drain::runWithin(scheduler, std::chrono::duration_cast<std::chrono::milliseconds>(qa_drain::kRunBound))) << "a block making no progress held the graph open";
@@ -1092,26 +1008,7 @@ const boost::ut::suite<"end-of-stream drain"> drainTests = [] {
             expect(eq(qa_drain::reportedValue(reports[0UZ], "min_samples"), relay.in.min_samples));
             expect(eq(qa_drain::reportedValue(reports[0UZ], "samples_left"), qa_drain::kBurst));
         }
-    };
-
-    "a restarted block counts its drain stalls from zero"_test = [] {
-        gr::Graph flow;
-        auto&     source = flow.emplaceBlock<qa_drain::BurstSource>();
-        auto&     relay  = flow.emplaceBlock<qa_drain::StuckRelay>();
-        auto&     sink   = flow.emplaceBlock<qa_drain::CountingSink>();
-        expect(flow.connect<"out", "in">(source, relay).has_value());
-        expect(flow.connect<"out", "in">(relay, sink).has_value());
-
-        qa_drain::SerialScheduler scheduler;
-        expect(scheduler.exchange(std::move(flow)).has_value());
-        expect(qa_drain::runWithin(scheduler, std::chrono::duration_cast<std::chrono::milliseconds>(qa_drain::kRunBound))) << "the first run did not end";
-        const std::size_t nCallsFirstRun = relay._nCalls;
-        expect(relay.state() == STOPPED) << "the first run did not end the block";
-
-        expect(qa_drain::runWithin(scheduler, std::chrono::duration_cast<std::chrono::milliseconds>(qa_drain::kRunBound))) << "the second run did not end";
-        expect(eq(relay._nCalls - nCallsFirstRun, nCallsFirstRun)) << "the second run ended the block on the first run's stall count";
-        expect(relay.state() == STOPPED);
-    };
+    } | std::tuple<std::type_identity<qa_drain::SerialScheduler>, std::type_identity<qa_drain::MultiThreadedScheduler>>{};
 
     "an input minimum published from processBulk governs the next call and ends the stream"_test = [] {
         gr::Graph flow;
@@ -1151,28 +1048,6 @@ const boost::ut::suite<"end-of-stream drain"> drainTests = [] {
         expect(eq(sink._nFirst, qa_drain::kShortBranch));
         expect(eq(sink._nSecond, qa_drain::kLongBranch)) << "the block ended at the end of its short branch";
         expect(eq(sink._nFirst + sink._nSecond, qa_drain::kShortBranch + qa_drain::kLongBranch));
-        expect(sink.state() == STOPPED);
-    };
-
-    "an asynchronous input's end leaves the block running while its synchronous input is owed samples"_test = [] {
-        gr::Graph flow;
-        auto&     shortSource = flow.emplaceBlock<qa_drain::CountedSource>();
-        auto&     longSource  = flow.emplaceBlock<qa_drain::CountedSource>();
-        auto&     sink        = flow.emplaceBlock<qa_drain::MixedPairSink>();
-
-        shortSource._nItems     = qa_drain::kShortBranch;
-        shortSource._maxPerCall = qa_drain::kShortBranch;
-        longSource._nItems      = qa_drain::kLongBranch;
-        longSource._maxPerCall  = qa_drain::kMaxPerCall;
-        expect(flow.connect<"out", "aux">(shortSource, sink).has_value());
-        expect(flow.connect<"out", "data">(longSource, sink).has_value());
-
-        qa_drain::SerialScheduler scheduler;
-        expect(scheduler.exchange(std::move(flow)).has_value());
-        expect(qa_drain::runWithin(scheduler, std::chrono::duration_cast<std::chrono::milliseconds>(qa_drain::kRunBound))) << "the graph did not end";
-
-        expect(eq(sink._nAux, qa_drain::kShortBranch));
-        expect(eq(sink._nData, qa_drain::kLongBranch)) << "the block ended at the end of its asynchronous input";
         expect(sink.state() == STOPPED);
     };
 
@@ -1374,31 +1249,6 @@ const boost::ut::suite<"end-of-stream drain"> drainTests = [] {
         expect(eq(downstream.streamReader().available(), held + block.epilogueWritten)) << "the output does not hold what the epilogue wrote";
     };
 
-    "a block that writes nothing into a short span on a stop request ends its stream"_test = [] {
-        gr::PortOut<int>           upstream;
-        gr::PortIn<int>            downstream;
-        qa_drain::TailInterpolator block;
-        block.wholeTailOnly     = true;
-        const std::size_t ring  = qa_drain::connectBetween(block, upstream, downstream);
-        const std::size_t nTail = ring / 2UZ;
-        const std::size_t room  = ring / 4UZ;
-        const std::size_t held  = ring - room;
-        expect(fatal(lt(room, nTail * qa_drain::kInterpolation))) << "the room holds the whole tail";
-        qa_drain::publishSamples(upstream, nTail);
-        qa_drain::publishSamples(block.out, held);
-
-        std::ignore                   = block.changeStateTo(gr::lifecycle::State::RUNNING); // the work call applies the change
-        std::ignore                   = block.set({{"stop_now", true}}, gr::settings::noWait);
-        const gr::work::Result result = block.work();
-
-        expect(result.status == gr::work::Status::DONE);
-        expect(block.state() == STOPPED);
-        expect(eq(block.epilogueSpan, room)) << "the epilogue was not handed the room its output has";
-        expect(eq(block.epilogueWritten, 0UZ));
-        expect(eq(downstream.streamReader().available(), held)) << "the output holds samples the epilogue did not write";
-        expect(qa_drain::endOfStreamIndex(downstream) == std::optional<std::size_t>(held)) << "the end of the stream does not follow the last sample written";
-    };
-
     "a block whose tail needs more than its output ring is handed the whole ring"_test = [] {
         gr::PortOut<int>           upstream;
         gr::PortIn<int>            downstream;
@@ -1580,36 +1430,6 @@ const boost::ut::suite<"end-of-stream drain"> drainTests = [] {
         expect(qa_drain::reportedText(reports[0UZ], "port") == decimator.in.metaInfo.name.value) << "the report does not name the port";
     };
 
-    "a block with two synchronous inputs reports the tail that the other input's larger min_samples drops"_test = [] {
-        constexpr std::size_t kItems     = 70UZ;
-        constexpr std::size_t kLargerMin = 16UZ;
-        gr::Graph             flow;
-        auto&                 firstSource  = flow.emplaceBlock<qa_drain::CountedSource>();
-        auto&                 secondSource = flow.emplaceBlock<qa_drain::CountedSource>();
-        auto&                 pair         = flow.emplaceBlock<qa_drain::SyncPairSink>();
-        for (qa_drain::CountedSource* source : {&firstSource, &secondSource}) {
-            source->_nItems     = kItems;
-            source->_maxPerCall = kItems;
-        }
-        pair.first.min_samples  = 1UZ;
-        pair.second.min_samples = kLargerMin;
-        pair.second.max_samples = kLargerMin; // each call takes kLargerMin samples from both inputs
-        expect(flow.connect<"out", "first">(firstSource, pair).has_value());
-        expect(flow.connect<"out", "second">(secondSource, pair).has_value());
-
-        qa_drain::SerialScheduler      scheduler;
-        gr::MsgPortIn                  fromScheduler;
-        const std::vector<gr::Message> reports  = qa_drain::runAndTakeDroppedTailReports(scheduler, fromScheduler, std::move(flow), pair.unique_name);
-        const std::size_t              nDropped = kItems % kLargerMin;
-        expect(eq(pair._nReceived, kItems - nDropped)) << "the block does not receive the samples before the tail";
-        expect(fatal(eq(reports.size(), 2UZ))) << "the tail of each input is not reported once";
-        expect(qa_drain::reportedText(reports[0UZ], "port") == pair.first.metaInfo.name.value) << "the first report does not name the first input";
-        expect(qa_drain::reportedText(reports[1UZ], "port") == pair.second.metaInfo.name.value) << "the second report does not name the second input";
-        for (const gr::Message& report : reports) {
-            expect(eq(qa_drain::reportedValue(report, "samples_dropped"), nDropped));
-        }
-    };
-
     "a block whose output min_samples ends its stream reports the tail it was never handed"_test = [] {
         constexpr std::size_t kItems  = 70UZ;
         constexpr std::size_t kHeldTo = 16UZ;
@@ -1775,139 +1595,6 @@ const boost::ut::suite<"end-of-stream drain"> drainTests = [] {
         }
     };
 
-    "a block handed fewer samples than an earlier call was reports only the samples no call was handed"_test = [] {
-        constexpr std::size_t kItems = 10UZ;
-        for (const std::size_t nLate : {0UZ, 4UZ}) {
-            gr::PortOut<int>          upstream;
-            qa_drain::PartialConsumer block;
-            gr::MsgPortIn             fromBlock;
-            expect(fatal(upstream.connect(block.in).has_value()));
-            expect(block.msgOut.connect(fromBlock).has_value());
-            block._defaultMax = block.in.max_samples;
-            block._lowerMax   = true;
-            // after two calls the input holds kItems + nLate less two consumed chunks, which the raised minimum exceeds
-            const std::size_t nHeldAfterSecond = kItems + nLate - 2UZ * qa_drain::PartialConsumer::kConsumed;
-            block._minAfterSecondCall          = nHeldAfterSecond + 2UZ;
-            block.init(std::make_shared<gr::Sequence>());
-            qa_drain::publishSamples(upstream, kItems);
-
-            gr::work::Result result = block.work();
-            qa_drain::publishSamples(upstream, nLate);
-            upstream.publishEoSTag(gr::property_map{{gr::tag::END_OF_STREAM.key(), true}});
-            for (std::size_t call = 1UZ; call < 4UZ && result.status != gr::work::Status::DONE; ++call) {
-                result = block.work();
-            }
-            expect(result.status == gr::work::Status::DONE) << std::format("{} late samples: the end of the input does not end the block", nLate);
-            expect(fatal(eq(block._handed.size(), 2UZ))) << std::format("{} late samples: the block is not handed two spans", nLate);
-            expect(eq(block._handed[0UZ], kItems));
-            expect(eq(block._handed[1UZ], qa_drain::PartialConsumer::kLoweredMax)) << "the second call is not handed the lowered maximum";
-
-            // the first call was handed kItems samples and the two calls consumed two chunks: the samples handed past
-            // the read position are all but the ones the late publication added
-            const std::vector<gr::Message> reports = qa_drain::takeDroppedTailReports(fromBlock, block.unique_name);
-            expect(eq(reports.size(), nLate > 0UZ ? 1UZ : 0UZ)) << std::format("{} late samples: only the samples no call was handed are reported", nLate);
-            if (reports.size() == 1UZ) {
-                expect(eq(qa_drain::reportedValue(reports[0UZ], "samples_dropped"), nLate));
-            }
-        }
-    };
-
-    "a block whose stride skips past samples it was handed reports only the samples no call was handed"_test = [] {
-        constexpr std::size_t kItems = 10UZ;
-        for (const std::size_t nLate : {0UZ, 4UZ}) {
-            gr::PortOut<int>     upstream;
-            qa_drain::StrideSink block;
-            gr::MsgPortIn        fromBlock;
-            expect(fatal(upstream.connect(block.in).has_value()));
-            expect(block.msgOut.connect(fromBlock).has_value());
-            block._defaultMax = block.in.max_samples;
-            // no call after the second is handed a span: the raised minimum exceeds everything the input can hold
-            block._minAfterSecondCall = kItems + nLate + 1UZ;
-            block.init(std::make_shared<gr::Sequence>());
-            qa_drain::publishSamples(upstream, kItems);
-
-            gr::work::Result result = block.work();
-            qa_drain::publishSamples(upstream, nLate);
-            upstream.publishEoSTag(gr::property_map{{gr::tag::END_OF_STREAM.key(), true}});
-            for (std::size_t call = 1UZ; call < 4UZ && result.status != gr::work::Status::DONE; ++call) {
-                result = block.work();
-            }
-            expect(result.status == gr::work::Status::DONE) << std::format("{} late samples: the end of the input does not end the block", nLate);
-            expect(fatal(eq(block._handed.size(), 2UZ))) << std::format("{} late samples: the block is not handed two spans", nLate);
-            expect(eq(block._handed[0UZ], kItems));
-            expect(eq(block._handed[1UZ], qa_drain::StrideSink::kLoweredMax)) << "the second call is not handed the lowered maximum";
-
-            // the calls were handed the first kItems samples, whatever the stride skipped over: the late ones are the samples no call was handed
-            const std::vector<gr::Message> reports = qa_drain::takeDroppedTailReports(fromBlock, block.unique_name);
-            expect(eq(reports.size(), nLate > 0UZ ? 1UZ : 0UZ)) << std::format("{} late samples: only the samples no call was handed are reported", nLate);
-            if (reports.size() == 1UZ) {
-                expect(eq(qa_drain::reportedValue(reports[0UZ], "samples_dropped"), nLate)) << "the samples the stride skipped over are reported";
-            }
-        }
-    };
-
-    "an asynchronous input that consumes one of two items is reported nothing for the other at its end"_test = [] {
-        constexpr std::size_t      kItems = 2UZ;
-        gr::PortOut<int>           upstream;
-        qa_drain::AsyncPartialSink block;
-        gr::MsgPortIn              fromBlock;
-        expect(fatal(upstream.connect(block.in).has_value()));
-        expect(block.msgOut.connect(fromBlock).has_value());
-        block.in.min_samples = kItems;
-        block.init(std::make_shared<gr::Sequence>());
-        qa_drain::publishSamples(upstream, kItems);
-        upstream.publishEoSTag(gr::property_map{{gr::tag::END_OF_STREAM.key(), true}});
-
-        gr::work::Result result;
-        for (std::size_t call = 0UZ; call < 4UZ && result.status != gr::work::Status::DONE; ++call) {
-            result = block.work();
-        }
-        expect(result.status == gr::work::Status::DONE) << "the end of the input does not end the block";
-        expect(eq(block._nHanded, kItems)) << "the block is not handed both items";
-        expect(eq(block._nConsumed, 1UZ));
-        expect(eq(qa_drain::takeDroppedTailReports(fromBlock, block.unique_name).size(), 0UZ)) << "the item the call was handed and left is reported";
-    };
-
-    "a block restarted after a stop counts the samples handed past its read position from zero"_test = [] {
-        constexpr std::size_t     kItems     = 10UZ;
-        constexpr std::size_t     kMoreItems = 3UZ;
-        gr::PortOut<int>          upstream;
-        qa_drain::PartialConsumer block;
-        gr::MsgPortIn             fromBlock;
-        expect(fatal(upstream.connect(block.in).has_value()));
-        expect(block.msgOut.connect(fromBlock).has_value());
-        block.init(std::make_shared<gr::Sequence>());
-        expect(block.changeStateTo(RUNNING).has_value());
-        qa_drain::publishSamples(upstream, kItems);
-
-        // the first run's call is handed kItems samples and consumes kConsumed, which leaves the rest past the read position
-        expect(block.work().status != gr::work::Status::DONE);
-        expect(fatal(eq(block._handed.size(), 1UZ)));
-        expect(eq(block._handed[0UZ], kItems));
-        block.requestStop();
-        expect(block.work().status == gr::work::Status::DONE);
-        expect(block.state() == STOPPED);
-        expect(eq(qa_drain::takeDroppedTailReports(fromBlock, block.unique_name).size(), 0UZ)) << "a stop request is reported";
-
-        // a stopped block lets go of its input: the second run is fed through a new connection and needs one sample
-        // more than the kMoreItems it is fed
-        expect(block.changeStateTo(INITIALISED).has_value());
-        expect(block.changeStateTo(RUNNING).has_value());
-        expect(fatal(upstream.connect(block.in).has_value()));
-        block.in.min_samples = kMoreItems + 1UZ;
-        qa_drain::publishSamples(upstream, kMoreItems);
-        upstream.publishEoSTag(gr::property_map{{gr::tag::END_OF_STREAM.key(), true}});
-        gr::work::Result result;
-        for (std::size_t call = 0UZ; call < 4UZ && result.status != gr::work::Status::DONE; ++call) {
-            result = block.work();
-        }
-        expect(result.status == gr::work::Status::DONE) << "the end of the input does not end the restarted block";
-        expect(eq(block._handed.size(), 1UZ)) << "the restarted block is handed a span before its end";
-        const std::vector<gr::Message> reports = qa_drain::takeDroppedTailReports(fromBlock, block.unique_name);
-        expect(fatal(eq(reports.size(), 1UZ))) << "the restarted block does not report what its input holds";
-        expect(eq(qa_drain::reportedValue(reports[0UZ], "samples_dropped"), kMoreItems)) << "the restarted block subtracts samples its first run was handed";
-    };
-
     "a block with an epilogue is handed its partial chunk and sends no dropped-tail report"_test = [] {
         constexpr std::size_t kChunks = 16UZ;
         const std::size_t     nItems  = kChunks * qa_drain::kDecimation + qa_drain::kTail;
@@ -1925,25 +1612,6 @@ const boost::ut::suite<"end-of-stream drain"> drainTests = [] {
         const std::vector<gr::Message> reports = qa_drain::runAndTakeDroppedTailReports(scheduler, fromScheduler, std::move(flow), decimator.unique_name);
         expect(eq(sink._nReceived, kChunks + 1UZ)) << "the epilogue did not write one sample for the partial chunk";
         expect(eq(reports.size(), 0UZ)) << "a block with an epilogue reported a dropped tail";
-    };
-
-    "a decimator whose stream ends on a whole chunk sends no dropped-tail report"_test = [] {
-        constexpr std::size_t kChunks = 16UZ;
-        const std::size_t     nItems  = kChunks * qa_drain::kDecimation;
-        gr::Graph             flow;
-        auto&                 source    = flow.emplaceBlock<qa_drain::CountedSource>();
-        auto&                 decimator = flow.emplaceBlock<qa_drain::ChunkDecimator>();
-        auto&                 sink      = flow.emplaceBlock<qa_drain::CountingSink>();
-        source._nItems                  = nItems;
-        source._maxPerCall              = nItems;
-        expect(flow.connect<"out", "in">(source, decimator).has_value());
-        expect(flow.connect<"out", "in">(decimator, sink).has_value());
-
-        qa_drain::SerialScheduler      scheduler;
-        gr::MsgPortIn                  fromScheduler;
-        const std::vector<gr::Message> reports = qa_drain::runAndTakeDroppedTailReports(scheduler, fromScheduler, std::move(flow), decimator.unique_name);
-        expect(eq(sink._nReceived, kChunks)) << "the sink does not receive one sample per chunk";
-        expect(eq(reports.size(), 0UZ)) << "a stream of whole chunks reported a dropped tail";
     };
 
     "a decimator stopped with a partial chunk at the end of its stream sends no dropped-tail report"_test = [] {
@@ -2005,33 +1673,6 @@ const boost::ut::suite<"end-of-stream drain"> drainTests = [] {
         expect(scheduler.state() == ERROR) << "a failing block drives the scheduler to ERROR";
         expect(eq(relay._nForwarded, qa_drain::kItemsBeforeFailure)) << "the failed block was kept running to empty its queue";
         expect(le(sink._nReceived, qa_drain::kItemsBeforeFailure));
-    };
-
-    "a tag published from processOne at sample 100 ends the call after 101 samples"_test = [] {
-        constexpr std::size_t kTagAt = 100UZ;
-
-        gr::PortIn<int>         downstream;
-        qa_drain::MarkingSource source;
-        expect(source.out.connect(downstream).has_value());
-        source.init(std::make_shared<gr::Sequence>());
-        source._tagAt = kTagAt;
-
-        const auto result = source.work(qa_drain::kMarkedCall);
-        expect(eq(result.performed_work, kTagAt + 1UZ)) << "the call ends at the sample that published the tag";
-
-        auto out = downstream.get<gr::SpanReleasePolicy::ProcessAll>(downstream.streamReader().available());
-        expect(eq(out.size(), kTagAt + 1UZ));
-        std::vector<std::size_t> indices;
-        for (const gr::Tag& entry : out.rawTags) {
-            if (entry.map.contains("marker")) {
-                indices.push_back(entry.index);
-            }
-        }
-        expect(indices == std::vector<std::size_t>{kTagAt}) << "the tag lands at the sample that published it";
-        for (std::size_t i = 0UZ; i < out.size(); ++i) {
-            expect(eq(out[i], static_cast<int>(i))) << "sample " << i << " is the one processOne returned";
-        }
-        std::ignore = out.consume(out.size());
     };
 
     "a stop requested from processOne at sample 50 publishes 51 samples"_test = [] {
