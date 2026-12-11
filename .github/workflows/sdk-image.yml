@@ -36,7 +36,9 @@ jobs:
             cc: gcc
             cxx: g++
             cmake_build_type: RelWithDebInfo
-            cmake_flags: -DADDRESS_SANITIZER=OFF
+            cmake_flags: -DADDRESS_SANITIZER=OFF -DCMAKE_CXX_FLAGS=-march=x86-64-v3
+            target_flags: -march=x86-64-v3
+            stage: sdk-target
           - name: Ubuntu 26.04 | gcc | Debug
             runs-on: ubuntu-latest
             tag_suffix: ubuntu-26.04-gcc-debug
@@ -44,7 +46,9 @@ jobs:
             cc: gcc
             cxx: g++
             cmake_build_type: Debug
-            cmake_flags: -DADDRESS_SANITIZER=OFF
+            cmake_flags: -DADDRESS_SANITIZER=OFF -DCMAKE_CXX_FLAGS=-march=x86-64-v3
+            target_flags: -march=x86-64-v3
+            stage: sdk-target
           - name: Ubuntu 24.04 | clang-20 | Release
             runs-on: ubuntu-latest
             tag_suffix: ubuntu-24.04-clang20-release
@@ -108,6 +112,8 @@ jobs:
         with:
           context: .
           file: .github/docker/Dockerfile.sdk
+          # sdk unless the row names its stage; an unnamed target would build the file's last stage, sdk-target
+          target: ${{ matrix.stage || 'sdk' }}
           push: true
           build-args: |
             GIT_SHA=${{ github.sha }}
@@ -116,6 +122,7 @@ jobs:
             CXX=${{ matrix.cxx }}
             CMAKE_BUILD_TYPE=${{ matrix.cmake_build_type }}
             CMAKE_FLAGS=${{ matrix.cmake_flags }}
+            TARGET_FLAGS=${{ matrix.target_flags }}
             SDK_TARGET=${{ matrix.sdk_target || 'native' }}
             HOST_CXX=${{ matrix.host_cxx || matrix.cxx }}
           tags: |
