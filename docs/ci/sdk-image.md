@@ -46,6 +46,12 @@ ghcr.io/<owner>/gnuradio4-core-sdk:<full-git-sha>-ubuntu-24.04-emscripten-releas
 ghcr.io/<owner>/gnuradio4-core-sdk:main-ubuntu-24.04-emscripten-release
 ```
 
+The Ubuntu 26.04 images are built for `x86-64-v3` (AVX2, FMA, BMI2) and run
+only on a processor that has them. They set `CFLAGS` and `CXXFLAGS` to
+`-march=x86-64-v3`, and a project configured in them compiles for the same
+target. A project that passes its own `CMAKE_CXX_FLAGS` replaces that default
+and names the target itself.
+
 The Emscripten image carries the target SDK and the native registration parser
 in the same prefix. Configure downstream projects with `emcmake`, add the SDK
 prefix to both CMake search paths, and use the system Node executable for
