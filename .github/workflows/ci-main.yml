@@ -27,22 +27,22 @@ jobs:
             cxx: g++-14
             cmake-build-type: Release
             cmake_flags: "-DADDRESS_SANITIZER=ON"
-          - name: "Ubuntu 26.04 | gcc | Release"
+          - name: "Ubuntu 26.04 | gcc | Release | x86-64-v3"
             runs-on: ubuntu-latest
             cache_key: ubuntu-2604-gcc-release
             image: ghcr.io/gnuradio/ci:ubuntu-26.04-4.0
             cc: gcc
             cxx: g++
             cmake-build-type: Release
-            cmake_flags: "-DADDRESS_SANITIZER=ON"
-          - name: "Ubuntu 26.04 | gcc | Debug"
+            cmake_flags: "-DADDRESS_SANITIZER=ON -DCMAKE_CXX_FLAGS=-march=x86-64-v3"
+          - name: "Ubuntu 26.04 | gcc | Debug | x86-64-v3"
             runs-on: ubuntu-latest
             cache_key: ubuntu-2604-gcc-debug
             image: ghcr.io/gnuradio/ci:ubuntu-26.04-4.0
             cc: gcc
             cxx: g++
             cmake-build-type: Debug
-            cmake_flags: "-DADDRESS_SANITIZER=OFF"
+            cmake_flags: "-DADDRESS_SANITIZER=OFF -DCMAKE_CXX_FLAGS=-march=x86-64-v3"
           - name: "Ubuntu 24.04 | clang-20 | Release"
             runs-on: ubuntu-latest
             cache_key: ubuntu-2404-clang20-release
@@ -175,14 +175,19 @@ jobs:
           CC: "${{ matrix.cc }}"
           CXX: "${{ matrix.cxx }}"
         run: |
+          smoke_cxx_flags=()
           smoke_cmake_flags=()
+          if [[ "${{ matrix.cmake_flags }}" == *"-march=x86-64-v3"* ]]; then
+            smoke_cxx_flags+=("-march=x86-64-v3")
+          fi
           if [[ "${{ matrix.cmake_flags }}" == *"-DADDRESS_SANITIZER=ON"* ]]; then
+            smoke_cxx_flags+=("-fsanitize=address")
             smoke_cmake_flags+=(
-              "-DCMAKE_CXX_FLAGS=-fsanitize=address"
               "-DCMAKE_EXE_LINKER_FLAGS=-fsanitize=address"
               "-DCMAKE_SHARED_LINKER_FLAGS=-fsanitize=address"
             )
           fi
+          smoke_cmake_flags+=("-DCMAKE_CXX_FLAGS=${smoke_cxx_flags[*]}")
           if [[ "${{ matrix.cmake_wrapper }}" == "emcmake" ]]; then
             system_node="$(command -v node)"
             source "${EMSDK_HOME}/emsdk_env.sh"
@@ -212,14 +217,19 @@ jobs:
           CC: "${{ matrix.cc }}"
           CXX: "${{ matrix.cxx }}"
         run: |
+          smoke_cxx_flags=()
           smoke_cmake_flags=()
+          if [[ "${{ matrix.cmake_flags }}" == *"-march=x86-64-v3"* ]]; then
+            smoke_cxx_flags+=("-march=x86-64-v3")
+          fi
           if [[ "${{ matrix.cmake_flags }}" == *"-DADDRESS_SANITIZER=ON"* ]]; then
+            smoke_cxx_flags+=("-fsanitize=address")
             smoke_cmake_flags+=(
-              "-DCMAKE_CXX_FLAGS=-fsanitize=address"
               "-DCMAKE_EXE_LINKER_FLAGS=-fsanitize=address"
               "-DCMAKE_SHARED_LINKER_FLAGS=-fsanitize=address"
             )
           fi
+          smoke_cmake_flags+=("-DCMAKE_CXX_FLAGS=${smoke_cxx_flags[*]}")
           if [[ "${{ matrix.cmake_wrapper }}" == "emcmake" ]]; then
             system_node="$(command -v node)"
             source "${EMSDK_HOME}/emsdk_env.sh"
