@@ -10,6 +10,7 @@ ARG CC=gcc
 ARG CXX=g++
 ARG HOST_CXX=g++
 ARG SDK_TARGET=native
+ARG TARGET_FLAGS=""
 
 WORKDIR /src/gnuradio4
 COPY . .
@@ -50,6 +51,7 @@ RUN set -eux; \
         -DCMAKE_PREFIX_PATH=/opt/gnuradio4 \
         -DCMAKE_CROSSCOMPILING_EMULATOR="${system_node}"; \
     else \
+      CFLAGS="${TARGET_FLAGS}${CFLAGS:+ ${CFLAGS}}" CXXFLAGS="${TARGET_FLAGS}${CXXFLAGS:+ ${CXXFLAGS}}" \
       cmake -S test_external/minimal_blocklib -B /build/minimal-blocklib \
         -DCMAKE_PREFIX_PATH=/opt/gnuradio4 \
         -DCMAKE_C_COMPILER=${CC} \
@@ -70,6 +72,7 @@ RUN set -eux; \
         -DCMAKE_PREFIX_PATH=/opt/gnuradio4 \
         -DCMAKE_CROSSCOMPILING_EMULATOR="${system_node}"; \
     else \
+      CFLAGS="${TARGET_FLAGS}${CFLAGS:+ ${CFLAGS}}" CXXFLAGS="${TARGET_FLAGS}${CXXFLAGS:+ ${CXXFLAGS}}" \
       cmake -S test_external/core_only_consumer -B /build/core-only-consumer \
         -DCMAKE_PREFIX_PATH=/opt/gnuradio4 \
         -DCMAKE_C_COMPILER=${CC} \
@@ -82,8 +85,8 @@ RUN set -eux; \
     fi \
     && mkdir -p /opt/gnuradio4/share/gnuradio4-core-sdk \
     && if [ "${SDK_TARGET}" = emscripten ]; then emscripten_version="$(emcc -dumpversion)"; else emscripten_version=none; fi \
-    && printf 'git_sha=%s\nprefix=/opt/gnuradio4\nbase_image=%s\nsdk_target=%s\nemscripten_version=%s\ncmake_build_type=%s\ncmake_flags=%s\n' \
-      "${GIT_SHA}" "${BASE_IMAGE}" "${SDK_TARGET}" "${emscripten_version}" "${CMAKE_BUILD_TYPE}" "${CMAKE_FLAGS}" \
+    && printf 'git_sha=%s\nprefix=/opt/gnuradio4\nbase_image=%s\nsdk_target=%s\nemscripten_version=%s\ncmake_build_type=%s\ncmake_flags=%s\ntarget_flags=%s\n' \
+      "${GIT_SHA}" "${BASE_IMAGE}" "${SDK_TARGET}" "${emscripten_version}" "${CMAKE_BUILD_TYPE}" "${CMAKE_FLAGS}" "${TARGET_FLAGS}" \
       > /opt/gnuradio4/share/gnuradio4-core-sdk/manifest
 
 FROM ${BASE_IMAGE} AS sdk
@@ -105,3 +108,12 @@ ENV GNURADIO4_PREFIX=/opt/gnuradio4 \
     PATH=/opt/gnuradio4/bin:${PATH}
 
 WORKDIR /work
+
+# The image of a row built for a target beyond the baseline: a fresh CMake configure in it compiles for the target its
+# libraries were built for. Every other row builds the sdk stage, which sets neither variable.
+FROM sdk AS sdk-target
+
+ARG TARGET_FLAGS
+
+ENV CFLAGS="${TARGET_FLAGS}${CFLAGS:+ ${CFLAGS}}" \
+    CXXFLAGS="${TARGET_FLAGS}${CXXFLAGS:+ ${CXXFLAGS}}"
