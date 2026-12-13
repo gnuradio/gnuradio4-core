@@ -766,7 +766,7 @@ enum class Category {
  *       return std::nullopt; // no reply needed for Set, Subscribe, Unsubscribe
  *     }
  *
- *     void start() override {
+ *     void start() {
  *         propertyCallbacks.emplace(kMyCustomProperty, std::mem_fn(&MyBlock::propertyCallbackMyCustom));
  *     }
  * };
