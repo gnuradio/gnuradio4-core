@@ -15,21 +15,12 @@
 #include <vector>
 
 #include <gnuradio-4.0/SharedState.hpp>
+#include <gnuradio-4.0/meta/Attributes.hpp>
 #include <gnuradio-4.0/meta/CacheLineSize.hpp>
 #include <gnuradio-4.0/meta/utils.hpp>
 
 #include "Sequence.hpp"
 #include "WaitStrategy.hpp"
-
-#ifndef forceinline
-// use this for hot-spots only <-> may bloat code size, not fit into cache and
-// consequently slow down execution
-#ifdef _MSC_VER
-#define forceinline __forceinline
-#else
-#define forceinline inline __attribute__((always_inline))
-#endif
-#endif
 
 namespace gr {
 
@@ -89,7 +80,7 @@ public:
         return _reserveCursor;
     }
 
-    [[nodiscard]] forceinline std::size_t getRemainingCapacity() const noexcept {
+    [[nodiscard]] GR_ALWAYS_INLINE std::size_t getRemainingCapacity() const noexcept {
         const std::size_t nClaimed = _reserveCursor - getMinReaderCursor();
         return nClaimed >= _size ? 0UZ : _size - nClaimed; // unsigned-safe: a reader cursor ahead of the reserve cursor also lands here
     }
@@ -114,7 +105,7 @@ private:
         _snapshotGeneration    = generation;
     }
 
-    [[nodiscard]] forceinline std::size_t getMinReaderCursor() const noexcept {
+    [[nodiscard]] GR_ALWAYS_INLINE std::size_t getMinReaderCursor() const noexcept {
         refreshReaderSnapshot();
         if (_cachedSingleReader) {
             return _cachedSingleReader->value(); // O(1): single atomic load, no shared_ptr indirection
@@ -195,7 +186,7 @@ class alignas(kCacheLine) MultiProducerStrategy {
     const std::size_t   _mask   = SIZE - 1;
     mutable std::size_t _cachedMinReaderCursor{kInitialCursorValue};
 
-    forceinline constexpr std::size_t calculateIndex(std::size_t seq) const noexcept {
+    GR_ALWAYS_INLINE constexpr std::size_t calculateIndex(std::size_t seq) const noexcept {
         if constexpr (!kIsSizeDynamic) {
             if constexpr (kIsSizePow2) {
                 return seq & (SIZE - 1);
@@ -308,7 +299,7 @@ public:
         return nextReserveCursor;
     }
 
-    [[nodiscard]] forceinline std::size_t getRemainingCapacity() const noexcept {
+    [[nodiscard]] GR_ALWAYS_INLINE std::size_t getRemainingCapacity() const noexcept {
         const std::size_t minReader = refreshMinReaderCursor(); // also keeps the cache warm for next()/tryNext()
         const std::size_t nClaimed  = _reserveCursor.value() - minReader;
         return nClaimed >= _size ? 0UZ : _size - nClaimed; // unsigned-safe: a reader cursor ahead of the reserve cursor also lands here
@@ -360,7 +351,7 @@ private:
     // and a later attach starts at a publish cursor no lower than the one read here. The returned minimum is left
     // unbounded: with no readers nothing gates the writer. The release store and the acquire loads of the cached value
     // order a claim against it after the reads that moved the reader cursors it was taken from.
-    forceinline std::size_t refreshMinReaderCursor() const noexcept {
+    GR_ALWAYS_INLINE std::size_t refreshMinReaderCursor() const noexcept {
         const std::size_t publishCursor = _publishCursor.value();
         const std::size_t minReader     = getMinReaderCursor();
         gr::atomic_ref(_cachedMinReaderCursor).store_release(std::min(minReader, publishCursor));
@@ -369,7 +360,7 @@ private:
 
     // multiple producers rule out a producer-confined cache, so take an owning snapshot; the _cachedMinReaderCursor
     // fast path in next()/tryNext() keeps this off the common path
-    [[nodiscard]] forceinline std::size_t getMinReaderCursor() const noexcept {
+    [[nodiscard]] GR_ALWAYS_INLINE std::size_t getMinReaderCursor() const noexcept {
         const std::shared_ptr<std::vector<std::shared_ptr<Sequence>>> readSequences = detail::loadSequences(_readSequences);
         if (readSequences->empty()) {
             return _reserveCursor.value(); // no readers: nothing gates the writer, published samples are discarded
@@ -415,9 +406,5 @@ using producer_type_v = typename producer_type<size, producerType, TWaitStrategy
 } // namespace detail
 
 } // namespace gr
-
-#ifdef forceinline
-#undef forceinline
-#endif
 
 #endif // GNURADIO_CLAIMSTRATEGY_HPP
