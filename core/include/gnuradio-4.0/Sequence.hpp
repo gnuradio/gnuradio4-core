@@ -15,19 +15,11 @@
 #include <format>
 
 #include <gnuradio-4.0/AtomicRef.hpp>
+#include <gnuradio-4.0/meta/Attributes.hpp>
 #include <gnuradio-4.0/meta/CacheLineSize.hpp>
 
 namespace gr {
 
-#ifndef forceinline
-// use this for hot-spots only <-> may bloat code size, not fit into cache and
-// consequently slow down execution
-#ifdef _MSC_VER
-#define forceinline __forceinline
-#else
-#define forceinline inline __attribute__((always_inline))
-#endif
-#endif
 inline constexpr std::size_t kInitialCursorValue = 0L;
 
 namespace detail {
@@ -57,17 +49,17 @@ public:
     explicit Sequence(std::size_t v) noexcept { gr::atomic_ref(_fieldsValue).store_release(v); }
     ~Sequence() { delete _waitSlot; }
 
-    [[nodiscard]] forceinline std::size_t value() const noexcept { return gr::atomic_ref(_fieldsValue).load_acquire(); }
-    forceinline void                      setValue(const std::size_t value) noexcept { gr::atomic_ref(_fieldsValue).store_release(value); }
+    [[nodiscard]] GR_ALWAYS_INLINE std::size_t value() const noexcept { return gr::atomic_ref(_fieldsValue).load_acquire(); }
+    GR_ALWAYS_INLINE void                      setValue(const std::size_t value) noexcept { gr::atomic_ref(_fieldsValue).store_release(value); }
 
-    [[nodiscard]] forceinline bool compareAndSet(std::size_t expectedSequence, std::size_t nextSequence) noexcept {
+    [[nodiscard]] GR_ALWAYS_INLINE bool compareAndSet(std::size_t expectedSequence, std::size_t nextSequence) noexcept {
         // atomically set the value to the given updated value if the current value == the expected value (true, otherwise folse).
         return gr::atomic_ref(_fieldsValue).compare_exchange(expectedSequence, nextSequence);
     }
 
-    [[maybe_unused]] forceinline std::size_t incrementAndGet() noexcept { return gr::atomic_ref(_fieldsValue).fetch_add(1UZ) + 1UZ; }
-    [[nodiscard]] forceinline std::size_t addAndGet(std::size_t increment) noexcept { return gr::atomic_ref(_fieldsValue).fetch_add(increment) + increment; }
-    [[nodiscard]] forceinline std::size_t subAndGet(std::size_t decrement) noexcept { return gr::atomic_ref(_fieldsValue).fetch_sub(decrement) - decrement; }
+    [[maybe_unused]] GR_ALWAYS_INLINE std::size_t incrementAndGet() noexcept { return gr::atomic_ref(_fieldsValue).fetch_add(1UZ) + 1UZ; }
+    [[nodiscard]] GR_ALWAYS_INLINE std::size_t addAndGet(std::size_t increment) noexcept { return gr::atomic_ref(_fieldsValue).fetch_add(increment) + increment; }
+    [[nodiscard]] GR_ALWAYS_INLINE std::size_t subAndGet(std::size_t decrement) noexcept { return gr::atomic_ref(_fieldsValue).fetch_sub(decrement) - decrement; }
 
     // Blocks until the value leaves oldValue. The thread is counted in _nPlainWaiters from before its test of the value
     // until it returns, so notifyCountedWaiters() reaches it. The test is hasLeft(): if the notifier's read-modify-write
@@ -308,9 +300,5 @@ struct std::formatter<gr::Sequence> {
 namespace gr {
 inline std::ostream& operator<<(std::ostream& os, const Sequence& v) { return os << std::format("{}", v.value()); }
 } // namespace gr
-
-#ifdef forceinline
-#undef forceinline
-#endif
 
 #endif // GNURADIO_SEQUENCE_HPP

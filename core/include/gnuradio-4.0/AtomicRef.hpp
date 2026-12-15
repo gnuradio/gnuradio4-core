@@ -4,6 +4,8 @@
 #include <atomic>
 #include <cstddef>
 
+#include <gnuradio-4.0/meta/Attributes.hpp>
+
 #if __has_include(<sycl/sycl.hpp>) && defined(__ACPP__)
 #include <sycl/sycl.hpp>
 #define GR_HAS_SYCL 1
@@ -15,14 +17,6 @@
 #elif defined(__has_feature)
 #if __has_feature(thread_sanitizer)
 #define GR_THREAD_SANITIZER 1
-#endif
-#endif
-
-#ifndef forceinline
-#ifdef _MSC_VER
-#define forceinline __forceinline
-#else
-#define forceinline inline __attribute__((always_inline))
 #endif
 #endif
 
@@ -43,7 +37,7 @@ struct AtomicRef {
     // with USM shared memory. For non-SYCL-compatible types (bool, enum), falls back to std::atomic_ref.
     // AdaptiveCpp only supports relaxed and acq_rel memory orders — acquire/release mapped to acq_rel.
 
-    forceinline value_type load_acquire() const noexcept {
+    GR_ALWAYS_INLINE value_type load_acquire() const noexcept {
 #if defined(GR_HAS_SYCL) && defined(__ACPP__)
         if constexpr (kSyclAtomicCompatible<value_type>) {
             return sycl::atomic_ref<value_type, sycl::memory_order::acq_rel, sycl::memory_scope::system, sycl::access::address_space::global_space>(_x).load();
@@ -55,7 +49,7 @@ struct AtomicRef {
 #endif
     }
 
-    forceinline value_type load_relaxed() const noexcept {
+    GR_ALWAYS_INLINE value_type load_relaxed() const noexcept {
 #if defined(GR_HAS_SYCL) && defined(__ACPP__)
         if constexpr (kSyclAtomicCompatible<value_type>) {
             return sycl::atomic_ref<value_type, sycl::memory_order::relaxed, sycl::memory_scope::system, sycl::access::address_space::global_space>(_x).load();
@@ -67,7 +61,7 @@ struct AtomicRef {
 #endif
     }
 
-    forceinline constexpr void store_release(T v) noexcept {
+    GR_ALWAYS_INLINE constexpr void store_release(T v) noexcept {
 #if defined(GR_HAS_SYCL) && defined(__ACPP__)
         if constexpr (kSyclAtomicCompatible<value_type>) {
             sycl::atomic_ref<T, sycl::memory_order::acq_rel, sycl::memory_scope::system, sycl::access::address_space::global_space>(_x).store(v);
@@ -79,7 +73,7 @@ struct AtomicRef {
 #endif
     }
 
-    forceinline constexpr void store_relaxed(T v) noexcept {
+    GR_ALWAYS_INLINE constexpr void store_relaxed(T v) noexcept {
 #if defined(GR_HAS_SYCL) && defined(__ACPP__)
         if constexpr (kSyclAtomicCompatible<value_type>) {
             sycl::atomic_ref<T, sycl::memory_order::relaxed, sycl::memory_scope::system, sycl::access::address_space::global_space>(_x).store(v);
@@ -91,7 +85,7 @@ struct AtomicRef {
 #endif
     }
 
-    forceinline constexpr bool compare_exchange(T& expected, T desired) noexcept {
+    GR_ALWAYS_INLINE constexpr bool compare_exchange(T& expected, T desired) noexcept {
 #if defined(GR_HAS_SYCL) && defined(__ACPP__)
         if constexpr (kSyclAtomicCompatible<value_type>) {
             return sycl::atomic_ref<T, sycl::memory_order::acq_rel, sycl::memory_scope::system, sycl::access::address_space::global_space>(_x).compare_exchange_strong(expected, desired);
@@ -103,7 +97,7 @@ struct AtomicRef {
 #endif
     }
 
-    forceinline constexpr T exchange(T desired) noexcept {
+    GR_ALWAYS_INLINE constexpr T exchange(T desired) noexcept {
 #if defined(GR_HAS_SYCL) && defined(__ACPP__)
         if constexpr (kSyclAtomicCompatible<value_type>) {
             return sycl::atomic_ref<T, sycl::memory_order::acq_rel, sycl::memory_scope::system, sycl::access::address_space::global_space>(_x).exchange(desired);
@@ -115,7 +109,7 @@ struct AtomicRef {
 #endif
     }
 
-    forceinline constexpr T fetch_add(T inc) noexcept {
+    GR_ALWAYS_INLINE constexpr T fetch_add(T inc) noexcept {
 #if defined(GR_HAS_SYCL) && defined(__ACPP__)
         if constexpr (kSyclAtomicCompatible<value_type>) {
             return sycl::atomic_ref<T, sycl::memory_order::acq_rel, sycl::memory_scope::system, sycl::access::address_space::global_space>(_x).fetch_add(inc);
@@ -127,7 +121,7 @@ struct AtomicRef {
 #endif
     }
 
-    forceinline constexpr T fetch_sub(T dec) noexcept {
+    GR_ALWAYS_INLINE constexpr T fetch_sub(T dec) noexcept {
 #if defined(GR_HAS_SYCL) && defined(__ACPP__)
         if constexpr (kSyclAtomicCompatible<value_type>) {
             return sycl::atomic_ref<T, sycl::memory_order::acq_rel, sycl::memory_scope::system, sycl::access::address_space::global_space>(_x).fetch_sub(dec);
@@ -140,19 +134,19 @@ struct AtomicRef {
     }
 
     // seq_cst and wait/notify are host-only (AdaptiveCpp supports only relaxed and acq_rel)
-    forceinline void store_seq_cst(T v) noexcept { std::atomic_ref<T>(_x).store(v, std::memory_order_seq_cst); }
+    GR_ALWAYS_INLINE void store_seq_cst(T v) noexcept { std::atomic_ref<T>(_x).store(v, std::memory_order_seq_cst); }
 
-    forceinline T fetch_add_seq_cst(T inc) noexcept { return std::atomic_ref<T>(_x).fetch_add(inc, std::memory_order_seq_cst); }
+    GR_ALWAYS_INLINE T fetch_add_seq_cst(T inc) noexcept { return std::atomic_ref<T>(_x).fetch_add(inc, std::memory_order_seq_cst); }
 
-    forceinline constexpr void wait(T oldValue) const noexcept { std::atomic_ref<value_type>(_x).wait(oldValue); }
+    GR_ALWAYS_INLINE constexpr void wait(T oldValue) const noexcept { std::atomic_ref<value_type>(_x).wait(oldValue); }
 
-    forceinline constexpr void notify_all() noexcept { std::atomic_ref<value_type>(_x).notify_all(); }
+    GR_ALWAYS_INLINE constexpr void notify_all() noexcept { std::atomic_ref<value_type>(_x).notify_all(); }
 
-    forceinline constexpr void notify_one() noexcept { std::atomic_ref<value_type>(_x).notify_one(); }
+    GR_ALWAYS_INLINE constexpr void notify_one() noexcept { std::atomic_ref<value_type>(_x).notify_one(); }
 };
 
 template<typename T>
-[[nodiscard]] forceinline constexpr gr::AtomicRef<T> atomic_ref(T& x) noexcept {
+[[nodiscard]] GR_ALWAYS_INLINE constexpr gr::AtomicRef<T> atomic_ref(T& x) noexcept {
     static_assert(!std::is_const_v<T>, "atomic_ref requires non-const T");
     return AtomicRef<T>(x);
 }
@@ -177,9 +171,5 @@ inline void atomicThreadFence() noexcept {
 }
 
 } // namespace gr
-
-#ifdef forceinline
-#undef forceinline
-#endif
 
 #endif // GNURADIO_ATOMICREF_HPP

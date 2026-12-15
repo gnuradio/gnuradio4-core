@@ -15,7 +15,6 @@
 // otherwise inline, such as a non-constexpr function template at namespace scope ("might not be inlinable unless also
 // declared inline", -Wattributes), while adding `inline` at the use instead is C4141 under MSVC. Write it in place of
 // `inline`, ahead of the other decl-specifiers, and never next to `inline`.
-// N.B. deliberately distinct from the `forceinline` macro that AtomicRef.hpp & friends define and later `#undef`.
 #ifdef _MSC_VER
 #define GR_ALWAYS_INLINE __forceinline
 #else
