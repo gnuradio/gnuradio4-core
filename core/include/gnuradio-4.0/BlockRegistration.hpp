@@ -20,7 +20,27 @@
 
 #include <gnuradio-4.0/Export.hpp>
 
+#include <cstdint>
 #include <source_location>
+
+// The version of the plugin interface, raised by every change to the layout of a type that crosses the plugin
+// boundary: `gr_plugin_base` itself, the `BlockModel` and `SchedulerModel` interfaces whose objects a plugin or a
+// registry factory hands back, and a block's settings: the `SettingsBase` interface and the `settings::BlockDescriptor`
+// table behind it. A plugin records the version it was compiled against. A registry entry records the version of the
+// code that registers it: `insert()` and `insertBlockFactory()` take the version as a default argument, which the
+// calling translation unit evaluates. An entry added through the two-argument `insertBlockFactory()` that older
+// libraries call records no version. A host loads only a plugin whose version equals its own. The host also reads the
+// version of each block and scheduler a shared object registers while it loads, and refuses the shared object when
+// one of them has another version or none. A virtual call through another version's interface reaches the wrong
+// function. A plugin's port also shares its stream ring and its tag store with a
+// port of the host, and the layout of `gr::Tag`, the tag store's element, crosses the boundary with them. The host's
+// scheduler reads the `msgIn` and `msgOut` ports of a plugin's block through typed pointers, and the layout of a port
+// crosses the boundary too. `SchedulerModel::start()` returns the refusal of a start as a `std::expected`, and a host
+// reads it from a plugin's scheduler. BlockModel::requestFinish() adds a virtual
+// entry and Block stores its cooperative finish flag. The scheduler drain virtual
+// interface requires matching plugins to be rebuilt.
+// Composition appends two scheduler virtual entries beyond cooperative finish.
+#define GR_PLUGIN_CURRENT_ABI_VERSION 15
 
 namespace gr {
 
@@ -30,9 +50,10 @@ struct BlockRegistration;
 GNURADIO_EXPORT
 BlockRegistry& globalBlockRegistry(std::source_location location = std::source_location::current());
 
-/// Adds `registration` under its key and, when it has one, its alias. Returns whether a key was added.
+/// Adds `registration` under its key and, when it has one, its alias, both at `abiVersion`. Returns whether a key was
+/// added.
 GNURADIO_EXPORT
-bool insertBlockFactory(BlockRegistry& registry, const BlockRegistration& registration);
+bool insertBlockFactory(BlockRegistry& registry, const BlockRegistration& registration, std::uint8_t abiVersion = GR_PLUGIN_CURRENT_ABI_VERSION);
 
 } // namespace gr
 

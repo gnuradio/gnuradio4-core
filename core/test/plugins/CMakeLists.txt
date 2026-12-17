@@ -111,6 +111,22 @@ target_compile_definitions(scheduler_library_v1 PRIVATE SCHEDULER_LIBRARY_ABI_VE
 add_scheduler_library(scheduler_library_unversioned)
 target_compile_definitions(scheduler_library_unversioned PRIVATE SCHEDULER_LIBRARY_UNVERSIONED)
 
+# The block library above, built with the call a generated registration unit makes, at the plugin ABI version below this
+# core's and with the call of insertBlockFactory() that takes no version, in a directory of their own. A load of that
+# directory keeps the first and refuses the other two.
+function(add_abi_block_library LIBRARY_NAME)
+  add_library(${LIBRARY_NAME} MODULE block_library.cpp)
+  target_link_libraries(${LIBRARY_NAME} PRIVATE gnuradio-options gnuradio-core gnuradio-blocklib-core)
+  set_target_properties(${LIBRARY_NAME} PROPERTIES LIBRARY_OUTPUT_DIRECTORY ${TESTS_BINARY_PATH}/block_library_abi)
+endfunction()
+
+add_abi_block_library(block_library_abi)
+target_compile_definitions(block_library_abi PRIVATE BLOCK_LIBRARY_DEFAULT_VERSION)
+add_abi_block_library(block_library_abi_previous)
+target_compile_definitions(block_library_abi_previous PRIVATE BLOCK_LIBRARY_ABI_VERSION=GR_PLUGIN_CURRENT_ABI_VERSION-1)
+add_abi_block_library(block_library_abi_two_argument)
+target_compile_definitions(block_library_abi_two_argument PRIVATE BLOCK_LIBRARY_TWO_ARGUMENT)
+
 # A block library and a plugin that register device listings of invented units, in a directory of their own. In a second
 # directory a library registers one of the same family words, which the first directory's library holds.
 add_block_library(device_listing_library device_listing)

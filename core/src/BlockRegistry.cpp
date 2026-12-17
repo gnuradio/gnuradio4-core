@@ -24,5 +24,11 @@ DeviceListingRegistry& globalDeviceListingRegistry() {
     return s_instance;
 }
 
-bool insertBlockFactory(BlockRegistry& registry, const BlockRegistration& registration) { return registry.insert(registration.name, registration.alias, registration.factory); }
+bool insertBlockFactory(BlockRegistry& registry, const BlockRegistration& registration, std::uint8_t abiVersion) { return registry.insert(registration.name, registration.alias, registration.factory, abiVersion); }
+
+// Libraries compiled against a header whose insertBlockFactory() takes no version call this overload. On ELF and
+// Mach-O a loader opens files with RTLD_LAZY, and without this symbol such a library's static initializer would
+// end the process. Its entries record no version, and a loader refuses the library.
+GNURADIO_EXPORT bool insertBlockFactory(BlockRegistry& registry, const BlockRegistration& registration);
+bool                 insertBlockFactory(BlockRegistry& registry, const BlockRegistration& registration) { return registry.insert(registration.name, registration.alias, registration.factory, BlockRegistry::kNoAbiVersion); }
 } // namespace gr

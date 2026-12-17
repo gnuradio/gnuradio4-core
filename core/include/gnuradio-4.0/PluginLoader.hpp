@@ -463,9 +463,9 @@ public:
      *
      * It carries no `gr_plugin_make`; its entries reach the registries from static initializers, and it is kept
      * mapped for the lifetime of the process because those entries point into its code. A shared object that
-     * registered a scheduler at another plugin ABI version, or at none, is refused instead. The loader drops its
-     * entries and its handle and reports it among the failed plugins, and the file stays mapped. A plugin whose load
-     * registered such a scheduler is refused the same way.
+     * registered a block or a scheduler at another plugin ABI version, or at none, is refused instead. The loader
+     * drops its entries and its handle and reports it among the failed plugins, and the file stays mapped. A plugin
+     * whose load registered such a block or scheduler is refused the same way.
      */
     struct BlockLibrary {
         std::string file;
@@ -529,20 +529,29 @@ private:
 
         ~SetAsideRegistrations() { restore(false); }
 
-        /// the reason to refuse the file, when it registered a scheduler at another plugin ABI version or at none
-        [[nodiscard]] std::optional<std::string> schedulerAbiMismatch() const {
-            for (const auto& [registry, taken] : _schedulers) {
+        template<typename TRegistry>
+        [[nodiscard]] static std::optional<std::string> abiMismatchIn(const std::vector<std::pair<TRegistry*, typename TRegistry::Entries>>& registries, std::string_view kind) {
+            for (const auto& [registry, taken] : registries) {
                 for (const std::string& key : registry->keys()) {
                     const std::optional<std::uint8_t> abiVersion = registry->abiVersion(key);
                     if (!abiVersion.has_value()) {
-                        return std::format("scheduler {} carries no plugin ABI version; the host's plugin ABI version is {}", key, GR_PLUGIN_CURRENT_ABI_VERSION);
+                        return std::format("{} {} carries no plugin ABI version; the host's plugin ABI version is {}", kind, key, GR_PLUGIN_CURRENT_ABI_VERSION);
                     }
                     if (*abiVersion != GR_PLUGIN_CURRENT_ABI_VERSION) {
-                        return std::format("scheduler {} has plugin ABI version {}, which does not match the host's plugin ABI version {}", key, *abiVersion, GR_PLUGIN_CURRENT_ABI_VERSION);
+                        return std::format("{} {} has plugin ABI version {}, which does not match the host's plugin ABI version {}", kind, key, *abiVersion, GR_PLUGIN_CURRENT_ABI_VERSION);
                     }
                 }
             }
             return std::nullopt;
+        }
+
+        /// the reason to refuse the file, when it registered a block or a scheduler at another plugin ABI version or at
+        /// none
+        [[nodiscard]] std::optional<std::string> abiMismatch() const {
+            if (std::optional<std::string> mismatch = abiMismatchIn(_blocks, "block"); mismatch.has_value()) {
+                return mismatch;
+            }
+            return abiMismatchIn(_schedulers, "scheduler");
         }
 
         /// whether the file offered a device listing, held or not
@@ -617,7 +626,7 @@ public:
                 SetAsideRegistrations registrations(reachableRegistries(_registry, gr::globalBlockRegistry()), reachableRegistries(_schedulerRegistry, gr::globalSchedulerRegistry()), gr::globalDeviceListingRegistry());
 
                 if (PluginHandler handler(fileString); handler) {
-                    if (std::optional<std::string> mismatch = registrations.schedulerAbiMismatch(); mismatch.has_value()) {
+                    if (std::optional<std::string> mismatch = registrations.abiMismatch(); mismatch.has_value()) {
                         registrations.restore(false);
                         std::string warning = std::format("warning: plugin {} not loaded: {}", fileString, *mismatch);
                         std::println(stderr, "{}", warning);
@@ -644,7 +653,7 @@ public:
                     const std::size_t schedulerRegistrations                    = schedulerGenerationAfter - schedulerGenerationBefore;
 
                     if (handler.isLoaded() && (blockRegistrations != 0UZ || schedulerRegistrations != 0UZ || registrations.offeredDeviceListing())) {
-                        if (std::optional<std::string> mismatch = registrations.schedulerAbiMismatch(); mismatch.has_value()) {
+                        if (std::optional<std::string> mismatch = registrations.abiMismatch(); mismatch.has_value()) {
                             registrations.restore(false);
                             std::string warning = std::format("warning: library {} not loaded: {}", fileString, *mismatch);
                             std::println(stderr, "{}", warning);
