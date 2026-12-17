@@ -162,6 +162,27 @@ struct WindowedRelay : gr::Block<WindowedRelay> {
     }
 };
 
+// takes its input in chunks of two and fails on the sample left at the end of the stream
+struct FailingEpilogue : gr::Block<FailingEpilogue, gr::Resampling<2UZ, 2UZ, true>> {
+    gr::PortIn<int>  in;
+    gr::PortOut<int> out;
+
+    GR_MAKE_REFLECTABLE(FailingEpilogue, in, out);
+
+    std::size_t _nEpilogues = 0UZ;
+
+    gr::work::Status processBulk(std::span<const int> input, std::span<int> output) {
+        std::ranges::copy(input, output.begin());
+        return gr::work::Status::OK;
+    }
+
+    gr::work::Status processEpilogue(gr::InputSpanLike auto& /*inSpan*/, gr::OutputSpanLike auto& outSpan) {
+        _nEpilogues++;
+        outSpan.publish(0UZ);
+        return gr::work::Status::ERROR;
+    }
+};
+
 struct CountingSink : gr::Block<CountingSink> {
     gr::PortIn<int> in;
 
@@ -1944,6 +1965,28 @@ const boost::ut::suite<"end-of-stream drain"> drainTests = [] {
             expect(result.status == gr::work::Status::DONE);
             expect(block.state() == STOPPED);
             expect(eq(qa_drain::takeDroppedTailReports(fromBlock, block.unique_name).size(), stopNow ? 0UZ : 1UZ)) << std::format("stop_now {}: the tail is reported without a stop request and not with one", stopNow);
+        }
+    };
+
+    "an epilogue that returns ERROR fails the run, with or without a reader of the scheduler's messages"_test = [] {
+        for (const bool subscribed : {false, true}) {
+            gr::Graph flow;
+            auto&     source   = flow.emplaceBlock<qa_drain::CountedSource>();
+            auto&     failing  = flow.emplaceBlock<qa_drain::FailingEpilogue>();
+            auto&     sink     = flow.emplaceBlock<qa_drain::CountingSink>();
+            source._nItems     = 5UZ;
+            source._maxPerCall = 5UZ;
+            expect(flow.connect<"out", "in">(source, failing).has_value());
+            expect(flow.connect<"out", "in">(failing, sink).has_value());
+
+            qa_drain::SerialScheduler scheduler;
+            gr::MsgPortIn             fromScheduler;
+            expect(scheduler.exchange(std::move(flow)).has_value());
+            if (subscribed) {
+                expect(scheduler.msgOut.connect(fromScheduler).has_value());
+            }
+            expect(!scheduler.runAndWait().has_value()) << std::format("subscribed {}: the run succeeds though the epilogue failed", subscribed);
+            expect(eq(failing._nEpilogues, 1UZ)) << std::format("subscribed {}: epilogue calls", subscribed);
         }
     };
 
