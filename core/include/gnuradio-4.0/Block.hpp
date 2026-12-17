@@ -3018,7 +3018,7 @@ public:
                     for_each_writer_span([this](auto& out) { publishForwardParams(out, _pendingForwardParams); }, epilogueOut);
                     _pendingForwardParams.clear();
                 }
-                invokeProcessEpilogue(epilogueIn, epilogueOut);
+                const work::Status epilogueStatus = invokeProcessEpilogue(epilogueIn, epilogueOut);
                 // a tag placed past what the epilogue published moves to the end-of-stream index, which keeps the
                 // output's tag ring in index order
                 for_each_writer_span(
@@ -3042,6 +3042,12 @@ public:
                 consumeReaders(trailing, epilogueIn);
                 // the tags at the new read position were not staged before the call
                 readPositionSettingsApplied = readPositionSettingsApplied && trailing == 0UZ;
+                if (epilogueStatus == work::Status::ERROR) {
+                    // the block ends and publishes no end-of-stream tag: its stream did not end cleanly
+                    emitErrorMessageIfAny("workInternal(): processEpilogue() ERROR -> REQUESTED_STOP", this->changeStateTo(lifecycle::State::REQUESTED_STOP));
+                    this->setAndNotifyState(lifecycle::State::STOPPED);
+                    return {requestedWork, 0UZ, work::Status::ERROR};
+                }
             } else if ((limits.isEosPresent || limits.asyncEoS) && !lifecycle::isShuttingDown(this->state())) {
                 notifyDroppedTail();
             }

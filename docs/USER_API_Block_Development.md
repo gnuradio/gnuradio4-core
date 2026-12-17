@@ -1093,6 +1093,8 @@ struct MyAccumulator : gr::Block<MyAccumulator, gr::Resampling<1024, 1024, true>
 - **Short span**: the epilogue writes at most `output.size()` samples. A block whose output cannot be split writes
   nothing into a short span.
 - **Call sequence**: called once, immediately before transitioning to `REQUESTED_STOP`.
+- **Returned status**: `ERROR` fails the run, as it does from `processBulk()`, and the block publishes no end-of-stream
+  tag. Any other status ends the stream.
 - **Without `processEpilogue()`**: trailing samples are dropped. At the end of a stream, the block sends one plain
   message on its message output for each connected input, synchronous or asynchronous, that holds samples no call
   was handed: endpoint `dropped tail`, with `port` and `samples_dropped`. The count is the samples in front of the
