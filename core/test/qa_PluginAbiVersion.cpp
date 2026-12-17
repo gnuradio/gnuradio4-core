@@ -29,7 +29,8 @@
  * gets, and shows it before anything asks either of them for a block. The third is at the host's version and
  * registers a scheduler at another one when it loads. A fourth plugin records the version below the host's and has a
  * directory of its own. The three shared objects that register a scheduler without being plugins differ in the same
- * way as the first two. Their registrations record a version, or none.
+ * way as the first two. Their registrations record a version, or none. Three shared objects that register a block
+ * without being plugins differ in the same way, and register as a generated registration unit does.
  */
 // ABI 10's SchedulerModel has no stopAfterDrain slot. Do not let a version
 // rollback silently admit that vtable into a host which invokes drain.
@@ -48,6 +49,8 @@ constexpr std::string_view kEarlierSchedulerKey     = "test::library_scheduler_v
 constexpr std::string_view kUnversionedSchedulerKey = "test::library_scheduler_unversioned";
 constexpr std::string_view kForeignSchedulerKey     = "test::plugin_foreign_scheduler";
 
+constexpr std::string_view kLibraryBlockKey = "test::library_doubler";
+
 constexpr std::uint8_t kEarlierAbiVersion = 1;
 
 // the version below the host's, which the probe in a directory of its own records
@@ -60,6 +63,8 @@ constexpr gr::Size_t kTerminalCount = 1000U;
 [[nodiscard]] std::string previousPluginDirectory() { return std::string(TESTS_BINARY_PATH) + "/plugin_abi_previous"; }
 
 [[nodiscard]] std::string schedulerLibraryDirectory() { return std::string(TESTS_BINARY_PATH) + "/scheduler_library"; }
+
+[[nodiscard]] std::string blockLibraryDirectory() { return std::string(TESTS_BINARY_PATH) + "/block_library_abi"; }
 
 // the reason the loader gives for a plugin of an earlier version
 [[nodiscard]] std::string earlierPluginReason() { return std::format("plugin ABI version {} does not match the host's plugin ABI version {}", kEarlierAbiVersion, GR_PLUGIN_CURRENT_ABI_VERSION); }
@@ -220,6 +225,21 @@ const boost::ut::suite<"PluginAbiVersion"> pluginAbiVersionTests = [] {
         expect(scheduler->stopAfterDrain(std::chrono::milliseconds(50))) << "a scheduler rebuilt at the host ABI supports the drain entry";
         expect(eq(source.nProduced, kTerminalCount));
         expect(eq(sink._nReceived, kTerminalCount)) << "the run reached its terminal count";
+    };
+
+    "a block library of the previous ABI version or one registering without a version is refused, one of this version loads"_test = [] {
+        const std::vector<std::string> directories{blockLibraryDirectory()};
+        PluginLoader                   loader(gr::globalBlockRegistry(), gr::globalSchedulerRegistry(), directories);
+
+        const auto refused = [&loader](std::string_view library) { return std::ranges::any_of(loader.failedPlugins(), [library](const auto& entry) { return std::filesystem::path(entry.first).filename().string() == moduleFileName(library); }); };
+        expect(refused("block_library_abi_previous"));
+        expect(refused("block_library_abi_two_argument"));
+        expect(fatal(eq(loader.blockLibraries().size(), 1UZ))) << "only the library of this ABI version is kept";
+        expect(eq(std::filesystem::path(loader.blockLibraries().front().file).filename().string(), moduleFileName("block_library_abi")));
+
+        std::shared_ptr<BlockModel> block = loader.instantiate(kLibraryBlockKey);
+        expect(fatal(block != nullptr)) << "the kept library's factory produced nothing";
+        expect(eq(std::string(block->typeName()), std::string("gr::testing::LibraryDoubler")));
     };
 
     // A dlopen of a file that an earlier load mapped returns the same mapping, and the file's static initializers do not

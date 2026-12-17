@@ -49,7 +49,7 @@ find_package(PkgConfig QUIET)
 
 # The plugin ABI version keys every installed GR 4 layout, so installations built against different ABIs coexist. It is
 # read from the header that defines it, so the two cannot disagree.
-file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/core/include/gnuradio-4.0/BlockRegistry.hpp" _grPluginAbiDefine
+file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/core/include/gnuradio-4.0/BlockRegistration.hpp" _grPluginAbiDefine
      REGEX "^#define[ \t]+GR_PLUGIN_CURRENT_ABI_VERSION[ \t]+[0-9]+")
 string(
   REGEX MATCH
@@ -57,7 +57,8 @@ string(
         GR_PLUGIN_API_VERSION
         "${_grPluginAbiDefine}")
 if(NOT GR_PLUGIN_API_VERSION)
-  message(FATAL_ERROR "Could not read GR_PLUGIN_CURRENT_ABI_VERSION from core/include/gnuradio-4.0/BlockRegistry.hpp")
+  message(
+    FATAL_ERROR "Could not read GR_PLUGIN_CURRENT_ABI_VERSION from core/include/gnuradio-4.0/BlockRegistration.hpp")
 endif()
 
 option(GR_PACKAGING "Bundle the third-party libraries the installed binaries load, for building an installer" OFF)

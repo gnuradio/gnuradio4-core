@@ -371,7 +371,10 @@ if(GR_ENABLE_BLOCK_REGISTRY AND INTERNAL_ENABLE_BLOCK_PLUGINS)
     abi_probe_scheduler_previous
     scheduler_library
     scheduler_library_v1
-    scheduler_library_unversioned)
+    scheduler_library_unversioned
+    block_library_abi
+    block_library_abi_previous
+    block_library_abi_two_argument)
 
   add_app_test(qa_DeviceListing)
   add_dependencies(

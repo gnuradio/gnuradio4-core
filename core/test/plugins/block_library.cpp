@@ -1,7 +1,16 @@
 #include <algorithm>
+#include <memory>
+#include <utility>
 
 #include <gnuradio-4.0/Block.hpp>
 #include <gnuradio-4.0/BlockRegistry.hpp>
+
+#if defined(BLOCK_LIBRARY_TWO_ARGUMENT)
+namespace gr {
+GNURADIO_EXPORT
+bool insertBlockFactory(BlockRegistry& registry, const BlockRegistration& registration);
+} // namespace gr
+#endif
 
 /**
  * @brief A shared object that carries a block but is not a plugin.
@@ -40,6 +49,25 @@ struct LibraryDoubler : gr::Block<LibraryDoubler> {
     }
 };
 
+#if defined(BLOCK_LIBRARY_DEFAULT_VERSION) || defined(BLOCK_LIBRARY_ABI_VERSION) || defined(BLOCK_LIBRARY_TWO_ARGUMENT)
+std::unique_ptr<gr::BlockModel> makeLibraryDoubler(gr::property_map parameters) { return std::make_unique<gr::BlockWrapper<LibraryDoubler>>(std::move(parameters)); }
+#endif
+
+// Built three more times from this file. With `BLOCK_LIBRARY_DEFAULT_VERSION` defined, the library registers with the call
+// a generated registration unit makes. With `BLOCK_LIBRARY_ABI_VERSION` defined, the entry records that version. With `BLOCK_LIBRARY_TWO_ARGUMENT` defined, the
+// library calls `insertBlockFactory()` as it is declared above, which is how a library compiled against an older core
+// calls it, and the entry records no version.
+#if defined(BLOCK_LIBRARY_DEFAULT_VERSION)
+const bool registered [[maybe_unused]] = gr::insertBlockFactory(gr::globalBlockRegistry(), gr::makeBlockRegistration<LibraryDoubler, "=test::library_doubler">(makeLibraryDoubler));
+#elif defined(BLOCK_LIBRARY_ABI_VERSION)
+const bool registered [[maybe_unused]] = gr::insertBlockFactory(gr::globalBlockRegistry(), gr::makeBlockRegistration<LibraryDoubler, "=test::library_doubler">(makeLibraryDoubler), BLOCK_LIBRARY_ABI_VERSION);
+#elif defined(BLOCK_LIBRARY_TWO_ARGUMENT)
+const bool registered [[maybe_unused]] = [] {
+    bool (*insertWithoutVersion)(gr::BlockRegistry&, const gr::BlockRegistration&) = gr::insertBlockFactory;
+    return insertWithoutVersion(gr::globalBlockRegistry(), gr::makeBlockRegistration<LibraryDoubler, "=test::library_doubler">(makeLibraryDoubler));
+}();
+#else
 const bool registered [[maybe_unused]] = gr::globalBlockRegistry().insert<LibraryDoubler>("=test::library_doubler");
+#endif
 
 } // namespace gr::testing

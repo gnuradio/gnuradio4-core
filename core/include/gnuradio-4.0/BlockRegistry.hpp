@@ -41,23 +41,6 @@
  */
 #define GR_REGISTER_BLOCK(...) /* Marker macro for parse_registrations */
 
-// The version of the plugin interface, raised by every change to the layout of a type that crosses the plugin
-// boundary: `gr_plugin_base` itself, the `BlockModel` and `SchedulerModel` interfaces whose objects a plugin or a
-// registry factory hands back, and a block's settings: the `SettingsBase` interface and the `settings::BlockDescriptor`
-// table behind it. A plugin records the version it was compiled against. A registry entry records the
-// version of the code that calls `insert()`, so a block entry added through `insertBlockFactory()` records the
-// version of core. A host loads only a plugin whose version equals its own. The host also reads the version of each
-// scheduler a shared object registers, and keeps a scheduler only at its own version. A virtual call through another
-// version's interface reaches the wrong function. A plugin's port also shares its stream ring and its tag store with a
-// port of the host, and the layout of `gr::Tag`, the tag store's element, crosses the boundary with them. The host's
-// scheduler reads the `msgIn` and `msgOut` ports of a plugin's block through typed pointers, and the layout of a port
-// crosses the boundary too. `SchedulerModel::start()` returns the refusal of a start as a `std::expected`, and a host
-// reads it from a plugin's scheduler. BlockModel::requestFinish() adds a virtual
-// entry and Block stores its cooperative finish flag. The scheduler drain virtual
-// interface requires matching plugins to be rebuilt.
-// Composition appends two scheduler virtual entries beyond cooperative finish.
-#define GR_PLUGIN_CURRENT_ABI_VERSION 15
-
 namespace gr {
 
 using namespace std::string_literals;
@@ -123,6 +106,9 @@ class GeneralRegistry {
     std::map<std::string, RecordedAbiVersion, std::less<>> _abiVersions;
 
 public:
+    /// the version an entry records when the code that registered it named none; `abiVersion()` reads it as empty
+    static constexpr std::uint8_t kNoAbiVersion = 0U;
+
     /// every entry of a registry, as `takeEntries()` moves them out and `restoreEntries()` puts them back
     struct Entries {
         std::map<std::string, TTypeHandler, std::less<>>       handlers;
@@ -200,11 +186,12 @@ public:
     [[nodiscard]] bool contains(std::string_view blockName) const { return _blockTypeHandlers.contains(blockName); }
 
     /// the plugin ABI version the entry under `key` was registered at. Empty for a key the registry does not hold.
-    /// Empty as well for an entry that code built against a registry without versions registered.
+    /// Empty as well for an entry that code built against a registry without versions registered, and for one that
+    /// recorded `kNoAbiVersion`.
     [[nodiscard]] std::optional<std::uint8_t> abiVersion(std::string_view key) const {
         const auto handler  = _blockTypeHandlers.find(key);
         const auto recorded = _abiVersions.find(key);
-        if (handler == _blockTypeHandlers.end() || recorded == _abiVersions.end() || recorded->second.createFunction != handler->second.createFunction) {
+        if (handler == _blockTypeHandlers.end() || recorded == _abiVersions.end() || recorded->second.createFunction != handler->second.createFunction || recorded->second.abiVersion == kNoAbiVersion) {
             return std::nullopt;
         }
         return recorded->second.abiVersion;

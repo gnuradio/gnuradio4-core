@@ -24,8 +24,8 @@
 #   BlockWrapper<TBlock> and exports the registry key and alias the typed insert<TBlock>() path would derive. This is
 #   the only unit that parses the block header, and the only one that materializes the framework's per-type machinery.
 # * a share of a REGISTRATION unit, which declares the definition unit's exported symbol and registers it through
-#   gr::insertBlockFactory(). A registration unit instantiates nothing; it includes gnuradio-4.0/BlockRegistration.hpp
-#   and, when one is named, the registry header.
+#   gr::insertBlockFactory(), at the plugin ABI version the unit is compiled against. A registration unit instantiates
+#   nothing; it includes gnuradio-4.0/BlockRegistration.hpp and, when one is named, the registry header.
 #
 # Every generated symbol is qualified by the module -- the generation directory's name, which is the block library's
 # name: gr_blocklib_factory_<module>_<stem>_<n> and gr_blocklib_registration_<module>_<stem>_<n> in a definition unit,
