@@ -393,6 +393,7 @@ public:
                 }
             }
             std::println(out_stream, "\n]");
+            out_file.close(); // so that the trace is complete, and Windows lets it be removed, once the destructor returns
             gr::atomic_ref(consumer_done).store_release(true);
             gr::atomic_ref(consumer_done).notify_all();
         });

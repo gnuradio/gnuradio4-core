@@ -36,14 +36,7 @@
 #endif
 
 #if defined(_WIN32)
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <filesystem>
-#include <windows.h>
+#include <gnuradio-4.0/detail/Win32.hpp>
 #endif
 
 namespace gr::thread_pool::thread {
@@ -110,54 +103,26 @@ inline std::string getThreadName(const pthread_t& handle) {
 
 inline int getPid() { return getpid(); }
 #elif defined(_WIN32)
-inline HANDLE getWin32Handle(thread_type auto&... t) noexcept {
+inline void* getWin32Handle(thread_type auto&... t) noexcept {
     if constexpr (sizeof...(t) > 0) {
-        return static_cast<HANDLE>(firstElement(t...).native_handle());
+        return static_cast<void*>(firstElement(t...).native_handle());
     } else {
-        return GetCurrentThread();
+        return gr::detail::win32::currentThread();
     }
 }
 
-inline std::string toUtf8(const wchar_t* wide) {
-    if (wide == nullptr || wide[0] == wchar_t{}) {
-        return {};
-    }
-    const int required = WideCharToMultiByte(CP_UTF8, 0, wide, -1, nullptr, 0, nullptr, nullptr);
-    if (required <= 1) { // 'required' counts the terminating NUL
-        return {};
-    }
-    std::string narrow(static_cast<std::size_t>(required - 1), char{});
-    WideCharToMultiByte(CP_UTF8, 0, wide, -1, narrow.data(), required, nullptr, nullptr);
-    return narrow;
-}
-
-inline std::wstring toWide(std::string_view narrow) {
-    if (narrow.empty()) {
-        return {};
-    }
-    const int required = MultiByteToWideChar(CP_UTF8, 0, narrow.data(), static_cast<int>(narrow.size()), nullptr, 0);
-    if (required <= 0) {
-        return {};
-    }
-    std::wstring wide(static_cast<std::size_t>(required), wchar_t{});
-    MultiByteToWideChar(CP_UTF8, 0, narrow.data(), static_cast<int>(narrow.size()), wide.data(), required);
-    return wide;
-}
-
-inline std::string getThreadName(HANDLE handle) {
+inline std::string getThreadName(void* handle) {
     if (handle == nullptr) {
         return "uninitialised thread";
     }
-    PWSTR description = nullptr;
-    if (FAILED(GetThreadDescription(handle, &description))) {
+    std::optional<std::string> name = gr::detail::win32::threadDescription(handle);
+    if (!name) {
         throw std::system_error(THREAD_ERROR_UNKNOWN, thread_exception(), "getThreadName(thread_type)");
     }
-    std::string name = toUtf8(description);
-    LocalFree(description);
-    return name;
+    return *std::move(name);
 }
 
-inline int getPid() { return static_cast<int>(GetCurrentProcessId()); }
+inline int getPid() { return gr::detail::win32::currentProcessId(); }
 #else
     inline int getPid() { return 0; }
 #endif
@@ -174,22 +139,10 @@ inline std::string getProcessName(const int pid = detail::getPid()) {
 }
 #elif defined(_WIN32)
 inline std::string getProcessName(const int pid = detail::getPid()) {
-    std::wstring buffer(MAX_PATH, wchar_t{});
-    DWORD        length = 0UL;
-    if (pid == detail::getPid()) {
-        length = GetModuleFileNameW(nullptr, buffer.data(), static_cast<DWORD>(buffer.size()));
-    } else if (HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, static_cast<DWORD>(pid)); process != nullptr) {
-        DWORD size = static_cast<DWORD>(buffer.size());
-        if (QueryFullProcessImageNameW(process, 0UL, buffer.data(), &size)) {
-            length = size;
-        }
-        CloseHandle(process);
+    if (std::string name = gr::detail::win32::processName(pid); !name.empty()) {
+        return name;
     }
-    if (length == 0UL) {
-        return "unknown_process";
-    }
-    buffer.resize(length);
-    return std::filesystem::path(buffer).stem().string(); // match /proc/<pid>/comm, which holds the bare executable name
+    return "unknown_process";
 }
 #else
 inline std::string getProcessName(const int /*pid*/ = -1) { return "unknown_process"; }
@@ -205,7 +158,7 @@ inline std::string getThreadName(thread_type auto&... thread) {
 }
 #elif defined(_WIN32)
 inline std::string getThreadName(thread_type auto&... thread) {
-    const HANDLE handle = detail::getWin32Handle(thread...);
+    void* const handle = detail::getWin32Handle(thread...);
     if (handle == nullptr) {
         throw std::system_error(THREAD_UNINITIALISED, thread_exception(), "getThreadName(thread_type)");
     }
@@ -249,11 +202,11 @@ inline void setThreadName(const std::string_view& threadName, thread_type auto&.
 }
 #elif defined(_WIN32)
 inline void setThreadName(const std::string_view& threadName, thread_type auto&... thread) {
-    const HANDLE handle = detail::getWin32Handle(thread...);
+    void* const handle = detail::getWin32Handle(thread...);
     if (handle == nullptr) {
         throw std::system_error(THREAD_UNINITIALISED, thread_exception(), std::format("setThreadName({}, thread_type)", threadName));
     }
-    if (FAILED(SetThreadDescription(handle, detail::toWide(threadName).c_str()))) {
+    if (!gr::detail::win32::setThreadDescription(handle, threadName)) {
         throw std::system_error(THREAD_ERROR_UNKNOWN, thread_exception(), std::format("setThreadName({}) - SetThreadDescription failed", threadName));
     }
 }
@@ -356,14 +309,8 @@ inline std::size_t getAllowedCpuCount() {
 }
 #elif defined(_WIN32)
 inline std::size_t getAllowedCpuCount() {
-    const std::size_t hardware    = std::max(1U, std::thread::hardware_concurrency());
-    DWORD_PTR         processMask = 0;
-    DWORD_PTR         systemMask  = 0;
-    // both masks cover one processor group; on a machine with more groups they do not describe the whole process
-    if (!GetProcessAffinityMask(GetCurrentProcess(), &processMask, &systemMask) || static_cast<std::size_t>(std::popcount(systemMask)) != hardware) {
-        return hardware;
-    }
-    return std::max(1UZ, static_cast<std::size_t>(std::popcount(processMask)));
+    const std::size_t hardware = std::max(1U, std::thread::hardware_concurrency());
+    return std::max(1UZ, gr::detail::win32::allowedCpuCount(hardware).value_or(hardware));
 }
 #else
 inline std::size_t getAllowedCpuCount() {

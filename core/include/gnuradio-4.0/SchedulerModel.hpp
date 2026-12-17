@@ -89,12 +89,19 @@ public:
     // why the latest start could not complete. The next start clears it. A read is ordered once the scheduler reads
     // ERROR.
     [[nodiscard]] virtual std::optional<Error> startError() const = 0;
+    // what held each block that refused the latest start not ready, as `<unique name>.<key>`; read as startError()
+    [[nodiscard]] virtual settings::Rejected startRefused() const = 0;
 
     virtual void requestWorkQuiescence() = 0;
     // requests work quiescence as requestWorkQuiescence() does, and does not wait for a work() call of this scheduler on
     // the calling thread
     virtual void requestQuiescenceOfOtherWork() = 0;
     virtual void releaseWorkQuiescence()        = 0;
+
+    // `signal` runs on the starting thread each time the scheduler's settings move to running: once its workers are
+    // released at a start, and at a resume. The Runtime that holds the scheduler sets it before the first start, and
+    // Runtime::start() returns once it runs. A model that runs no settings never calls it
+    virtual void onSettingsRunning(std::function<void()> /*signal*/) {}
 
     // Finish stream sources, let accepted downstream input reach EOS, then join.
     // false means the run failed or exceeded the deadline. Ordinary sources finish
@@ -129,8 +136,13 @@ class SchedulerWrapper : public GraphWrapper<TScheduler, gr::Graph>, public Sche
     static_assert(std::is_same_v<TScheduler, std::remove_reference_t<TScheduler>>);
 
 public:
+    // the scheduler's settings are set up once it is constructed; a value it refuses throws RefusedSettings
     explicit SchedulerWrapper(const gr::property_map& props = {}) //
-        : GraphWrapper<TScheduler, gr::Graph>(props) {}
+        : GraphWrapper<TScheduler, gr::Graph>(props) {
+        if (std::optional<settings::RefusedSettings> refused = this->blockRef().setUpSettings(); refused) {
+            throw std::move(*refused);
+        }
+    }
 
     SchedulerWrapper(const SchedulerWrapper& other)            = delete;
     SchedulerWrapper(SchedulerWrapper&& other)                 = delete;
@@ -182,6 +194,8 @@ public:
     }
 
     [[nodiscard]] std::optional<Error> startError() const override { return this->blockRef().startError(); }
+    [[nodiscard]] settings::Rejected   startRefused() const override { return this->blockRef().startRefused(); }
+    void                               onSettingsRunning(std::function<void()> signal) override { this->blockRef().onSettingsRunning(std::move(signal)); }
 
     [[nodiscard]] std::expected<CompositionResult, Error> compose(const std::function<void(CompositionEditor&)>& callback) override {
         std::lock_guard lock(_compositionCallsMutex);
@@ -267,19 +281,11 @@ private:
             return std::unexpected(Error(std::format("sub-scheduler '{}' is {} and cannot be started", sched.unique_name, gr::meta::enumName(sched.state()).value_or(""))));
         }
 
-        // the scheduler holds its pool threads for as long as it runs. It takes the default IO pool in place of the
-        // default CPU pool when no pool is staged. A staged pool applies here. The capacity check below and the start
-        // then read the pool the workers use.
-        const auto poolStaged = [&sched] { return sched.settings().stagedParameters().contains(std::pmr::string("poolName")); };
-        if (!poolStaged() && std::string_view(sched.poolName.value) == gr::thread_pool::kDefaultCpuPoolId) {
-            if (property_map refused = sched.settings().setStaged({{"poolName", std::string(gr::thread_pool::kDefaultIoPoolId)}}); !refused.empty()) {
-                return std::unexpected(Error(std::format("sub-scheduler '{}' refused the pool '{}'", sched.unique_name, gr::thread_pool::kDefaultIoPoolId)));
-            }
-        }
-        if (poolStaged()) {
-            if (auto applied = sched.applyStagedSettings(); !applied.has_value()) {
-                return applied;
-            }
+        // the scheduler holds its pool threads for as long as it runs, so with no pool named it chooses the default IO
+        // pool, as a nested scheduler does. The capacity check below and the start then read the pool the workers use.
+        sched.runsOnOwnThread();
+        if (auto applied = sched.applyStagedSettings(); !applied.has_value()) {
+            return applied;
         }
 
         if (requireWorkerCapacity) {

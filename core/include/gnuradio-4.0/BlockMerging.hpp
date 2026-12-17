@@ -1,6 +1,14 @@
 #ifndef GNURADIO_BLOCK_MERGING_HPP
 #define GNURADIO_BLOCK_MERGING_HPP
 
+#include <algorithm>
+#include <iterator>
+#include <map>
+#include <set>
+#include <string>
+#include <utility>
+#include <vector>
+
 #include <gnuradio-4.0/meta/Attributes.hpp>
 #include <gnuradio-4.0/meta/simd.hpp>
 
@@ -92,31 +100,47 @@ struct to_forward_descriptor : TDesc {
     }
 };
 
-/// Applies the keys of `params` the block declares. Returns the refusals, empty when the block takes every value.
-/// Each key is staged alone. A value that does not convert leaves the block's other keys staged and applied. Every
-/// refusal names the block by the name it holds after the apply. The block's type leads its refusals when that name
-/// differs from the type's name.
+/// Applies the keys of `params` the block declares as one call on this thread, so a rule the block holds across keys
+/// judges them together, and a running block takes them without waiting for a work call of its own, which a member
+/// never has. A refused or failed key leaves every key of the call unwritten, as on a block's own `set()`: it returns
+/// each such key with its refusal and each other key of the call with the first refused key's, none when the block
+/// takes every value. A member that refused took none of the keys of its call; the merged block takes them back, and a
+/// member that took them keeps them. Every refusal names the block by the name it holds after the apply. The block's
+/// type leads its refusals when that name differs from the type's name.
 template<typename B>
-[[nodiscard]] std::string applyForwardedSettings(B& block, const gr::property_map& params) {
-    std::string refusals;
+[[nodiscard]] settings::Rejected applyForwardedSettings(B& block, const gr::property_map& params) {
+    settings::Rejected refusals;
     if constexpr (refl::reflectable<std::remove_cvref_t<B>>) {
-        if (params.empty()) {
-            return refusals;
-        }
-        gr::property_map unconverted;
+        const std::set<std::string> declared = block.writableMembers();
+        gr::property_map            own;
         for (const auto& [key, value] : params) {
-            try {
-                std::ignore = block.settings().setStaged(gr::property_map{{key, value}});
-            } catch (const gr::exception&) {
-                unconverted.insert_or_assign(key, value);
+            if (declared.contains(std::string(key))) {
+                own.insert_or_assign(key, value);
             }
         }
-        refusals = block.settings().applyStagedParameters().refusal;
-        for (const auto& [key, value] : unconverted) {
-            refusals += std::format("{}block '{}' refuses {} = {}: the value does not convert to the setting's type", refusals.empty() ? "" : "; ", block.name.value, key, value);
+        if (own.empty()) {
+            return refusals;
         }
-        if (const std::string typeName = gr::meta::type_name<std::remove_cvref_t<B>>(); !refusals.empty() && block.name.value != typeName) {
-            refusals = std::format("{}: {}", typeName, refusals);
+        const std::expected<settings::Values, settings::Rejected> staged   = block.set(own, settings::noWait);
+        settings::Rejected                                        rejected = staged ? settings::detail::failedKeys(*staged) : staged.error();
+        std::ranges::move(settings::detail::settingsOf(block).applyStagedParameters(), std::back_inserter(rejected));
+        if (rejected.empty()) {
+            return refusals;
+        }
+        const auto        firstNamed = std::ranges::find_if(rejected, [](const settings::Rejection& entry) { return !entry.key.empty(); });
+        const std::string typeName   = gr::meta::type_name<std::remove_cvref_t<B>>();
+        for (const auto& [key, value] : own) { // named once the call applied, so a name the map gives counts
+            std::string reasons;
+            for (const settings::Rejection& entry : rejected) {
+                if (entry.key.empty() || entry.key == std::string_view(key)) {
+                    reasons += std::format("{}{}", reasons.empty() ? "" : "; ", entry.reason);
+                }
+            }
+            if (reasons.empty()) { // an entry names another key, since one naming none reaches every key
+                reasons = std::format("{}: {}", firstNamed->key, firstNamed->reason);
+            }
+            std::string refusal = std::format("block '{}': {} = {}: {}", block.name.value, key, value, reasons);
+            refusals.push_back(settings::Rejection{.key = std::string(key), .reason = block.name.value != typeName ? std::format("{}: {}", typeName, refusal) : std::move(refusal)});
         }
     }
     return refusals;
@@ -126,14 +150,87 @@ template<typename B>
 template<typename... Bs>
 void forwardSettings(const gr::property_map& params, Bs&... blocks) {
     std::string refusals;
-    for (const std::string& refusal : {applyForwardedSettings(blocks, params)...}) {
-        if (!refusal.empty()) {
-            refusals += std::format("{}{}", refusals.empty() ? "" : "; ", refusal);
+    for (const settings::Rejected& refused : {applyForwardedSettings(blocks, params)...}) {
+        for (const settings::Rejection& entry : refused) {
+            refusals += std::format("{}{}", refusals.empty() ? "" : "; ", entry.reason);
         }
     }
     if (!refusals.empty()) {
         throw gr::exception(refusals);
     }
+}
+
+/// Runs the pending apply of each member and of the members it merges, behind the same inline guard a block's own
+/// work call reads, so a value set on a member from another thread reaches the member's field. A failed key is
+/// notified by the member's settings.
+template<typename... Bs>
+void applyPendingMemberSettings(Bs&... blocks) {
+    const auto applyOne = []<typename B>(B& block) {
+        if constexpr (refl::reflectable<std::remove_cvref_t<B>>) {
+            if (SettingsBase& memberSettings = settings::detail::settingsOf(block); memberSettings.hasWork()) {
+                std::ignore = memberSettings.applyInWork(); // one batch per work call of the merged block, as a block's own work call applies
+            }
+        }
+        if constexpr (requires { block.applyMemberSettings(); }) {
+            block.applyMemberSettings();
+        }
+    };
+    (applyOne(blocks), ...);
+}
+
+template<typename B>
+[[nodiscard]] consteval std::size_t settingsCountOf() {
+    if constexpr (std::is_void_v<B>) {
+        return 0UZ;
+    } else if constexpr (requires { B::kMemberSettings; }) {
+        return (refl::reflectable<B> ? 1UZ : 0UZ) + B::kMemberSettings;
+    } else {
+        return refl::reflectable<B> ? 1UZ : 0UZ;
+    }
+}
+
+/// The count of settings whose `Status` a merged block of `Bs` copies after its work call: each member's, and those of
+/// the members a member merges. A `void` member counts none.
+template<typename... Bs>
+[[nodiscard]] consteval std::size_t memberSettingsCount() {
+    return (0UZ + ... + settingsCountOf<Bs>());
+}
+
+/// Adds to `copies` the settings of each member and of the members it merges, whose `Status` is copied at the end of the
+/// work call.
+template<typename TCopies, typename... Bs>
+void collectMemberSettings(TCopies& copies, Bs&... blocks) noexcept {
+    const auto collectOne = [&copies]<typename B>(B& block) {
+        if constexpr (refl::reflectable<std::remove_cvref_t<B>>) {
+            copies.add(settings::detail::settingsOf(block));
+        }
+        if constexpr (requires { block.collectMemberSettings(copies); }) {
+            block.collectMemberSettings(copies);
+        }
+    };
+    (collectOne(blocks), ...);
+}
+
+/// Applies the keys the merged block's apply changed, from a call, a tag or a message, at their values now in force, to
+/// every merged block. A key a merged block refuses or fails fails the merged block's key, with the refusals of each block
+/// that refused it.
+template<typename... Bs>
+[[nodiscard]] std::expected<void, settings::Rejected> forwardChangedToMembers(const gr::property_map& changed, Bs&... blocks) {
+    std::map<std::string, std::string, std::less<>> refusalsByKey;
+    for (const settings::Rejected& refused : {applyForwardedSettings(blocks, changed)...}) {
+        for (const settings::Rejection& entry : refused) {
+            std::string& joined = refusalsByKey[entry.key];
+            joined += std::format("{}{}", joined.empty() ? "" : "; ", entry.reason);
+        }
+    }
+    if (refusalsByKey.empty()) {
+        return {};
+    }
+    settings::Rejected failed;
+    for (auto& [key, refusals] : refusalsByKey) {
+        failed.push_back(settings::Rejection{.key = key, .reason = std::move(refusals)});
+    }
+    return std::unexpected(std::move(failed));
 }
 
 template<typename B>
@@ -240,8 +337,9 @@ template<typename... Ts>
  * and the maps under "leftBlock" and "rightBlock" go to one each. The merged block itself takes no key from this map,
  * "name" included. A key that no member declares is ignored without an error. A member can also be reached directly,
  * through the public _leftBlock and _rightBlock here or path<I>() on SplitMergeCombine. A block meant for graph files
- * declares the settings it exposes and stages each on the member, with the member's settings().setStaged() and
- * applyStagedParameters(); set() on a member stores the value without applying it.
+ * declares the settings it exposes and sets each on the member with set(changes, settings::noWait); the
+ * merged block's next work call applies it. Each work call of the merged block runs the members' pending applies, so a
+ * value a member publishes from another thread reaches its field; it does not reach the merged block's settings.
  *
  * SplitMergeCombine, FeedbackMerge and FeedbackMergeWithTap follow the same rules.
  *
@@ -331,7 +429,17 @@ public:
         }
     }
 
-    void settingsChanged(const gr::property_map& /*oldSettings*/, const gr::property_map& newSettings) { detail::forwardSettings(newSettings, _leftBlock, _rightBlock); }
+    // in place of an apply hook, core hands the merged block the keys it changed, which its members take
+    std::expected<void, settings::Rejected> applyToMembers(const gr::property_map& changed) { return detail::forwardChangedToMembers(changed, _leftBlock, _rightBlock); }
+
+    void applyMemberSettings() { detail::applyPendingMemberSettings(_leftBlock, _rightBlock); }
+
+    static constexpr std::size_t kMemberSettings = detail::memberSettingsCount<Left, Right>();
+
+    template<typename TCopies>
+    void collectMemberSettings(TCopies& copies) noexcept {
+        detail::collectMemberSettings(copies, _leftBlock, _rightBlock);
+    }
 
     template<meta::any_simd... Ts>
     requires traits::block::can_processOne_simd<Left> and traits::block::can_processOne_simd<Right>
@@ -567,8 +675,19 @@ struct SplitMergeCombine<Paths...> : detail::MergedBlockBase<SplitMergeCombine<P
         }(std::make_index_sequence<sizeof...(Paths)>());
     }
 
-    void settingsChanged(const gr::property_map& /*oldSettings*/, const gr::property_map& newSettings) {
-        [&]<std::size_t... Is>(std::index_sequence<Is...>) { detail::forwardSettings(newSettings, std::get<Is>(_paths)...); }(std::make_index_sequence<sizeof...(Paths)>());
+    std::expected<void, settings::Rejected> applyToMembers(const gr::property_map& changed) {
+        return [&]<std::size_t... Is>(std::index_sequence<Is...>) { return detail::forwardChangedToMembers(changed, std::get<Is>(_paths)...); }(std::make_index_sequence<sizeof...(Paths)>());
+    }
+
+    void applyMemberSettings() {
+        [&]<std::size_t... Is>(std::index_sequence<Is...>) { detail::applyPendingMemberSettings(std::get<Is>(_paths)...); }(std::make_index_sequence<sizeof...(Paths)>());
+    }
+
+    static constexpr std::size_t kMemberSettings = detail::memberSettingsCount<Paths...>();
+
+    template<typename TCopies>
+    void collectMemberSettings(TCopies& copies) noexcept {
+        [&]<std::size_t... Is>(std::index_sequence<Is...>) { detail::collectMemberSettings(copies, std::get<Is>(_paths)...); }(std::make_index_sequence<sizeof...(Paths)>());
     }
 
     [[nodiscard]] constexpr OutputType processOne(InputType x) const noexcept {
@@ -665,8 +784,19 @@ struct SplitMergeCombine<OutputSigns<Vs...>, Paths...> : detail::MergedBlockBase
         }(std::make_index_sequence<sizeof...(Paths)>());
     }
 
-    void settingsChanged(const gr::property_map& /*oldSettings*/, const gr::property_map& newSettings) {
-        [&]<std::size_t... Is>(std::index_sequence<Is...>) { detail::forwardSettings(newSettings, std::get<Is>(_paths)...); }(std::make_index_sequence<sizeof...(Paths)>());
+    std::expected<void, settings::Rejected> applyToMembers(const gr::property_map& changed) {
+        return [&]<std::size_t... Is>(std::index_sequence<Is...>) { return detail::forwardChangedToMembers(changed, std::get<Is>(_paths)...); }(std::make_index_sequence<sizeof...(Paths)>());
+    }
+
+    void applyMemberSettings() {
+        [&]<std::size_t... Is>(std::index_sequence<Is...>) { detail::applyPendingMemberSettings(std::get<Is>(_paths)...); }(std::make_index_sequence<sizeof...(Paths)>());
+    }
+
+    static constexpr std::size_t kMemberSettings = detail::memberSettingsCount<Paths...>();
+
+    template<typename TCopies>
+    void collectMemberSettings(TCopies& copies) noexcept {
+        [&]<std::size_t... Is>(std::index_sequence<Is...>) { detail::collectMemberSettings(copies, std::get<Is>(_paths)...); }(std::make_index_sequence<sizeof...(Paths)>());
     }
 
     [[nodiscard]] constexpr OutputType processOne(InputType x) const noexcept {
@@ -751,7 +881,26 @@ public:
         }
     }
 
-    void settingsChanged(const gr::property_map& /*oldSettings*/, const gr::property_map& newSettings) { detail::forwardSettings(newSettings, _forward, _feedback); }
+    std::expected<void, settings::Rejected> applyToMembers(const gr::property_map& changed) { return detail::forwardChangedToMembers(changed, _forward, _feedback); }
+
+    void applyMemberSettings() {
+        if constexpr (std::is_same_v<void, Monitor>) {
+            detail::applyPendingMemberSettings(_forward, _feedback);
+        } else {
+            detail::applyPendingMemberSettings(_forward, _feedback, _monitor);
+        }
+    }
+
+    static constexpr std::size_t kMemberSettings = detail::memberSettingsCount<Forward, Feedback, Monitor>();
+
+    template<typename TCopies>
+    void collectMemberSettings(TCopies& copies) noexcept {
+        if constexpr (std::is_same_v<void, Monitor>) {
+            detail::collectMemberSettings(copies, _forward, _feedback);
+        } else {
+            detail::collectMemberSettings(copies, _forward, _feedback, _monitor);
+        }
+    }
 
 public:
     template<typename... Ts>
@@ -851,9 +1000,10 @@ public:
     gr::meta::immutable<std::string> unique_name = std::format("FeedbackMergeByIndex<{}:{},{}:{},feedback_to:{}>#{}", gr::meta::type_name<Forward>(), ForwardOutputPortIndex, gr::meta::type_name<Feedback>(), FeedbackOutputPortIndex, ForwardFeedbackInputPortIndex, this->unique_id);
 
     using OverridePortList = typename impl_t::OverridePortList;
+    using impl_t::applyMemberSettings;
+    using impl_t::applyToMembers;
     using impl_t::impl_t;
     using impl_t::processOne;
-    using impl_t::settingsChanged;
 
     void stateChanged(lifecycle::State newState) {
         if (auto result = this->_forward.changeStateTo(newState); !result) {
@@ -916,8 +1066,9 @@ public:
                 gr::PortType::STREAM, gr::PortDirection::OUTPUT, gr::detail::SinglePort,        //
                 /*KindExtraData=*/0, /*MemberIdx=*/refl::data_member_count<detail::MergedBlockBase<this_t, Forward, Feedback, Monitor>>>>>;
 
+    using impl_t::applyMemberSettings;
+    using impl_t::applyToMembers;
     using impl_t::impl_t;
-    using impl_t::settingsChanged;
 
     void stateChanged(lifecycle::State newState) {
         if (auto result = this->_forward.changeStateTo(newState); !result) {

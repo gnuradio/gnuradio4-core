@@ -6,6 +6,10 @@ add_library(
   src/BlockModel.cpp
   src/Port.cpp
   src/Settings.cpp
+  src/CompositeSettings.cpp
+  src/SettingDeclaration.cpp
+  src/SettingNotification.cpp
+  src/SettingValue.cpp
   src/Graph.cpp
   src/PluginLoader.cpp
   src/PmtTypeHelpers.cpp)
@@ -43,7 +47,8 @@ target_link_libraries(
 # archive to them, so a program that links gnuradio-core alone links.
 #
 # gnuradio-shared-state holds the values that gnuradio-4.0/SharedState.hpp declares and the type information of
-# DynamicPort's port interfaces and of gr::exception.
+# DynamicPort's port interfaces, of gr::exception and of gr::settings::RefusedSettings. On Windows it also makes the
+# Win32 calls of the public headers.
 #
 # gnuradio-blocklib-core holds the global block, scheduler and device listing registries. PluginLoader.cpp in the core
 # archive reads them, so a program that builds a gr::Graph needs the library. The library names no core library, so the
@@ -59,6 +64,8 @@ target_include_directories(gnuradio-shared-state PRIVATE ${CMAKE_CURRENT_SOURCE_
 target_link_libraries(gnuradio-shared-state PRIVATE gnuradio-options gnuradio-meta magic_enum::magic_enum)
 if(WIN32)
   target_compile_definitions(gnuradio-shared-state PRIVATE BUILDING_MYPLUGIN)
+  # the Win32 calls of the public headers, which therefore do not include windows.h: gnuradio-4.0/detail/Win32.hpp
+  target_sources(gnuradio-shared-state PRIVATE src/Win32.cpp)
 endif()
 
 if(EMSCRIPTEN)
@@ -91,25 +98,32 @@ configure_file("${PROJECT_SOURCE_DIR}/cmake/config.hpp.in"
                "${CMAKE_CURRENT_BINARY_DIR}/include/gnuradio-4.0/config.hpp" @ONLY)
 # TODO: install configure file... but not really meaningful for header only library, since compile flags are defined by
 # the user...
-install(FILES "${CMAKE_CURRENT_BINARY_DIR}/include/gnuradio-4.0/config.hpp"
-        DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/gnuradio-4.0")
+gr_install_artifact(
+  FILES "${CMAKE_CURRENT_BINARY_DIR}/include/gnuradio-4.0/config.hpp"
+  DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/gnuradio-4.0"
+  COMPONENT DEVELOP)
 
-install(
+# the shared libraries are the runtime; the core archive and the import libraries are only needed to build against GR
+gr_install_artifact(
   TARGETS gnuradio-core gnuradio-blocklib-core gnuradio-shared-state
   EXPORT gnuradio4Targets
-  LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
-  ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
-  RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+  COMPONENT CORE
+  ARCHIVE_COMPONENT DEVELOP)
 
 # the whole include directory is the public surface, and it is installed as it is laid out: a PUBLIC_HEADER list would
 # flatten the subdirectories into a second copy beside the first
 if(GR_ENABLE_BLOCK_REGISTRY)
-  install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
-else()
-  install(
+  gr_install_artifact(
     DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/include/
     DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
-    PATTERN "Runtime.hpp" EXCLUDE)
+    COMPONENT DEVELOP)
+else()
+  gr_install_artifact(
+    DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/include/
+    DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
+    COMPONENT DEVELOP
+    PATTERN "Runtime.hpp"
+    EXCLUDE)
 endif()
 
 add_subdirectory(src)

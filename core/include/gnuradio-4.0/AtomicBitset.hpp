@@ -6,15 +6,7 @@
 #include <vector>
 
 #include <gnuradio-4.0/AtomicRef.hpp>
-
-#ifndef forceinline
-// use this for hot-spots only <-> may bloat code size, not fit into cache and consequently slow down execution
-#ifdef _MSC_VER
-#define forceinline __forceinline
-#else
-#define forceinline inline __attribute__((always_inline))
-#endif
-#endif
+#include <gnuradio-4.0/meta/Attributes.hpp>
 
 namespace gr {
 /*
@@ -134,7 +126,7 @@ private:
         } while (!gr::atomic_ref(_bits[wordIndex]).compare_exchange(oldBits, newBits));
     }
 
-    forceinline void setFullWord(std::size_t wordIndex, bool value) { gr::atomic_ref(_bits[wordIndex]).store_release(value ? ~0UZ : 0UZ); }
+    GR_ALWAYS_INLINE void setFullWord(std::size_t wordIndex, bool value) { gr::atomic_ref(_bits[wordIndex]).store_release(value ? ~0UZ : 0UZ); }
 };
 
 } // namespace gr
