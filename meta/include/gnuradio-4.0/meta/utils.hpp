@@ -613,6 +613,7 @@ inline std::string makePortableTypeName(std::string_view name) {
     }
 
     std::vector<std::string> params;
+    std::vector<std::string> rawParams; // as the compiler spelled them, before normalisation
 
     std::size_t depth = 0;
     cursor            = 0;
@@ -624,6 +625,7 @@ inline std::string makePortableTypeName(std::string_view name) {
             depth--;
         } else if (view[cursor] == ',' && depth == 0) {
             auto param = trimmed(view.substr(0, cursor));
+            rawParams.emplace_back(param);
             params.push_back(makePortableTypeName(param));
             view.remove_prefix(cursor + 1);
             cursor = 0;
@@ -631,7 +633,14 @@ inline std::string makePortableTypeName(std::string_view name) {
         }
         cursor++;
     }
+    rawParams.emplace_back(trimmed(view));
     params.push_back(makePortableTypeName(trimmed(view)));
+    // DataSet<T> is DataSet<T, double>: the defaulted axis type must not alter the canonical name. The
+    // test is on the spelling as given, because normalising also maps the distinct std::float64_t to
+    // float64; "float64" itself is accepted so that a name already made portable maps onto itself.
+    if (base == "gr::DataSet" and rawParams.size() == 2UZ and (rawParams[1] == local_type_name<double>() or rawParams[1] == "double" or rawParams[1] == "float64")) {
+        params.pop_back();
+    }
     auto join = [](const auto& range, std::string_view sep = ", ") -> std::string {
         std::string out;
         auto        it2  = std::ranges::begin(range);
