@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <expected>
 #include <format>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <span>
@@ -48,13 +49,15 @@ struct Ones : gr::Block<Ones> {
 
     GR_MAKE_REFLECTABLE(Ones, out, settings);
 
-    std::size_t       sent = 0UZ;
-    std::atomic<bool> finish{false};
+    std::size_t              sent = 0UZ;
+    std::atomic<bool>        finish{false};
+    std::atomic<std::size_t> idleCalls{0UZ};
 
     void start() { sent = 0UZ; }
 
     gr::work::Status processBulk(gr::OutputSpanLike auto& outSpan) {
         if (settings.n_samples == 0U) {
+            ++idleCalls;
             outSpan.publish(0UZ);
             return finish.load() ? gr::work::Status::DONE : gr::work::Status::OK;
         }
@@ -79,11 +82,19 @@ struct Gain : gr::Block<Gain> {
 
     GR_MAKE_REFLECTABLE(Gain, in, out, settings);
 
-    std::atomic<int> nStarts{0};
-    std::atomic<int> nStops{0};
-    std::string      startThrow{};
-    bool             failCodeWithoutValue = false;
-    float            failAbove            = 1e9f;
+    std::atomic<int>      nStarts{0};
+    std::atomic<int>      nStops{0};
+    std::string           startThrow{};
+    bool                  failCodeWithoutValue = false;
+    float                 failAbove            = 1e9f;
+    std::function<void()> inCheck{};
+
+    std::optional<gr::Refused> checkSettings(const Settings&) const {
+        if (inCheck) {
+            inCheck();
+        }
+        return {};
+    }
 
     void start() {
         ++nStarts;
@@ -508,6 +519,42 @@ const suite<"the scheduler wakes for a block's settings"> wakeTests = [] {
     "a waiting set on a block of a nested scheduler returns applied after the wake"_test = [] {
         waitingSetReturnsAfterTheWake<gr::scheduler::Simple<single_threaded_blocking>>(true);
         waitingSetReturnsAfterTheWake<gr::scheduler::Simple<multi_threaded_blocking>>(true);
+    };
+
+    "a worker that finds the settings locked after a wake retries before parking"_test = [] {
+        gr::Graph flow;
+        // Simple visits the gain first, so a call to the idle source witnesses a pass through the gain.
+        auto& gain   = flow.emplaceBlock<Gain>();
+        auto& source = flow.emplaceBlock<Ones>({{"n_samples", 0U}});
+        auto& sink   = flow.emplaceBlock<Record>();
+        expect(fatal(flow.connect<"out", "in">(source, gain).has_value()));
+        expect(fatal(flow.connect<"out", "in">(gain, sink).has_value()));
+
+        gr::SchedulerWrapper<gr::scheduler::Simple<single_threaded_blocking>> scheduler({{"timeout_ms", 30000U}, {"watchdog_timeout", 30000U}});
+        scheduler.setGraph(std::move(flow));
+        const gr::testing::SettingsRunning running(scheduler);
+        expect(fatal(scheduler.start().has_value()));
+        expect(fatal(running.await()));
+        expect(fatal(waitUntil([&] { return allWorkersParked(scheduler.blockRef()); })));
+
+        // Split the merge from its wake so the check holds the settings lock throughout the first attempt.
+        auto&      settings = gr::settings::detail::settingsOf(gain);
+        const auto merged   = settings.checkAndMerge({{"gain", 4.f}}, nullptr, false);
+        expect(fatal(merged && merged->waking && merged->schedulerLink != nullptr));
+        bool passedGain = false;
+        gain.inCheck    = [&] {
+            const auto before = source.idleCalls.load();
+            merged->schedulerLink->wake();
+            passedGain = waitUntil([&] { return source.idleCalls.load() != before; });
+        };
+        expect(gain.check({{"gain", 5.f}}).has_value());
+        gain.inCheck = {};
+        expect(passedGain) << "the worker did not pass the locked gain";
+        expect(waitUntil([&] { return allWorkersParked(scheduler.blockRef()); })) << "the worker did not park again";
+        expect(!settings.hasWork()) << "the worker parked with the gain still pending";
+        source.finish = true;
+        scheduler.stop();
+        expect(eq(gain.settings.gain, 4.f));
     };
 
     "a set from a worker of any scheduler does not wait"_test = [] {

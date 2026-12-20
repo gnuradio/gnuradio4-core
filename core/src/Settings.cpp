@@ -1301,6 +1301,11 @@ std::optional<Rejected> SettingsBase::applyWhenDue(bool inWork, property_map* fo
     };
     Lock lock(_lock, std::try_to_lock);
     if (!lock.owns_lock() || _applying != nullptr) {
+        // A waiting set() can hold the lock just after waking this worker. Releasing it to wait for
+        // the batch sends no further wake, so the worker must retry before it parks again.
+        if (inWork) {
+            ++gr::detail::workRetryCount();
+        }
         return std::nullopt;
     }
     if (inWork && _graphLink != nullptr && _state != BlockState::running) { // a graph's block applies on its worker only while it runs

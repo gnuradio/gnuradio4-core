@@ -2597,7 +2597,7 @@ public:
             _drainMark    = DrainWatermark{};
             return false;
         }
-        ++detail::drainingCalls();
+        ++detail::workRetryCount();
         if (const DrainWatermark mark = drainWatermark(); mark != _drainMark) {
             _drainMark    = mark;
             _nDrainStalls = 0UZ;
@@ -2615,7 +2615,7 @@ public:
             _nEpilogueWaits   = 0UZ;
             return false;
         }
-        ++detail::drainingCalls();
+        ++detail::workRetryCount();
         _nEpilogueWaits++;
         return _nEpilogueWaits >= kStallLimit;
     }

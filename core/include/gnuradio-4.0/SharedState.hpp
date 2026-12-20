@@ -49,11 +49,12 @@ GNURADIO_EXPORT const Sequence*& publishWakeExempt() noexcept;
 // a message is not work: the progress sequence moves only for samples.
 GNURADIO_EXPORT std::size_t& handledMessageSpans() noexcept;
 
-// the work() calls on the calling thread to a draining block that does not wait on its outputs, and to a block whose
-// epilogue waits for room in its outputs with nothing moved. A draining block's connected inputs all have their end in
-// view, and one input holds samples in front of its end, an asynchronous input at least min_samples. Either block ends
-// after a bound of calls in which nothing it waits on moved.
+// Keep the exported name so blocks in existing plugins signal the same worker-local counter.
 GNURADIO_EXPORT std::size_t& drainingCalls() noexcept;
+
+// Calls on this thread that need another pass before the worker parks, even if no samples moved.
+// A block may be draining, waiting for room for its epilogue, or retrying a contended settings apply.
+inline std::size_t& workRetryCount() noexcept { return drainingCalls(); }
 
 // the registry that ComputeRegistry::instance() returns. A provider runs the code of the shared object that defines it,
 // and that object must stay mapped while the provider is registered.
