@@ -66,7 +66,7 @@ struct EdgeParameters {
     std::size_t                minBufferSize = undefined_size;
     std::int32_t               weight        = 0;
     std::string                name          = "unnamed edge";
-    std::pmr::memory_resource* dataResource  = nullptr; // nullptr: the buffer's default, double-mapped where the platform and the sample type allow it
+    std::pmr::memory_resource* dataResource  = nullptr; // nullptr: the buffer's default, double-mapped where the platform and the sample type allow it; a MirroredMemoryResource gives a ring with no copy at its end
     std::pmr::memory_resource* tagResource   = nullptr; // nullptr: the heap; a double-mapped ring needs a trivially copyable type, and Tag is not
 
     ComputeDomain domain = ComputeDomain::host(); // resolution: explicit domain > block compute_domain > host; resolved in applyEdgeConnection()

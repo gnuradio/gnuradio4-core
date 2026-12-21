@@ -1,6 +1,7 @@
 #ifndef GNURADIO_TEST_CROSS_OBJECT_PROBE_HPP
 #define GNURADIO_TEST_CROSS_OBJECT_PROBE_HPP
 
+#include <cstddef>
 #include <memory_resource>
 #include <utility>
 
@@ -12,6 +13,10 @@ namespace gr::testing {
 
 // a compute domain whose provider the program registers
 inline constexpr gr::ComputeDomain kCrossObjectDomain = gr::ComputeDomain::gpu_shared("cross_object");
+
+// a compute domain whose provider the shared object registers, and the byte multiple of that provider's resource
+inline constexpr gr::ComputeDomain kCrossObjectDeviceDomain      = gr::ComputeDomain::gpu_shared("cross_object_device");
+inline constexpr std::size_t       kCrossObjectDeviceGranularity = 1UZ << 16UZ;
 
 /**
  * @brief A block that holds the program-wide values that the code constructing it reads.

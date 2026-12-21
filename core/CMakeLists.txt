@@ -47,8 +47,8 @@ target_link_libraries(
 # archive to them, so a program that links gnuradio-core alone links.
 #
 # gnuradio-shared-state holds the values that gnuradio-4.0/SharedState.hpp declares and the type information of
-# DynamicPort's port interfaces, of gr::exception and of gr::settings::RefusedSettings. On Windows it also makes the
-# Win32 calls of the public headers.
+# DynamicPort's port interfaces, of gr::exception, of gr::settings::RefusedSettings and of gr::MirroredMemoryResource.
+# On Windows it also makes the Win32 calls of the public headers.
 #
 # gnuradio-blocklib-core holds the global block, scheduler and device listing registries. PluginLoader.cpp in the core
 # archive reads them, so a program that builds a gr::Graph needs the library. The library names no core library, so the

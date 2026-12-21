@@ -328,6 +328,8 @@ buffer. A field naming any other resource takes that resource.
 A compute domain, named in `domain` or by a block's `compute_domain` setting in code
 or in a graph file, resolves through its registered provider and fills only the
 fields left at `nullptr`. A named field keeps its resource.
+A resource that is a `gr::MirroredMemoryResource` fills the stream field only: it
+serves stream rings, and the tag buffer stays on the heap.
 
 ---
 

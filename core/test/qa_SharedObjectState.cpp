@@ -178,4 +178,16 @@ const boost::ut::suite<"values shared with a shared object"> sharedObjectStateTe
         expect(fatal(block != nullptr)) << "the shared object's probe was not created";
         expect(libraryProbe(block).providerResource == std::pmr::null_memory_resource()) << "the shared object's code did not find the program's provider";
     };
+
+    // The shared object registers a compute provider whose resource stands for a device's memory and has a type of the
+    // object's own. A ring the program builds on it copies nothing at its end and sizes itself to the resource's
+    // granularity
+    "a ring on a mirrored resource that a shared object defines takes the resource's contract"_test = [] {
+        expect(fatal(loadCrossObjectLibrary())) << "the shared object did not load";
+        std::pmr::memory_resource* resource = gr::ComputeRegistry::instance().tryResolve(gr::testing::kCrossObjectDeviceDomain);
+        expect(fatal(resource != nullptr)) << "the shared object's provider did not resolve";
+        const gr::CircularBuffer<float> buffer(1000UZ, std::pmr::polymorphic_allocator<float>(resource));
+        expect(buffer.isMmapAllocated()) << "the ring did not recognize the shared object's resource as mirrored";
+        expect(eq((buffer.size() * sizeof(float)) % gr::testing::kCrossObjectDeviceGranularity, 0UZ)) << "the ring's size does not follow the resource's granularity";
+    };
 };
