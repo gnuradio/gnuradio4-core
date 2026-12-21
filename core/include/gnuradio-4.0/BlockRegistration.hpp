@@ -41,7 +41,9 @@
 // interface requires matching plugins to be rebuilt.
 // Composition appends two scheduler virtual entries beyond cooperative finish. The layout of `gr::Edge` is
 // part of the plugin ABI: `BlockModel::edges()` returns a block group's `gr::Edge` records across the boundary.
-#define GR_PLUGIN_CURRENT_ABI_VERSION 16
+// The layout of `InternalPortBuffers` and the `DynamicPort` model's entries are part of the plugin ABI: a connection
+// passes the output's writers through the model to the input port.
+#define GR_PLUGIN_CURRENT_ABI_VERSION 17
 
 namespace gr {
 
