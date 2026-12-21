@@ -144,12 +144,42 @@ void applySettings(const Settings& s) {
 | `gr::Optional`                  | may be left unconnected                              |
 | `gr::RequiredSamples<min, max>` | constrain min/max samples per work call              |
 
+### Inspecting declared ports
+
+Read `gr:port_schema` from the registered type description or `typeDeclarations()` to inspect a block without creating runtime port wrappers. For example, an empty `std::vector<gr::PortIn<float>> inputs`
+still declares a dynamic input of type `float32`. Its current length and the setting that controls
+it are separate facts. Look for `<setting>::port_count_for` in the block metadata for the latter.
+
+The schema is a property map with `version` (uint32, currently `1`) and two maps, `inputs` and
+`outputs`. Each is keyed by the exact port descriptor name, including names supplied by
+`OverridePortList`. Each entry contains the following fields.
+
+| Field             | Meaning                                                      |
+| ----------------- | ------------------------------------------------------------ |
+| `type`            | Portable name of the descriptor's `inner_value_type`         |
+| `collection_kind` | `single`, `fixed` (array) or `dynamic` (vector)              |
+| `fixed_extent`    | Declared length (uint64), present only for fixed collections |
+| `port_kind`       | `stream` or `message`                                        |
+| `is_optional`     | Boolean indicating whether the port may be left unconnected  |
+| `is_synchronous`  | Declared synchronous flag of the port descriptor             |
+
+Only stream ports participate in synchronous sample scheduling. A default `MsgPortIn`
+reports `is_synchronous: true`, but Core processes its messages separately.
+
+An array of length one uses the connection ID `name#0`. An array of length zero has a
+descriptor and no endpoints. Tuple elements have individual names such as `name0` and `name1`.
+Merged blocks expose only their external ports.
+
+A normal block with no declared ports has two empty maps. Core omits the schema for graphs,
+schedulers and blocks with duplicate names in one direction. Use the exported port mappings
+for a graph and the dynamic ports for live counts. An absent declaration conveys no extent.
+
 ### Reflection and graph files
 
 `BlockRegistry::describe(key)` and `PluginLoader::describeBlock(key)` expose the registered
 type's canonical name and immutable declaration map without constructing a block. Typed blocks
 and wrappers share these declarations through `typeDeclarations()`. They include the block
-description and setting annotations. Keep the implementation library loaded while borrowing
+description, port schema and setting annotations. Keep the implementation library loaded while borrowing
 the map. Use `get()` for held values, `writableMembers()` for write access and `check()` for validation.
 
 A present `<key>::default` gives the typed configuration initializer. An absent key
@@ -181,8 +211,8 @@ legacy application metadata and drops the obsolete layout parameter.
 Port names, indexed endpoints, tag couplings, scheduler settings and exports retain their meaning.
 
 The `grinfo` JSON schema advances to 3. Visibility and UI category fields are gone.
-An empty collection keeps its actual name and reports `instantiated: false`.
-Sample bounds describe instantiated ports only.
+An empty collection keeps its actual name and reports `instantiated: false`. Its type and
+flags come from declarations when available. Sample bounds describe instantiated ports only.
 
 Plugin ABI 18 requires a coordinated rebuild of hosts, schedulers and block libraries.
 Remove drawing and visibility annotations from block definitions. Keep rendering and layout

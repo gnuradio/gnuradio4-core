@@ -686,7 +686,7 @@ struct Context {
     return text.data() == nullptr ? gr::pmt::to_string(entry->second) : std::string(text);
 }
 
-void collectPorts(gr::BlockModel::DynamicPorts& ports, std::string_view direction, std::vector<Port>& into) {
+void collectPorts(const gr::BlockModel& block, gr::BlockModel::DynamicPorts& ports, std::string_view direction, std::vector<Port>& into) {
     auto one = [direction, &into](std::string name, gr::DynamicPort& port, bool collection) {
         into.push_back({
             .direction   = std::string(direction),
@@ -712,6 +712,13 @@ void collectPorts(gr::BlockModel::DynamicPorts& ports, std::string_view directio
                 empty.name         = collection->name;
                 empty.collection   = true;
                 empty.instantiated = false;
+                if (const auto* port = gr::tools::declaredPort(block, direction == "input" ? "inputs" : "outputs", collection->name);
+                    port && port->contains("is_optional") && port->contains("is_synchronous") && port->contains("port_kind")) {
+                    empty.dataType    = metaString(*port, "type");
+                    empty.portType    = metaString(*port, "port_kind") == "message" ? "MESSAGE" : "STREAM";
+                    empty.optional    = port->at("is_optional").value_or(false);
+                    empty.synchronous = port->at("is_synchronous").value_or(false);
+                }
                 into.push_back(std::move(empty));
             }
         } else if (auto* port = std::get_if<gr::DynamicPort>(&ports[i]); port != nullptr) {
@@ -838,8 +845,8 @@ void collectSettings(const gr::BlockModel& block, std::vector<Setting>& into) {
     fact.detailed    = true;
     fact.description = metaString(instance->typeDeclarations(), "description");
     if (registry == Registry::Blocks) {
-        collectPorts(instance->dynamicInputPorts(), "input", fact.ports);
-        collectPorts(instance->dynamicOutputPorts(), "output", fact.ports);
+        collectPorts(*instance, instance->dynamicInputPorts(), "input", fact.ports);
+        collectPorts(*instance, instance->dynamicOutputPorts(), "output", fact.ports);
     }
     try {
         collectSettings(*instance, fact.settings);

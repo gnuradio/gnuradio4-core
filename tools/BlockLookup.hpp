@@ -58,6 +58,20 @@ struct Directory {
     return directories;
 }
 
+// Empty collections have no DynamicPort to query. The declaration outlives this lookup.
+inline const property_map* declaredPort(const BlockModel& block, std::string_view direction, std::string_view name) {
+    const auto child = [](const property_map& parent, std::string_view key) -> const property_map* {
+        const auto it = parent.find(key);
+        return it == parent.end() ? nullptr : it->second.get_if<property_map>();
+    };
+    const auto* schema = child(block.metaInformation(), "gr:port_schema");
+    if (!schema || !schema->contains("version") || schema->at("version") != pmt::Value(std::uint32_t{1})) {
+        return nullptr;
+    }
+    const auto* ports = child(*schema, direction);
+    return ports ? child(*ports, name) : nullptr;
+}
+
 /// one output port of a block, as the block declares it
 struct OutputPort {
     std::string name;
@@ -120,7 +134,13 @@ private:
             // a collection's members all carry the type of the collection, so it enters as one entry
             for (auto& entry : instance->dynamicOutputPorts()) {
                 if (auto* collection = std::get_if<BlockModel::NamedPortCollection>(&entry); collection != nullptr) {
-                    ports.push_back({.name = std::string(collection->name), .dataType = collection->ports.empty() ? std::string{} : std::string(collection->ports.front().metaInfo.data_type)});
+                    std::string type;
+                    if (const auto* port = declaredPort(*instance, "outputs", collection->name); port && port->contains("type")) {
+                        type = port->at("type").value_or(std::string_view{});
+                    } else if (!collection->ports.empty()) {
+                        type = collection->ports.front().metaInfo.data_type;
+                    }
+                    ports.push_back({.name = std::string(collection->name), .dataType = std::move(type)});
                 } else if (auto* single = std::get_if<DynamicPort>(&entry); single != nullptr) {
                     ports.push_back({.name = std::string(single->metaInfo.name), .dataType = std::string(single->metaInfo.data_type)});
                 }

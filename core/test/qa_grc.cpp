@@ -145,6 +145,17 @@ struct SumInputs : Block<SumInputs> {
     }
 };
 
+/// Two inputs with the same external name deliberately suppress the port schema.
+struct AmbiguousInputs : Block<AmbiguousInputs> {
+    PortIn<float>         first;
+    PortIn<float>         second;
+    static constexpr auto offset = refl::data_member_count<Block<AmbiguousInputs>>;
+    using OverridePortList       = meta::typelist<PortIn<float>::make_port_descriptor<"in", gr::detail::SinglePort, 0, offset>, PortIn<float>::make_port_descriptor<"in", gr::detail::SinglePort, 0, offset + 1>>;
+    GR_MAKE_REFLECTABLE(AmbiguousInputs, first, second);
+
+    void processOne(float, float) const noexcept {}
+};
+
 struct RecordingSink : Block<RecordingSink> {
     PortIn<float> in;
 
@@ -417,6 +428,72 @@ const boost::ut::suite<"GRC round trip"> grcTests = [] {
         const auto [before, after]   = roundTrip(loader, flow);
         const std::string difference = describeDifference(before, after);
         expect(difference.empty()) << difference;
+    };
+
+    "the current block alone supplies the port schema on reload"_test = [] {
+        BlockRegistry     oldRegistry, currentRegistry, ambiguousRegistry;
+        SchedulerRegistry schedulers;
+        expect(fatal(oldRegistry.insert<RecordingSink>("=qa::ChangingBlock")));
+        expect(fatal(currentRegistry.insert<Scale>("=qa::ChangingBlock")));
+        expect(fatal(ambiguousRegistry.insert<AmbiguousInputs>("=qa::ChangingBlock")));
+        PluginLoader oldLoader(oldRegistry, schedulers, {});
+        PluginLoader currentLoader(currentRegistry, schedulers, {});
+        PluginLoader ambiguousLoader(ambiguousRegistry, schedulers, {});
+
+        constexpr std::string_view legacy = R"yaml(blocks:
+  - id: qa::ChangingBlock
+    parameters:
+      name: example
+      ui_constraints: {x: 10}
+    meta_information:
+      application: keep
+      "gr:port_schema": {version: 42}
+      "gain::access": read_only
+      "bogus::type": int64
+)yaml";
+        const auto original = gr::loadGrc(oldLoader, legacy);
+        const auto saved    = gr::saveGrc(oldLoader, *original);
+        expect(!saved.contains("meta_information") && !saved.contains("ui_constraints"));
+        const auto& implementation = onlyBlock(*original).metaInformation();
+        expect(implementation == RecordingSink::metaInformation());
+        expect(!implementation.contains("bogus::type") && !implementation.contains("gain::access"));
+
+        const auto  current = gr::loadGrc(currentLoader, saved);
+        const auto& meta    = onlyBlock(*current).metaInformation();
+        expect(meta.at("gr:port_schema") == Scale::metaInformation().at("gr:port_schema"));
+        expect(!meta.contains("application"));
+        const auto forged = gr::loadGrc(currentLoader, legacy);
+        expect(onlyBlock(*forged).metaInformation() == meta);
+
+        const auto  ambiguous = gr::loadGrc(ambiguousLoader, legacy);
+        const auto& omitted   = onlyBlock(*ambiguous).metaInformation();
+        expect(!omitted.contains("gr:port_schema"));
+        expect(!omitted.contains("application"));
+        expect(!gr::saveGrc(ambiguousLoader, *ambiguous).contains("gr:port_schema"));
+    };
+
+    "a subgraph discards a supplied port schema and application metadata"_test = [] {
+        auto&       loader = gr::globalPluginLoader();
+        const auto  graph  = gr::loadGrc(loader, R"yaml(blocks:
+  - id: SUBGRAPH
+    parameters:
+      name: group
+    meta_information:
+      application: keep
+      "gr:port_schema":
+        version: !!uint32 1
+        inputs: {}
+        outputs: {}
+    graph:
+      blocks: []
+)yaml");
+        const auto& meta   = onlyBlock(*graph).metaInformation();
+        expect(!meta.contains("gr:port_schema"));
+        expect(!meta.contains("application"));
+        const auto saved = gr::saveGrc(loader, *graph);
+        expect(!saved.contains("gr:port_schema"));
+        const auto reloaded = gr::loadGrc(loader, saved);
+        expect(!onlyBlock(*reloaded).metaInformation().contains("application"));
     };
 
     "settings survive the round trip"_test = [] {

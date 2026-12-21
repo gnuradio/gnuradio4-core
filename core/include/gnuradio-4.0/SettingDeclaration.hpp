@@ -908,6 +908,7 @@ template<typename TBlock>
     TBlock::describeFrameworkDefaults(table.metadata);
     describeSettingDefaults<TBlock>(table.metadata);
     TBlock::validatePortCountDescriptors();
+    TBlock::describePorts(table.metadata);
     return table;
 }
 
