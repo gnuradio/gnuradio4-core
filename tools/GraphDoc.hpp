@@ -157,7 +157,6 @@ struct Block {
     std::string            category;    ///< the `block_category` field, empty where the entry carries none
     std::string            schedulerId; ///< empty unless the subgraph is scheduler-managed
     std::string            parameters;  ///< sorted `key: value` lines
-    std::string            metaInformation;
     std::vector<NamedText> schedulerParameters; ///< the parameters of the scheduler managing a subgraph
     std::vector<NamedText> uninterpretedKeys;   ///< what the entry carries and the tables above do not render
 
@@ -351,13 +350,6 @@ enum class LevelKind { Root, Subgraph };
         if (const std::optional<std::string> text = stringOf(*category); text.has_value()) {
             block.category = *text;
             read.add("block_category");
-        }
-    }
-
-    if (const pmt::Value* meta = entryOf(entry, "meta_information"); meta != nullptr) {
-        if (const property_map* map = mapOf(*meta); map != nullptr) {
-            block.metaInformation = mapLines(*map);
-            read.add("meta_information");
         }
     }
 
@@ -961,10 +953,10 @@ inline void writeLevelBody(DocWriter& writer, const Level& level, std::size_t de
         std::vector<std::vector<std::string>> rows;
         rows.reserve(level.blocks.size());
         for (const Block& block : level.blocks) {
-            rows.push_back({nameCell(block), typeCell(block), block.parameters, block.metaInformation});
+            rows.push_back({nameCell(block), typeCell(block), block.parameters});
         }
         // the block table is the one that grows without bound, so it is the one held in a box
-        const std::array<std::string_view, 4> headers{"Name", "Type", "Parameters", "Meta information"};
+        const std::array<std::string_view, 3> headers{"Name", "Type", "Parameters"};
         writer.table(headers, rows, true);
     }
 

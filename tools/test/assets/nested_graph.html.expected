@@ -92,12 +92,12 @@ svg.flowgraph .arrow { fill: var(--accent); }
 <div class="table bounded">
 <table>
 <thead>
-<tr><th>Name</th><th>Type</th><th>Parameters</th><th>Meta information</th></tr>
+<tr><th>Name</th><th>Type</th><th>Parameters</th></tr>
 </thead>
 <tbody>
-<tr><td>source<br>(source_1)</td><td>qa::RampSource</td><td>n_samples: 4096<br>name: &quot;source&quot;</td><td></td></tr>
-<tr><td>front_end</td><td>SUBGRAPH<br>(subgraph)</td><td></td><td></td></tr>
-<tr><td>sink</td><td>qa::RecordingSink</td><td>name: &quot;sink&quot;</td><td>role: &quot;terminal&quot;</td></tr>
+<tr><td>source<br>(source_1)</td><td>qa::RampSource</td><td>n_samples: 4096<br>name: &quot;source&quot;</td></tr>
+<tr><td>front_end</td><td>SUBGRAPH<br>(subgraph)</td><td></td></tr>
+<tr><td>sink</td><td>qa::RecordingSink</td><td>name: &quot;sink&quot;</td></tr>
 </tbody>
 </table>
 </div>
@@ -132,6 +132,7 @@ svg.flowgraph .arrow { fill: var(--accent); }
 </thead>
 <tbody>
 <tr><td>sink</td><td>layout_hint</td><td>&quot;bottom-right&quot;</td></tr>
+<tr><td>sink</td><td>meta_information</td><td>{role: &quot;terminal&quot;}</td></tr>
 </tbody>
 </table>
 </div>
@@ -172,11 +173,11 @@ svg.flowgraph .arrow { fill: var(--accent); }
 <div class="table bounded">
 <table>
 <thead>
-<tr><th>Name</th><th>Type</th><th>Parameters</th><th>Meta information</th></tr>
+<tr><th>Name</th><th>Type</th><th>Parameters</th></tr>
 </thead>
 <tbody>
-<tr><td>pre_gain</td><td>qa::Scale</td><td>enabled: true<br>gain: 2.000000<br>label: &quot;front&quot;<br>name: &quot;pre_gain&quot;</td><td></td></tr>
-<tr><td>inner_chain</td><td>SUBGRAPH<br>(subgraph, scheduler gr::scheduler::Simple)</td><td>name: &quot;inner_chain&quot;</td><td></td></tr>
+<tr><td>pre_gain</td><td>qa::Scale</td><td>enabled: true<br>gain: 2.000000<br>label: &quot;front&quot;<br>name: &quot;pre_gain&quot;</td></tr>
+<tr><td>inner_chain</td><td>SUBGRAPH<br>(subgraph, scheduler gr::scheduler::Simple)</td><td>name: &quot;inner_chain&quot;</td></tr>
 </tbody>
 </table>
 </div>
@@ -238,11 +239,11 @@ svg.flowgraph .arrow { fill: var(--accent); }
 <div class="table bounded">
 <table>
 <thead>
-<tr><th>Name</th><th>Type</th><th>Parameters</th><th>Meta information</th></tr>
+<tr><th>Name</th><th>Type</th><th>Parameters</th></tr>
 </thead>
 <tbody>
-<tr><td>fine_gain</td><td>qa::Scale</td><td>gain: 0.500000<br>name: &quot;fine_gain&quot;</td><td></td></tr>
-<tr><td>combiner</td><td>qa::SumInputs</td><td>n_inputs: 2<br>name: &quot;combiner&quot;</td><td></td></tr>
+<tr><td>fine_gain</td><td>qa::Scale</td><td>gain: 0.500000<br>name: &quot;fine_gain&quot;</td></tr>
+<tr><td>combiner</td><td>qa::SumInputs</td><td>n_inputs: 2<br>name: &quot;combiner&quot;</td></tr>
 </tbody>
 </table>
 </div>

@@ -752,7 +752,6 @@ public:
     using StrideControl              = ArgumentsTypeList::template find_or_default<is_stride, Stride<0UL, true>>;
     using DroppedTagKeysControl      = ArgumentsTypeList::template find_or_default<is_dropped_tag_keys, DroppedTagKeys<>>;
     using AllowIncompleteFinalUpdate = ArgumentsTypeList::template find_or_default<is_incompleteFinalUpdatePolicy, IncompleteFinalUpdatePolicy<IncompleteFinalUpdateEnum::DROP>>;
-    using DrawableControl            = ArgumentsTypeList::template find_or_default<is_drawable, Drawable<UICategory::None, "">>;
 
     constexpr static bool noTagPropagation       = std::disjunction_v<std::is_same<NoTagPropagation, Arguments>...>;
     constexpr static bool backwardTagPropagation = std::disjunction_v<std::is_same<BackwardTagPropagation, Arguments>...>;
@@ -821,24 +820,49 @@ public:
     static_assert(std::atomic_ref<lifecycle::State>::is_always_lock_free, "std::atomic_ref<lifecycle::State> is not lock-free");
 #endif
 
-    //
-    static property_map initMetaInfo() {
-        using namespace std::string_literals;
-        property_map ret;
-        if constexpr (!std::is_same_v<NotDrawable, DrawableControl>) {
-            property_map info;
-            info.insert_or_assign("Category", std::string(gr::meta::enumName(DrawableControl::kCategory).value_or("")));
-            info.insert_or_assign("Toolkit", std::string(DrawableControl::kToolkit));
+    [[nodiscard]] static const property_map& metaInformation() { return settings::detail::declarationTable<Derived>().metadata; }
 
-            ret.insert_or_assign("Drawable", info);
+private:
+    template<typename TBlock>
+    friend settings::detail::DeclarationTable settings::detail::buildDeclarationTable();
+
+    static constexpr void validatePortCountDescriptors() {
+        if constexpr (Derived::blockCategory == block::Category::NormalBlock && PortReflectable<Derived>) {
+            using Descriptors = traits::block::all_port_descriptors<Derived>;
+            if constexpr (requires { typename Derived::OverridePortList; }) {
+                // Settings resize reflected members and the graph protects edges by
+                // effective port name. An override must preserve that identity for
+                // every collection managed by PortCountFor.
+                static_assert([] consteval {
+                    constexpr auto& members = settings::detail::kReflectedMembers<Derived>;
+                    for (const auto& setting : members) {
+                        for (std::string_view name : setting.portCountFor) {
+                            const auto member = std::ranges::find_if(members, [name](const auto& candidate) {
+                                return candidate.name == name && !candidate.inStruct && candidate.role == settings::detail::ReflectedMember::Role::portCollection;
+                            });
+                            std::size_t matches = 0UZ;
+                            bool sameCollection = false;
+                            Descriptors::for_each([&]<typename PortDesc>(auto, PortDesc*) {
+                                if (std::string_view(PortDesc::Name) == name) {
+                                    ++matches;
+                                    if constexpr (requires { PortDesc::kMemberIndex; }) {
+                                        sameCollection = PortDesc::kIsDynamicCollection && member != members.end() && PortDesc::kMemberIndex == member->outer;
+                                    }
+                                }
+                            });
+                            if (matches != 1UZ || !sameCollection) {
+                                return false;
+                            }
+                        }
+                    }
+                    return true;
+                }(), "PortCountFor must identify the same unique dynamic collection in the effective port descriptors");
+            }
         }
-        return ret;
     }
 
-    A<property_map, Doc<"store non-graph-processing information like UI block position etc.">>       ui_constraints;
-    A<property_map, Doc<"store static non-graph-processing information like Annotated<> info etc.">> meta_information = initMetaInfo();
-
-    GR_MAKE_REFLECTABLE(Block, input_chunk_size, output_chunk_size, stride, disconnect_on_done, compute_domain, unique_name, name, ui_constraints);
+public:
+    GR_MAKE_REFLECTABLE(Block, input_chunk_size, output_chunk_size, stride, disconnect_on_done, compute_domain, unique_name, name);
 
     // TODO: C++26 make sure these are not reflected
     // We support ports that are template parameters or reflected member variables,
@@ -960,7 +984,6 @@ public:
           compute_domain(std::move(other.compute_domain)),                                                               //
           strideCounter(other.strideCounter),                                                                            //
           unique_id(std::move(other.unique_id)), unique_name(std::move(other.unique_name)), name(std::move(other.name)), //
-          ui_constraints(std::move(other.ui_constraints)), meta_information(std::move(other.meta_information)),          //
           msgIn(std::move(other.msgIn)), msgOut(std::move(other.msgOut)),                                                //
           inputStreamCache(static_cast<Derived&>(*this)), outputStreamCache(static_cast<Derived&>(*this)),               //
           _inProcessOneDispatch{false}, _inputTagPresent{false}, _outputTagPending{false},                               //
@@ -3306,13 +3329,6 @@ std::format(R"(gr::work::Status processBulk({}{}{}) {{
         const std::string signatures = (has_port_collection ? "" : signatureProcessOne) + signaturesProcessBulk;
         throw std::invalid_argument(std::format("block {} has neither a valid processOne(...) nor valid processBulk(...) method\nPossible valid signatures (copy-paste):\n\n{}", detail::shortTypeName<TDecayedBlock>(), signatures));
     }
-
-    // test for optional Drawable interface
-    if constexpr (!std::is_same_v<NotDrawable, typename TDecayedBlock::DrawableControl> && !requires(TDecayedBlock t) {
-                      { t.draw() } -> std::same_as<work::Status>;
-                  }) {
-        static_assert(gr::meta::always_false<TDecayedBlock>, "annotated Block<Derived, Drawable<...>, ...> must implement 'work::Status draw() {}'");
-    }
 }
 
 } // namespace gr
@@ -3342,11 +3358,7 @@ template<BlockLike TBlock>
             using Type    = unwrap_if_wrapped_t<RawType>;
             if constexpr ((std::integral<Type> || std::floating_point<Type> || std::is_same_v<Type, std::string>)) {
                 if constexpr (is_annotated<RawType>()) {
-                    ret += std::format("{}{:10} {:<20} - unit: [{}] documentation: {}{}\n",
-                        RawType::visible() ? "" : "_",                       //
-                        refl::type_name<Type>.view(), TMember::kName.view(), //
-                        RawType::unit(), RawType::documentation(),           //
-                        RawType::visible() ? "" : "_");
+                    ret += std::format("{:10} {:<20} - unit: [{}] documentation: {}\n", refl::type_name<Type>.view(), TMember::kName.view(), RawType::unit(), RawType::documentation());
                 } else {
                     ret += std::format("_{:10} {}_\n", refl::type_name<Type>.view(), TMember::kName.view());
                 }

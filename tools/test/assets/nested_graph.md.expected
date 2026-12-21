@@ -30,11 +30,11 @@ flowchart LR
 
 ## Blocks
 
-| Name | Type | Parameters | Meta information |
-| --- | --- | --- | --- |
-| source<br>(source_1) | qa::RampSource | n_samples: 4096<br>name: "source" |  |
-| front_end | SUBGRAPH<br>(subgraph) |  |  |
-| sink | qa::RecordingSink | name: "sink" | role: "terminal" |
+| Name | Type | Parameters |
+| --- | --- | --- |
+| source<br>(source_1) | qa::RampSource | n_samples: 4096<br>name: "source" |
+| front_end | SUBGRAPH<br>(subgraph) |  |
+| sink | qa::RecordingSink | name: "sink" |
 
 ## Connections
 
@@ -54,6 +54,7 @@ flowchart LR
 | Block | Key | Value |
 | --- | --- | --- |
 | sink | layout_hint | "bottom-right" |
+| sink | meta_information | {role: "terminal"} |
 
 <a id="subgraph-front-end"></a>
 
@@ -82,10 +83,10 @@ flowchart LR
 
 ### Blocks
 
-| Name | Type | Parameters | Meta information |
-| --- | --- | --- | --- |
-| pre_gain | qa::Scale | enabled: true<br>gain: 2.000000<br>label: "front"<br>name: "pre_gain" |  |
-| inner_chain | SUBGRAPH<br>(subgraph, scheduler gr::scheduler::Simple) | name: "inner_chain" |  |
+| Name | Type | Parameters |
+| --- | --- | --- |
+| pre_gain | qa::Scale | enabled: true<br>gain: 2.000000<br>label: "front"<br>name: "pre_gain" |
+| inner_chain | SUBGRAPH<br>(subgraph, scheduler gr::scheduler::Simple) | name: "inner_chain" |
 
 ### Connections
 
@@ -126,10 +127,10 @@ flowchart LR
 
 #### Blocks
 
-| Name | Type | Parameters | Meta information |
-| --- | --- | --- | --- |
-| fine_gain | qa::Scale | gain: 0.500000<br>name: "fine_gain" |  |
-| combiner | qa::SumInputs | n_inputs: 2<br>name: "combiner" |  |
+| Name | Type | Parameters |
+| --- | --- | --- |
+| fine_gain | qa::Scale | gain: 0.500000<br>name: "fine_gain" |
+| combiner | qa::SumInputs | n_inputs: 2<br>name: "combiner" |
 
 #### Connections
 

@@ -54,7 +54,7 @@ struct Mixer : gr::Block<Mixer> {
     gr::PortOut<float> out;
 
     struct Settings {
-        gr::Annotated<float, gr::Unit<"S/s">, gr::Doc<"the input's rate">, gr::Visible, gr::Limits<gr::Min<1.f>, gr::Max<1e7f>>> sample_rate = 1e6f;
+        gr::Annotated<float, gr::Unit<"S/s">, gr::Doc<"the input's rate">, gr::Limits<gr::Min<1.f>, gr::Max<1e7f>>> sample_rate = 1e6f;
         double                                                                                                                   ppm         = 0.0;
         Mode                                                                                                                     mode        = Mode::automatic;
         std::vector<float>                                                                                                       taps        = {1.f};
@@ -106,7 +106,7 @@ struct StructTuner : gr::Block<StructTuner<T>> {
     gr::PortOut<T>             out;
 
     struct Settings {
-        gr::Annotated<float, gr::Unit<"S/s">, gr::Doc<"the input's rate">, gr::Visible, gr::Limits<gr::Min<1.f>, gr::Max<1e7f>>> sample_rate = 1e6f;
+        gr::Annotated<float, gr::Unit<"S/s">, gr::Doc<"the input's rate">, gr::Limits<gr::Min<1.f>, gr::Max<1e7f>>> sample_rate = 1e6f;
         gr::Annotated<gr::Size_t, gr::PortCountFor<"inputs">, gr::StoppedOnly>                                                   n_inputs    = 1U;
         Mode                                                                                                                     mode        = Mode::automatic;
         std::vector<T>                                                                                                           taps        = {T{1}};
@@ -224,33 +224,28 @@ const boost::ut::suite<"describe"> _describe = [] {
     using namespace boost::ut;
     using namespace qa_setting_declaration;
 
-    "describe writes a reflected block's own description and an annotated member's fields"_test = [] {
+    "metadata includes a reflected block's own description and an annotated member's fields"_test = [] {
         Mixer mixer;
-        gr::settings::detail::describe(mixer);
-        const property_map& meta = mixer.meta_information.value;
+        const property_map& meta = mixer.metaInformation();
         expect(!Mixer::description.empty());
         expect(eq(metaText(meta, "description"), std::string(Mixer::description)));
         expect(eq(metaText(meta, "sample_rate::unit"), std::string("S/s")));
         expect(eq(metaText(meta, "sample_rate::documentation"), std::string("the input's rate")));
-        expect(meta.contains("sample_rate::visible") && meta.at("sample_rate::visible") == Value(true));
-        expect(meta.contains("ppm::visible") == false) << "a member with no annotation exports none";
         expect(metaText(meta, "mode::enum_type").contains("Mode")) << metaText(meta, "mode::enum_type");
     };
 
-    "describe exports each update policy as declared, and every port key as topology"_test = [] {
+    "metadata includes each update policy as declared, and every port key as topology"_test = [] {
         Exported exported;
-        gr::settings::detail::describe(exported);
-        const property_map& meta = exported.meta_information.value;
+        const property_map& meta = exported.metaInformation();
         expect(eq(metaText(meta, "stopped_key::update_policy"), std::string("stopped")));
         expect(eq(metaText(meta, "n_inputs::update_policy"), std::string("topology")));
         expect(eq(metaText(meta, "n_outputs::update_policy"), std::string("topology"))) << "a port key also declared Stopped";
         expect(!meta.contains("plain_key::update_policy"));
     };
 
-    "describe exports the port collections and the limits of a reflected port key"_test = [] {
+    "metadata includes the port collections and the limits of a reflected port key"_test = [] {
         Exported exported;
-        gr::settings::detail::describe(exported);
-        const property_map& meta = exported.meta_information.value;
+        const property_map& meta = exported.metaInformation();
         expect(eq(metaText(meta, "n_inputs::port_count_for"), std::string("inputs")));
         expect(meta.contains("n_inputs::minimum") && meta.at("n_inputs::minimum") == Value(std::uint32_t{1}));
         expect(meta.contains("n_inputs::maximum") && meta.at("n_inputs::maximum") == Value(std::uint32_t{8}));
@@ -263,10 +258,9 @@ const boost::ut::suite<"describe"> _describe = [] {
         expect(!meta.contains("plain_key::port_count_for"));
     };
 
-    "describe exports each end of a key's predicates with whether it is excluded, the values of a OneOf and their text"_test = [] {
+    "metadata includes each end of a key's predicates with whether it is excluded, the values of a OneOf and their text"_test = [] {
         Bounded bounded;
-        gr::settings::detail::describe(bounded);
-        const property_map& meta = bounded.meta_information.value;
+        const property_map& meta = bounded.metaInformation();
         expect(meta.contains("cutoff::minimum") && meta.at("cutoff::minimum") == Value(0.f));
         expect(meta.contains("cutoff::minimum_excluded") && meta.at("cutoff::minimum_excluded") == Value(true));
         expect(meta.contains("cutoff::maximum") && meta.at("cutoff::maximum") == Value(0.5f));
@@ -297,16 +291,14 @@ const boost::ut::suite<"describe"> _describe = [] {
         expect(!meta.contains("taper::minimum") && !meta.contains("taper::maximum"));
     };
 
-    "describe exports every key's type, a key that holds no value included"_test = [] {
+    "metadata includes every key's type, a key that holds no value included"_test = [] {
         Exported exported;
-        gr::settings::detail::describe(exported);
-        const property_map& meta = exported.meta_information.value;
+        const property_map& meta = exported.metaInformation();
         expect(eq(metaText(meta, "plain_key::type"), std::string("float32")));
         expect(eq(metaText(meta, "sample_count::type"), std::string(sizeof(std::size_t) == 8UZ ? "uint64" : "uint32"))) << "a std::size_t member in the platform's width";
         Mixer mixer;
-        gr::settings::detail::describe(mixer);
-        expect(eq(metaText(mixer.meta_information.value, "taps::type"), std::string("float32_vector"))) << "a list of any length";
-        expect(eq(metaText(mixer.meta_information.value, "corner::type"), std::string("float64_vector[2]"))) << "a list of fixed length";
+        expect(eq(metaText(mixer.metaInformation(), "taps::type"), std::string("float32_vector"))) << "a list of any length";
+        expect(eq(metaText(mixer.metaInformation(), "corner::type"), std::string("float64_vector[2]"))) << "a list of fixed length";
     };
 
     "the generated documentation lists the struct's settings"_test = [] {

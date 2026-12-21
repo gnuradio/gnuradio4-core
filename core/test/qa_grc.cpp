@@ -30,7 +30,7 @@
 /**
  * The GRC round trip: a graph saved by gr::saveGrc and read back by gr::loadGrc is the same graph.
  *
- * Blocks, settings, meta_information, collection ports, transparent subgraphs and exported ports all
+ * Blocks, settings, collection ports, transparent subgraphs and exported ports all
  * travel through the YAML, and a graph that came back through it runs and terminates like the one it
  * was written from.
  *
@@ -578,8 +578,6 @@ const boost::ut::suite<"GRC round trip"> grcTests = [] {
 
         const std::shared_ptr<BlockModel>& subgraph = flow.addBlock(wrapper);
         expect(fatal(subgraph->setName("inner").has_value()));
-        subgraph->metaInformation()["application:role"] = std::string("demodulator");
-        scale.meta_information["application:disabled"]  = false;
         expect(wrapper->exportPort(true, std::string(scale.unique_name), PortDirection::INPUT, "in", "in").has_value());
         expect(wrapper->exportPort(true, std::string(scale.unique_name), PortDirection::OUTPUT, "out", "out").has_value());
 
@@ -606,13 +604,6 @@ const boost::ut::suite<"GRC round trip"> grcTests = [] {
         expect(eq((*group)->dynamicInputPorts().size(), 1UZ)) << "the exported input port did not come back";
         expect(eq((*group)->dynamicOutputPorts().size(), 1UZ)) << "the exported output port did not come back";
         expect(eq(loaded->edges().size(), 2UZ)) << "the edges onto the subgraph did not come back";
-
-        const auto& groupMeta = (*group)->metaInformation();
-        const auto  role      = groupMeta.find("application:role");
-        expect(role != groupMeta.cend() && role->second == pmt::Value(std::string("demodulator"))) << "the subgraph's meta_information did not come back";
-        const auto& innerMeta = (*group)->graph()->blocks().front()->metaInformation();
-        const auto  disabled  = innerMeta.find("application:disabled");
-        expect(disabled != innerMeta.cend() && disabled->second == pmt::Value(false)) << "an interior block's meta_information did not come back";
     };
 
     "a collection port survives the round trip"_test = [] {
@@ -1342,10 +1333,10 @@ connections:
             const std::shared_ptr<BlockModel>& fromFile = loaded->blocks()[1];
             expect(recorderOf(given).gainAtConstruction == std::optional(5.0f)) << "the constructor reads the given value";
             expect(eq(recorderOf(given).settings.gain.value, 5.0f)) << "the settings hold the given value";
-            expect(given->metaInformation().contains("unread")) << "the entry's meta_information reaches the block";
+            expect(!given->metaInformation().contains("unread"));
             expect(recorderOf(fromFile).gainAtConstruction == std::optional(3.0f)) << "a block without an entry is constructed with the file's parameters";
             expect(eq(recorderOf(fromFile).settings.gain.value, 3.0f));
-            expect(fromFile->metaInformation().contains("unread")) << "the entry's meta_information reaches the block";
+            expect(!fromFile->metaInformation().contains("unread"));
         }
 
         const auto alone = gr::loadGrc(loader, R"yaml(blocks:
@@ -1429,7 +1420,7 @@ const boost::ut::suite<"GRC subgraph settings"> grcSubgraphSettingsTests = [] {
 
         expect(eq(std::string(group.name()), std::string("group")));
         expect(gr::settings::heldValues(group.get()).at("disconnect_on_done") == pmt::Value(false)) << "the file's value must replace the default";
-        expect(group.metaInformation().contains("unread")) << "the entry's meta_information reaches the subgraph";
+        expect(!group.metaInformation().contains("unread"));
         expect(fatal(group.graph() != nullptr));
         expect(eq(group.graph()->blocks().size(), 1UZ)) << "the interior loads beside the settings";
     };
@@ -1576,7 +1567,7 @@ const boost::ut::suite<"GRC load refusals"> grcRefusalTests = [] {
         registerTestScheduler();
         PluginLoader& loader = gr::globalPluginLoader();
 
-        // every field the writer writes, at every level: a block's unique_name, block_category, meta_information and
+        // every field the writer writes, at every level: a block's unique_name, block_category and
         // tag_couplings, a managed subgraph with its scheduler, a subgraph nested in it with its exported ports, and
         // a connection carrying its buffer size
         const auto loaded = gr::loadGrc(loader, R"yaml(blocks:
@@ -1629,7 +1620,7 @@ connections:
 )yaml");
 
         const std::string written = gr::saveGrc(loader, *loaded);
-        for (const std::string_view field : {"unique_name:", "block_category:", "meta_information:", "tag_couplings:", "scheduler:", "exported_ports:", "4096"}) {
+        for (const std::string_view field : {"unique_name:", "block_category:", "tag_couplings:", "scheduler:", "exported_ports:", "4096"}) {
             expect(written.contains(field)) << std::format("the written file holds no '{}', so it pins nothing about that field: {}", field, written);
         }
 
@@ -1638,12 +1629,13 @@ connections:
         expect(difference.empty()) << difference;
     };
 
-    "meta_information holds keys no block declares and the format does not name"_test = [] {
+    "legacy metadata cannot add settings or declarations"_test = [] {
         registerTestBlocks();
         const auto  loaded = gr::loadGrc(gr::globalPluginLoader(), R"yaml(blocks:
   - id: qa::Scale
     parameters:
       name: scale
+      ui_constraints: {x: 4}
     meta_information:
       layout_hint: top-left
       application_note: free text
@@ -1652,8 +1644,10 @@ connections:
 )yaml");
         BlockModel& scale  = onlyBlock(*loaded);
         for (const std::string_view key : {"layout_hint", "application_note", "paramaters"}) {
-            expect(scale.metaInformation().contains(std::string(key))) << std::format("meta_information lost '{}'", key);
+            expect(!scale.metaInformation().contains(std::string(key)));
         }
+        expect(!gr::settings::heldValues(scale.get()).contains("ui_constraints"));
+        expect(!gr::saveGrc(gr::globalPluginLoader(), *loaded).contains("ui_constraints"));
         expect(!gr::settings::heldValues(scale.get()).contains("layout_hint")) << "a key under meta_information is no setting";
     };
 };
