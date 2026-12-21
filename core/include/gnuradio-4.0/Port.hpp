@@ -264,14 +264,59 @@ concept PortLike = requires(T t, const std::size_t n_items, const std::any& newD
     { t.isOptional() } -> std::same_as<bool>;
 };
 
+namespace detail {
+// A type that one shared object hands to another: its type_info, size and alignment. A null type means that no type
+// is known.
+struct RuntimeType {
+    const std::type_info* type      = nullptr;
+    std::size_t           size      = 0UZ;
+    std::size_t           alignment = 0UZ;
+};
+
+template<typename T>
+[[nodiscard]] RuntimeType runtimeTypeOf() noexcept {
+    return {&typeid(T), sizeof(T), alignof(T)};
+}
+
+// true when a type name contains a form given to a type without external linkage. gcc and clang name the type
+// mangled: an anonymous namespace (_GLOBAL__N), an entity local to a function with internal linkage (ZL), an unnamed
+// class or closure (clang's $_, gcc's ._anon_) or a closure or unnamed type in a mangled scope (Ul, Ut). MSVC names
+// it undecorated: an anonymous namespace (`anonymous namespace'), a function's scope ('::`), a closure (<lambda_) or
+// an unnamed class (<unnamed-). MSVC spells a local class of an inline function as it does one of a static function,
+// so both are refused. A name that contains one of these strings by chance is refused too.
+[[nodiscard]] inline bool namesTypeWithoutExternalLinkage(std::string_view typeName) noexcept {
+    constexpr std::array<std::string_view, 10UZ> kMarkers{"_GLOBAL__N", "ZL", "$_", "._anon_", "Ul", "Ut", "`anonymous namespace'", "'::`", "<lambda_", "<unnamed-"};
+    return std::ranges::any_of(kMarkers, [typeName](std::string_view marker) { return typeName.contains(marker); });
+}
+
+// A loaded shared object and the program compile one type into two objects. Under hidden visibility each object holds
+// its own type_info for that type, and a runtime that compares type_info by address finds the two unequal. The mangled
+// name identifies a type across objects only when the type has external linkage. Two objects can give one mangled
+// name to two distinct types in anonymous namespaces, to two local classes of functions with internal linkage, and to
+// two unnamed classes or closures. Two types are one when they share one type_info, or when their name carries none of
+// these forms and their sizes and alignments agree.
+[[nodiscard]] inline bool sameRuntimeType(const RuntimeType& first, const RuntimeType& second) noexcept {
+    if (first.type == nullptr || second.type == nullptr) {
+        return false;
+    }
+    if (first.type == second.type) {
+        return true;
+    }
+    const std::string_view name = first.type->name();
+    return !namesTypeWithoutExternalLinkage(name) && name == std::string_view(second.type->name()) && first.size == second.size && first.alignment == second.alignment;
+}
+} // namespace detail
+
 /**
  * @brief internal port buffer handler
  *
  * N.B. void* needed for type-erasure/Python compatibility/wrapping
  */
 struct InternalPortBuffers {
-    void* streamHandler;
-    void* tagHandler;
+    void*               streamHandler;
+    void*               tagHandler;
+    detail::RuntimeType streamHandlerType{}; // type of the writer behind streamHandler
+    detail::RuntimeType tagHandlerType{};    // type of the writer behind tagHandler
 };
 
 /**
@@ -901,27 +946,24 @@ public:
     [[nodiscard]] InternalPortBuffers writerHandlerInternal() noexcept
     requires(kIsOutput)
     {
-        return {static_cast<void*>(std::addressof(ioHandler())), static_cast<void*>(std::addressof(tagIoHandler()))};
+        return {static_cast<void*>(std::addressof(ioHandler())), static_cast<void*>(std::addressof(tagIoHandler())), detail::runtimeTypeOf<WriterType>(), detail::runtimeTypeOf<TagWriterType>()};
     }
 
-    [[nodiscard]] bool updateReaderInternal(InternalPortBuffers buffer_writer_handler_other) noexcept
+    [[nodiscard]] std::expected<void, Error> updateReaderInternal(InternalPortBuffers buffer_writer_handler_other)
     requires(kIsInput)
     {
-        if (buffer_writer_handler_other.streamHandler == nullptr) {
-            return false;
-        }
-        if (buffer_writer_handler_other.tagHandler == nullptr) {
-            return false;
+        if (buffer_writer_handler_other.streamHandler == nullptr || buffer_writer_handler_other.tagHandler == nullptr) {
+            return std::unexpected(Error("the output port offers no writers"));
         }
 
-        // TODO: If we want to allow ports with different buffer types to be mixed
-        //       this will fail. We need to add a check that two ports that
-        //       connect to each other use the same buffer type
-        //       (std::any could be a viable approach)
+        // this port casts the output's writers to its own writer types, and refuses writers of another type
+        if (!detail::sameRuntimeType(buffer_writer_handler_other.streamHandlerType, detail::runtimeTypeOf<WriterType>()) || !detail::sameRuntimeType(buffer_writer_handler_other.tagHandlerType, detail::runtimeTypeOf<TagWriterType>())) {
+            return std::unexpected(Error(std::format("the buffer types differ: {} uses {}", metaInfo.name, bufferTypeNames())));
+        }
         auto typed_buffer_writer     = static_cast<WriterType*>(buffer_writer_handler_other.streamHandler);
         auto typed_tag_buffer_writer = static_cast<TagWriterType*>(buffer_writer_handler_other.tagHandler);
         setBuffer(typed_buffer_writer->buffer(), typed_tag_buffer_writer->buffer());
-        return true;
+        return {};
     }
 
     [[nodiscard]] constexpr bool isConnected() const noexcept {
@@ -1128,8 +1170,8 @@ public:
         static_assert(kIsOutput && std::remove_cvref_t<Other>::kIsInput);
         static_assert(std::is_same_v<value_type, typename std::remove_cvref_t<Other>::value_type>);
         auto src_buffer = writerHandlerInternal();
-        if (!std::forward<Other>(other).updateReaderInternal(src_buffer)) {
-            return std::unexpected(Error("failed to connect ports"));
+        if (auto connected = other.updateReaderInternal(src_buffer); !connected) {
+            return std::unexpected(Error(std::format("failed to connect ports {} ({}) and {}: {}", metaInfo.name, bufferTypeNames(), other.metaInfo.name, connected.error().message)));
         }
         return {};
     }
@@ -1220,6 +1262,8 @@ public:
 
 private:
     friend class DynamicPort;
+
+    [[nodiscard]] static std::string bufferTypeNames() { return std::format("stream buffer {}, tag buffer {}", meta::type_name<BufferType>(), meta::type_name<TagBufferType>()); }
 };
 
 template<typename T, typename... Attributes>
@@ -1302,7 +1346,7 @@ private:
         [[nodiscard]] virtual std::expected<void, Error> connect(DynamicPort& dst_port)                                                                                                          = 0;
 
         // internal runtime polymorphism access
-        [[nodiscard]] virtual bool updateReaderInternal(InternalPortBuffers buffer_other) noexcept = 0;
+        [[nodiscard]] virtual std::expected<void, Error> updateReaderInternal(InternalPortBuffers buffer_other) = 0;
 
         [[nodiscard]] virtual std::size_t nReaders() const   = 0;
         [[nodiscard]] virtual std::size_t nWriters() const   = 0;
@@ -1318,47 +1362,16 @@ private:
 
     // The stream and tag handlers of a port hold its ring, its read or write position and its tags. A port without
     // rings holds no handlers, and an exchange moves the handlers or their absence together with the port's flag
-    // that its rings are built. The type, size and alignment are those of the pair of handler types. A null type means
-    // that the port offers no handlers to exchange.
+    // that its rings are built. The type is the pair of handler types. A null type means that the port offers no
+    // handlers to exchange.
     struct Handlers {
-        void*                 stream                  = nullptr;
-        void*                 tags                    = nullptr;
-        std::atomic<bool>*    hasRings                = nullptr;
-        const std::type_info* type                    = nullptr;
-        std::size_t           size                    = 0UZ;
-        std::size_t           alignment               = 0UZ;
-        bool                  spansInUse              = false; // a span of either handler is outstanding
+        void*               stream   = nullptr;
+        void*               tags     = nullptr;
+        std::atomic<bool>*  hasRings = nullptr;
+        detail::RuntimeType type{};
+        bool                spansInUse                = false; // a span of either handler is outstanding
         void (*exchange)(Handlers, Handlers) noexcept = nullptr;
     };
-
-    // A port of a loaded shared object and a port of the program compile one handler type into two objects. Under hidden
-    // visibility each object holds its own type_info for that type, and a runtime that compares type_info by address
-    // finds the two unequal. The mangled name identifies a type across objects only when the type has external
-    // linkage. Two objects can give one mangled name to two distinct types in anonymous namespaces, to two local
-    // classes of functions with internal linkage, and to two unnamed classes or closures. Two handler pairs are of one
-    // type when they share one type_info, or when their type name carries none of these forms and their sizes and
-    // alignments agree.
-    [[nodiscard]] static bool sameHandlerType(const Handlers& first, const Handlers& second) noexcept {
-        if (first.type == nullptr || second.type == nullptr) {
-            return false;
-        }
-        if (first.type == second.type) {
-            return true;
-        }
-        const std::string_view name = first.type->name();
-        return !namesTypeWithoutExternalLinkage(name) && name == std::string_view(second.type->name()) && first.size == second.size && first.alignment == second.alignment;
-    }
-
-    // true when a type name contains a form given to a type without external linkage. gcc and clang name the type
-    // mangled: an anonymous namespace (_GLOBAL__N), an entity local to a function with internal linkage (ZL), an unnamed
-    // class or closure (clang's $_, gcc's ._anon_) or a closure or unnamed type in a mangled scope (Ul, Ut). MSVC names
-    // it undecorated: an anonymous namespace (`anonymous namespace'), a function's scope ('::`), a closure (<lambda_) or
-    // an unnamed class (<unnamed-). MSVC spells a local class of an inline function as it does one of a static function,
-    // so both are refused. A name that contains one of these strings by chance is refused too.
-    [[nodiscard]] static bool namesTypeWithoutExternalLinkage(std::string_view typeName) noexcept {
-        constexpr std::array<std::string_view, 10UZ> kMarkers{"_GLOBAL__N", "ZL", "$_", "._anon_", "Ul", "Ut", "`anonymous namespace'", "'::`", "<lambda_", "<unnamed-"};
-        return std::ranges::any_of(kMarkers, [typeName](std::string_view marker) { return typeName.contains(marker); });
-    }
 
     // A wrapper offers its handlers through this interface and not through model. The layout of model stays as it is.
     // A wrapper compiled without the interface offers no handlers.
@@ -1383,7 +1396,7 @@ private:
                 using Tags            = decltype(TPortType::_tagIoHandler);
                 using Pair            = std::pair<Stream, Tags>;
                 const bool spansInUse = _value.hasRings() && (_value._ioHandler->hasOutstandingSpans() || _value._tagIoHandler->hasOutstandingSpans());
-                return {std::addressof(_value._ioHandler), std::addressof(_value._tagIoHandler), std::addressof(_value._hasRings), &typeid(Pair), sizeof(Pair), alignof(Pair), spansInUse, //
+                return {std::addressof(_value._ioHandler), std::addressof(_value._tagIoHandler), std::addressof(_value._hasRings), detail::runtimeTypeOf<Pair>(), spansInUse, //
                     [](Handlers first, Handlers second) noexcept {
                         std::swap(*static_cast<Stream*>(first.stream), *static_cast<Stream*>(second.stream));
                         std::swap(*static_cast<Tags*>(first.tags), *static_cast<Tags*>(second.tags));
@@ -1397,12 +1410,12 @@ private:
 
         [[nodiscard]] InternalPortBuffers writerHandlerInternal() noexcept { return _value.writerHandlerInternal(); };
 
-        [[nodiscard]] bool updateReaderInternal(InternalPortBuffers buffer_other) noexcept override {
+        [[nodiscard]] std::expected<void, Error> updateReaderInternal(InternalPortBuffers buffer_other) override {
             if constexpr (T::kIsInput) {
                 return _value.updateReaderInternal(buffer_other);
             } else {
                 assert(false && "This works only on input ports");
-                return false;
+                return std::unexpected(Error("updateReaderInternal() works only on input ports"));
             }
         }
 
@@ -1462,8 +1475,8 @@ private:
             }
             if constexpr (T::kIsOutput) {
                 auto src_buffer = _value.writerHandlerInternal();
-                if (!dst_port.updateReaderInternal(src_buffer)) {
-                    return std::unexpected(Error(std::format("failed to connect {}::{} to {}", _value.metaInfo.name, _value.metaInfo.data_type, dst_port.metaInfo.name)));
+                if (auto connected = dst_port.updateReaderInternal(src_buffer); !connected) {
+                    return std::unexpected(Error(std::format("failed to connect {}::{} ({}) to {}: {}", _value.metaInfo.name, _value.metaInfo.data_type, T::bufferTypeNames(), dst_port.metaInfo.name, connected.error().message)));
                 }
                 return {};
             } else {
@@ -1477,7 +1490,7 @@ private:
         [[nodiscard]] bool          isValueTypeArithmeticLike() const noexcept override { return T::kIsArithmeticLikeValueType; }
     };
 
-    bool updateReaderInternal(InternalPortBuffers buffer_other) noexcept { return _accessor->updateReaderInternal(buffer_other); }
+    std::expected<void, Error> updateReaderInternal(InternalPortBuffers buffer_other) { return _accessor->updateReaderInternal(buffer_other); }
 
 public:
     using value_type = void; // a sterile port
@@ -1568,7 +1581,7 @@ public:
     [[nodiscard]] std::expected<void, Error> checkHandlerExchange(DynamicPort& other) {
         const Handlers own   = handlers();
         const Handlers their = other.handlers();
-        if (!sameHandlerType(own, their)) {
+        if (!detail::sameRuntimeType(own.type, their.type)) {
             return std::unexpected(Error(std::format("port {} ({}) cannot take the buffers of port {} ({})", other.metaInfo.name, other.typeName(), metaInfo.name, typeName())));
         }
         if (own.spansInUse || their.spansInUse) {

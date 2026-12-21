@@ -1039,7 +1039,11 @@ public:
                 resizeResult                 = sourcePort.resizeBuffer(bufferSize, edge._dataResource, edge._tagResource).has_value();
             }
 
-            const bool connectionResult = sourcePort.connect(destinationPort).has_value();
+            const auto connected = sourcePort.connect(destinationPort);
+            if (!connected) {
+                std::println("applyEdgeConnection({}): {}", edge, connected.error().message);
+            }
+            const bool connectionResult = connected.has_value();
             edge._state                 = connectionResult && resizeResult ? Edge::EdgeState::Connected : Edge::EdgeState::ErrorConnecting;
             edge._actualBufferSize      = sourcePort.bufferSize();
             edge._edgeType              = port::decodePortType(sourcePort.portMaskInfo());
