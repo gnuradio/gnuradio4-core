@@ -1629,8 +1629,8 @@ protected:
     }
 
     // connects the pending edges of the graph and of its transparent subgraphs and primes the feedback loops. The
-    // result lists the edges that did not connect: a port that does not exist, two ports of different types, or a
-    // connection that the source port refused
+    // result lists the edges that did not connect: a port that does not exist, two ports of different types or
+    // domains, or a connection that the source port refused
     [[nodiscard]] std::vector<Edge> connectPendingEdges() {
         auto primeFeedbackPorts = [&](const gr::Graph& graph) {
             std::vector<graph::FeedbackLoop> feedbackLoops = gr::graph::detectFeedbackLoops(graph);

@@ -1473,6 +1473,9 @@ private:
             if (_value.metaInfo.data_type != dst_port.metaInfo.data_type) {
                 return std::unexpected(Error(std::format("port data type mismatch: {}::{} != {}::{}", _value.metaInfo.name, _value.metaInfo.data_type, dst_port.metaInfo.name, dst_port.metaInfo.data_type)));
             }
+            if (_value.domain() != dst_port.domain()) {
+                return std::unexpected(Error(std::format("port domain mismatch: {}::{} != {}::{}", _value.metaInfo.name, _value.domain(), dst_port.metaInfo.name, dst_port.domain())));
+            }
             if constexpr (T::kIsOutput) {
                 auto src_buffer = _value.writerHandlerInternal();
                 if (auto connected = dst_port.updateReaderInternal(src_buffer); !connected) {
