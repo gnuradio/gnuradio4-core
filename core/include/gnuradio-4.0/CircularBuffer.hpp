@@ -74,7 +74,30 @@ constexpr std::size_t round_up(std::size_t num_to_round, std::size_t multiple) n
 }
 } // namespace util
 
-class double_mapped_memory_resource : public std::pmr::memory_resource {
+/**
+ * @brief a memory resource for the storage of a CircularBuffer: an allocation of n bytes maps 2n bytes of address
+ * space, and byte n + i is byte i
+ *
+ * A ring on such a resource copies no sample at its end. It makes one allocation of n bytes, n a multiple of
+ * granularity() and of the element size, and deallocates it with the same n. Its size is rounded up to that multiple.
+ * When isHostAccessible() returns false, the 2n bytes need only be addresses: the ring constructs, reads, writes and
+ * destroys no element, and its spans carry the addresses for code that can reach the memory, such as a device's
+ * kernels. The blocks at both ends of such a ring reach the memory themselves; the authors of the resource and of the
+ * graph keep host blocks off the edge, and core does not check them. The scheduler primes a feedback loop by writing
+ * default samples on the host into the ring that closes it, and such a ring closes no loop. The resource serves rings
+ * only and is not a general allocator. Examples are shared memory, huge pages and the memory of a device.
+ *
+ * The destructor is defined in the library gnuradio-shared-state, which emits the type information of the class once
+ * for the whole program. A ring recognizes a resource that another shared object defines, a loaded plugin included.
+ */
+struct GNURADIO_EXPORT MirroredMemoryResource : std::pmr::memory_resource {
+    ~MirroredMemoryResource() override;
+
+    [[nodiscard]] virtual std::size_t granularity() const noexcept = 0; // bytes
+    [[nodiscard]] virtual bool        isHostAccessible() const noexcept { return true; }
+};
+
+class double_mapped_memory_resource : public MirroredMemoryResource {
     [[nodiscard]] void* do_allocate(const std::size_t required_size, std::size_t alignment) override {
         // the 2nd double mapped memory call mmap may fail and/or return an unsuitable return address which is unavoidable
         // this workaround retries to get a more favourable allocation up to three times before it throws the regular exception
@@ -168,6 +191,12 @@ class double_mapped_memory_resource : public std::pmr::memory_resource {
     [[nodiscard]] bool do_is_equal(const memory_resource& other) const noexcept override { return this == &other; }
 
 public:
+#ifdef HAS_POSIX_MAP_INTERFACE
+    [[nodiscard]] std::size_t granularity() const noexcept override { return static_cast<std::size_t>(getpagesize()); }
+#else
+    [[nodiscard]] std::size_t granularity() const noexcept override { return 1UZ; }
+#endif
+
     static inline double_mapped_memory_resource* defaultAllocator() { return detail::defaultDoubleMappedResource(); }
 
     template<typename T>
@@ -235,27 +264,33 @@ private:
     struct BufferImpl {
         Allocator                 _allocator{};
         const bool                _isMmapAllocated;
+        const bool                _isHostAccessible;
         const std::size_t         _size;
         const std::size_t         _mask;
         const bool                _is_power_of_two;
-        std::vector<T, Allocator> _data;
+        std::vector<T, Allocator> _data; // empty on a resource that is not host-accessible
         ClaimType                 _claimStrategy;
+        T* const                  _slots; // the ring's storage: _data's, or raw slots of a resource that is not host-accessible. No member initialized after it can throw, and the slots cannot leak
         std::size_t               _reader_count{0UZ};
         std::size_t               _writer_count{0UZ};
 
-        // A buffer recognizes the default resource by its address. The library gnuradio-shared-state builds that
-        // resource, and a dynamic_cast to its type fails across shared objects where the standard library compares type
-        // information by address.
-        [[nodiscard]] static bool isDoubleMapped(const std::pmr::memory_resource* resource) { return resource == double_mapped_memory_resource::defaultAllocator() || dynamic_cast<const double_mapped_memory_resource*>(resource) != nullptr; }
-
         BufferImpl() = delete;
-        BufferImpl(const std::size_t min_size, Allocator allocator)
-            : _allocator(allocator),                                                     //
-              _isMmapAllocated(isDoubleMapped(_allocator.resource())),                   //
-              _size(align_with_page_size(min_size, _isMmapAllocated)), _mask(_size - 1), //
-              _is_power_of_two(std::has_single_bit(_size)),                              //
-              _data(buffer_size(_size, _isMmapAllocated), _allocator),                   //
-              _claimStrategy(ClaimType(_size)) {}
+        BufferImpl(const std::size_t min_size, Allocator allocator) : BufferImpl(min_size, allocator, dynamic_cast<const MirroredMemoryResource*>(allocator.resource())) {}
+        BufferImpl(const std::size_t min_size, Allocator allocator, const MirroredMemoryResource* mirror)
+            : _allocator(allocator),                                                                           //
+              _isMmapAllocated(mirror != nullptr),                                                             //
+              _isHostAccessible(mirror == nullptr || mirror->isHostAccessible()),                              //
+              _size(align_with_granularity(min_size, mirror ? mirror->granularity() : 0UZ)), _mask(_size - 1), //
+              _is_power_of_two(std::has_single_bit(_size)),                                                    //
+              _data(_isHostAccessible ? buffer_size(_size, _isMmapAllocated) : 0UZ, _allocator),               //
+              _claimStrategy(ClaimType(_size)),                                                                //
+              _slots(_isHostAccessible ? _data.data() : _allocator.allocate(_size)) {}
+
+        ~BufferImpl() {
+            if (!_isHostAccessible) {
+                _allocator.deallocate(_slots, _size);
+            }
+        }
 
         BufferImpl(const BufferImpl&)            = delete;
         BufferImpl(BufferImpl&&)                 = delete;
@@ -270,19 +305,17 @@ private:
             }
         }
 
-#ifdef HAS_POSIX_MAP_INTERFACE
-        constexpr static std::size_t align_with_page_size(std::size_t min_elems, bool isMmap) {
-            if (!isMmap) {
+        // granularity 0: any size
+        constexpr static std::size_t align_with_granularity(std::size_t min_elems, std::size_t granularity) {
+            if (granularity == 0UZ) {
                 return min_elems;
             }
-            // pick N elems so (N*sizeof(T)) % page == 0.
-            // start at bit_ceil(min) to preserve mask fast path; bump by stepElems.
-            const std::size_t page_size    = static_cast<std::size_t>(getpagesize());
+            // pick N elems so (N*sizeof(T)) % granularity == 0.
             const std::size_t element_size = sizeof(T);
 
-            // use LCM to ensure both page alignment AND integral number of elements
-            const std::size_t gcd_value        = std::gcd(page_size, element_size);
-            const std::size_t lcm              = (page_size / gcd_value) * element_size;
+            // use LCM to ensure both granularity alignment AND integral number of elements
+            const std::size_t gcd_value        = std::gcd(granularity, element_size);
+            const std::size_t lcm              = (granularity / gcd_value) * element_size;
             const std::size_t elements_per_lcm = lcm / element_size;
 
             // round up to nearest multiple of elements_per_lcm
@@ -290,16 +323,10 @@ private:
             const std::size_t result     = num_blocks * elements_per_lcm;
 
             // Verify our constraints are met (for debugging)
-            assert((result * element_size) % page_size == 0);
+            assert((result * element_size) % granularity == 0);
 
             return result;
         }
-
-#else
-        static std::size_t align_with_page_size(const std::size_t min_size, bool) {
-            return min_size; // mmap() & getpagesize() not supported for non-POSIX OS
-        }
-#endif
 
         static std::size_t buffer_size(const std::size_t size, bool isMmapAllocated) {
             // double-mmaped behaviour requires the different size/alloc strategy
@@ -335,7 +362,7 @@ private:
         explicit constexpr WriterSpan(Writer<U>* parent, std::size_t index, std::size_t sequence, std::size_t nSlotsToClaim) noexcept : _parent(parent) {
             _parent->_index        = index;
             _parent->_offset       = sequence - nSlotsToClaim;
-            _parent->_internalSpan = std::span<T>(&_parent->_buffer->_data.data()[index], nSlotsToClaim);
+            _parent->_internalSpan = std::span<T>(&_parent->_buffer->_slots[index], nSlotsToClaim);
             _parent->incInstanceCount();
         }
         WriterSpan(const WriterSpan& other) : _parent(other._parent), _isRefused(other._isRefused) { _parent->incInstanceCount(); }
@@ -366,7 +393,7 @@ private:
                     const std::size_t nFirstHalf  = std::min(size - _parent->_index, _parent->_nRequestedSamplesToPublish);
                     const std::size_t nSecondHalf = _parent->_nRequestedSamplesToPublish - nFirstHalf;
 
-                    auto* base = _parent->_buffer->_data.data();
+                    auto* base = _parent->_buffer->_slots;
 
                     // A) copy the contiguous tail (in first half) to second half
                     //    [index, index+nFirstHalf) -> [index+size, index+size+nFirstHalf)
@@ -599,7 +626,7 @@ private:
         using reverse_iterator = typename std::span<const T>::reverse_iterator;
         using pointer          = typename std::span<const T>::reverse_iterator;
 
-        explicit constexpr ReaderSpan(Reader<U>* parent, std::size_t index, std::size_t nRequested) noexcept : _parent(parent), _internalSpan({&_parent->_buffer->_data.data()[index], nRequested}) { _parent->incInstanceCount(); }
+        explicit constexpr ReaderSpan(Reader<U>* parent, std::size_t index, std::size_t nRequested) noexcept : _parent(parent), _internalSpan({&_parent->_buffer->_slots[index], nRequested}) { _parent->incInstanceCount(); }
 
         ReaderSpan(const ReaderSpan& other) : _parent(other._parent), _internalSpan(other._internalSpan) { _parent->incInstanceCount(); }
 

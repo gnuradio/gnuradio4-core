@@ -43,7 +43,8 @@
 // part of the plugin ABI: `BlockModel::edges()` returns a block group's `gr::Edge` records across the boundary.
 // The layout of `InternalPortBuffers` and the `DynamicPort` model's entries are part of the plugin ABI: a connection
 // passes the output's writers through the model to the input port.
-#define GR_PLUGIN_CURRENT_ABI_VERSION 17
+// The layout of `CircularBuffer`'s shared state crosses the boundary with the stream ring.
+#define GR_PLUGIN_CURRENT_ABI_VERSION 18
 
 namespace gr {
 

@@ -1,10 +1,15 @@
+#include <algorithm>
 #include <atomic>
 #include <boost/ut.hpp>
 #include <numeric>
+#include <string>
 #include <thread>
 #include <vector>
 
+#include <gnuradio-4.0/CircularBuffer.hpp>
 #include <gnuradio-4.0/ComputeDomain.hpp>
+#include <gnuradio-4.0/Graph.hpp>
+#include <gnuradio-4.0/Scheduler.hpp>
 
 using namespace boost::ut;
 
@@ -241,3 +246,94 @@ const suite<"ComputeDomain::parse"> _parseTests = [] {
         expect(eq(d.deviceIndex, 0));
     };
 };
+
+#ifdef HAS_POSIX_MAP_INTERFACE
+namespace qa_compute_domain {
+
+// a ring resource of a provider's own, here on core's double-mapped memory
+struct SharedRingResource final : gr::MirroredMemoryResource {
+    gr::double_mapped_memory_resource& mapped = *gr::double_mapped_memory_resource::defaultAllocator();
+
+    void* do_allocate(std::size_t bytes, std::size_t alignment) override { return mapped.allocate(bytes, alignment); }
+    void  do_deallocate(void* pointer, std::size_t bytes, std::size_t alignment) override { mapped.deallocate(pointer, bytes, alignment); }
+    bool  do_is_equal(const std::pmr::memory_resource& other) const noexcept override { return this == &other; }
+
+    [[nodiscard]] std::size_t granularity() const noexcept override { return mapped.granularity(); }
+};
+
+std::pmr::memory_resource* sharedRingProvider(const gr::ComputeDomain&, void*) {
+    static SharedRingResource resource;
+    return &resource;
+}
+
+inline constexpr std::size_t kSamples   = 10000UZ;
+inline constexpr std::size_t kTagSample = 4321UZ;
+
+struct TaggingSource : gr::Block<TaggingSource> {
+    gr::PortOut<float> out;
+
+    GR_MAKE_REFLECTABLE(TaggingSource, out);
+
+    std::size_t _produced = 0UZ;
+
+    gr::work::Status processBulk(gr::OutputSpanLike auto& outSpan) {
+        const std::size_t n = std::min(outSpan.size(), kSamples - _produced);
+        for (std::size_t i = 0UZ; i < n; ++i) {
+            if (_produced + i == kTagSample) {
+                outSpan.publishTag(gr::property_map{{"marker", 1}}, i);
+            }
+            outSpan[i] = static_cast<float>(_produced + i);
+        }
+        _produced += n;
+        outSpan.publish(n);
+        return _produced == kSamples ? gr::work::Status::DONE : gr::work::Status::OK;
+    }
+};
+
+struct RecordingSink : gr::Block<RecordingSink> {
+    gr::PortIn<float> in;
+
+    GR_MAKE_REFLECTABLE(RecordingSink, in);
+
+    std::size_t              received = 0UZ;
+    std::vector<std::size_t> tagIndices;
+
+    gr::work::Status processBulk(gr::InputSpanLike auto& inSpan) {
+        for (const gr::Tag& tag : inSpan.rawTags) {
+            tagIndices.push_back(tag.index);
+        }
+        received += inSpan.size();
+        inSpan.consumeTags(inSpan.size());
+        std::ignore = inSpan.consume(inSpan.size());
+        return gr::work::Status::OK;
+    }
+};
+
+} // namespace qa_compute_domain
+
+const suite<"ComputeDomain edge"> _edgeTests = [] {
+    using namespace qa_compute_domain;
+
+    "an edge whose domain resolves to a mirrored resource puts its samples there and its tags on the host"_test = [] {
+        gr::ComputeRegistry::instance().register_provider("qa-shared-ring", &sharedRingProvider);
+        auto* resource = sharedRingProvider({}, nullptr);
+
+        gr::Graph flow;
+        auto&     source = flow.emplaceBlock<TaggingSource>({{"compute_domain", std::string("gpu:qa-shared-ring")}});
+        auto&     sink   = flow.emplaceBlock<RecordingSink>();
+        expect(flow.connect<"out", "in">(source, sink).has_value());
+        expect(fatal(flow.connectPendingEdges()));
+
+        expect(source.out.dataResource() == resource) << "the stream ring comes from the domain's resource";
+        expect(source.out.buffer().streamBuffer.isMmapAllocated()) << "the stream ring copies nothing at its end";
+        expect(source.out.tagResource() != resource) << "the tag ring stays on the host";
+
+        gr::scheduler::Simple<> scheduler{};
+        expect(scheduler.exchange(std::move(flow)).has_value());
+        expect(scheduler.runAndWait().has_value());
+
+        expect(eq(sink.received, kSamples));
+        expect(sink.tagIndices == std::vector{kTagSample}) << "the tag crosses the edge at its sample";
+    };
+};
+#endif

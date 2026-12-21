@@ -1019,7 +1019,8 @@ public:
                 if (edge._dataResource == nullptr) {
                     edge._dataResource = mr;
                 }
-                if (edge._tagResource == nullptr) {
+                // a mirrored resource serves stream rings only; the tag ring keeps its default
+                if (edge._tagResource == nullptr && dynamic_cast<const MirroredMemoryResource*>(mr) == nullptr) {
                     edge._tagResource = mr;
                 }
             }

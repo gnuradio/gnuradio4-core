@@ -7,6 +7,12 @@
 #include <gnuradio-4.0/SharedState.hpp>
 #include <gnuradio-4.0/thread/thread_pool.hpp>
 
+namespace gr {
+
+MirroredMemoryResource::~MirroredMemoryResource() = default;
+
+} // namespace gr
+
 namespace gr::message {
 
 std::atomic<std::size_t>& droppedMessageCount() noexcept {

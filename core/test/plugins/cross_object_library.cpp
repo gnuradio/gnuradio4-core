@@ -1,8 +1,13 @@
+#include <cstddef>
 #include <memory>
+#include <memory_resource>
+#include <new>
 #include <utility>
 
 #include <gnuradio-4.0/Block.hpp>
 #include <gnuradio-4.0/BlockRegistry.hpp>
+#include <gnuradio-4.0/CircularBuffer.hpp>
+#include <gnuradio-4.0/ComputeDomain.hpp>
 #include <gnuradio-4.0/SchedulerModel.hpp>
 
 #include "cross_object_probe.hpp"
@@ -55,5 +60,26 @@ const bool registeredScheduler [[maybe_unused]] = gr::globalSchedulerRegistry().
 std::unique_ptr<gr::SchedulerModel> makeMultiThreadedScheduler(gr::property_map parameters) { return std::make_unique<gr::SchedulerWrapper<gr::scheduler::Simple<gr::scheduler::ExecutionPolicy::multi_threaded>>>(std::move(parameters)); }
 
 const bool registeredMultiThreaded [[maybe_unused]] = gr::globalSchedulerRegistry().insert("test::cross_object_multi_threaded", "", makeMultiThreadedScheduler);
+
+// Stands for a device's memory, which the host may not touch: a ring gets 2n bytes of addresses and touches none of
+// them. The type is this object's own, and the provider this object registers hands it out.
+struct LibraryDeviceResource final : gr::MirroredMemoryResource {
+    void* do_allocate(std::size_t bytes, std::size_t) override { return ::operator new(2UZ * bytes); }
+    void  do_deallocate(void* pointer, std::size_t, std::size_t) override { ::operator delete(pointer); }
+    bool  do_is_equal(const std::pmr::memory_resource& other) const noexcept override { return this == &other; }
+
+    [[nodiscard]] std::size_t granularity() const noexcept override { return kCrossObjectDeviceGranularity; }
+    [[nodiscard]] bool        isHostAccessible() const noexcept override { return false; }
+};
+
+std::pmr::memory_resource* libraryDeviceProvider(const gr::ComputeDomain&, void*) {
+    static LibraryDeviceResource resource;
+    return &resource;
+}
+
+const bool registeredDeviceProvider [[maybe_unused]] = [] {
+    gr::ComputeRegistry::instance().register_provider(kCrossObjectDeviceDomain.backend, &libraryDeviceProvider);
+    return true;
+}();
 
 } // namespace gr::testing

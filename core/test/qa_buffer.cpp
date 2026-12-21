@@ -241,6 +241,83 @@ const boost::ut::suite DoubleMappedAllocatorTests = [] {
 };
 #endif
 
+#ifdef HAS_POSIX_MAP_INTERFACE
+// Stands for device memory. The ring gets 2n bytes of address space the host may not access, and the device reaches
+// the n bytes behind them through at(), which takes an address in either half.
+class DeviceMemoryResource final : public gr::MirroredMemoryResource {
+    std::byte*  _ringAddresses = nullptr;
+    std::byte*  _deviceMemory  = nullptr;
+    std::size_t _bytes         = 0UZ;
+
+    [[nodiscard]] void* do_allocate(std::size_t bytes, std::size_t) override {
+        _bytes         = bytes;
+        _ringAddresses = static_cast<std::byte*>(mmap(nullptr, 2UZ * bytes, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+        _deviceMemory  = static_cast<std::byte*>(mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+        if (_ringAddresses == MAP_FAILED || _deviceMemory == MAP_FAILED) {
+            throw std::bad_alloc();
+        }
+        return _ringAddresses;
+    }
+
+    void do_deallocate(void* pointer, std::size_t bytes, std::size_t) override {
+        munmap(pointer, 2UZ * bytes);
+        munmap(_deviceMemory, bytes);
+        _ringAddresses = nullptr;
+    }
+
+    [[nodiscard]] bool do_is_equal(const std::pmr::memory_resource& other) const noexcept override { return this == &other; }
+
+public:
+    [[nodiscard]] std::size_t granularity() const noexcept override { return 4UZ * static_cast<std::size_t>(getpagesize()); }
+    [[nodiscard]] bool        isHostAccessible() const noexcept override { return false; }
+    [[nodiscard]] bool        isAllocated() const noexcept { return _ringAddresses != nullptr; }
+
+    [[nodiscard]] std::int32_t& at(const std::int32_t* slot) const noexcept {
+        const std::size_t offset = static_cast<std::size_t>(reinterpret_cast<const std::byte*>(slot) - _ringAddresses) % _bytes;
+        return *reinterpret_cast<std::int32_t*>(_deviceMemory + offset);
+    }
+};
+
+const boost::ut::suite MirroredMemoryResourceTests = [] {
+    using namespace boost::ut;
+
+    "a ring on a resource that is not host-accessible hands out contiguous spans and touches no sample"_test = [] {
+        DeviceMemoryResource device;
+        {
+            gr::CircularBuffer<std::int32_t> buffer(1000UZ, std::pmr::polymorphic_allocator<std::int32_t>(&device));
+            expect(buffer.isMmapAllocated());
+            expect(ge(buffer.size(), 1000UZ));
+            expect(eq((buffer.size() * sizeof(std::int32_t)) % device.granularity(), 0UZ)) << "the ring's size follows the resource's granularity";
+
+            auto              writer = buffer.new_writer();
+            auto              reader = buffer.new_reader();
+            const std::size_t nChunk = buffer.size() * 3UZ / 4UZ; // the second and third chunk cross the ring's end
+            std::int32_t      nextWritten{0};
+            std::int32_t      nextRead{0};
+            for (std::size_t round = 0UZ; round < 3UZ; ++round) {
+                {
+                    auto out = writer.reserve(nChunk);
+                    expect(eq(out.size(), nChunk));
+                    for (std::size_t i = 0UZ; i < out.size(); ++i) {
+                        device.at(out.data() + i) = nextWritten++;
+                    }
+                    out.publish(nChunk);
+                }
+                auto in = reader.get(nChunk);
+                expect(eq(in.size(), nChunk));
+                bool inOrder = true;
+                for (std::size_t i = 0UZ; i < in.size(); ++i) {
+                    inOrder = inOrder && device.at(in.data() + i) == nextRead++;
+                }
+                expect(inOrder) << "the device reads each chunk in one piece at the span's addresses";
+                expect(in.consume(nChunk));
+            }
+        }
+        expect(!device.isAllocated()) << "the ring gives its memory back";
+    };
+};
+#endif
+
 template<typename Writer, std::size_t N>
 void writeVaryingChunkSizes(Writer& writer, std::size_t writerID, std::size_t& errors) {
     gr::thread_pool::thread::setThreadName(std::format("writer#{}", writerID));
