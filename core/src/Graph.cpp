@@ -96,6 +96,9 @@ std::pair<std::shared_ptr<BlockModel>, std::shared_ptr<BlockModel>> Graph::repla
         if (auto exchange = (*replacedPort)->checkHandlerExchange(**newPort); !exchange) {
             throw gr::exception(std::format("Block {} cannot replace {} in {}: {}", type, uniqueName, this->unique_name, exchange.error().message));
         }
+        if ((*replacedPort)->domain() != (*newPort)->domain()) {
+            throw gr::exception(std::format("Block {} cannot replace {} in {}: port {} is in domain {}, not {}", type, uniqueName, this->unique_name, (*newPort)->metaInfo.name, (*newPort)->domain(), (*replacedPort)->domain()));
+        }
         for (const PortPair& pair : pairs) {
             if ((pair.replacedPort == *replacedPort) != (pair.newPort == *newPort)) {
                 throw gr::exception(std::format("Block {} cannot replace {} in {}: two edges name one port on one block and two ports on the other", type, uniqueName, this->unique_name));

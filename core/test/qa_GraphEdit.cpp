@@ -120,6 +120,23 @@ struct Sink : gr::Block<Sink> {
     void processOne(float) { _nReceived++; }
 };
 
+// a source and a sink whose ports are in the GPU domain
+struct DeviceSource : gr::Block<DeviceSource> {
+    gr::PortOut<float, gr::GPU> out;
+
+    GR_MAKE_REFLECTABLE(DeviceSource, out);
+
+    [[nodiscard]] constexpr float processOne() const noexcept { return 1.0f; }
+};
+
+struct DeviceSink : gr::Block<DeviceSink> {
+    gr::PortIn<float, gr::GPU> in;
+
+    GR_MAKE_REFLECTABLE(DeviceSink, in);
+
+    void processOne(float) {}
+};
+
 // a stream block with one declared message output and one declared message input
 struct EventBlock : gr::Block<EventBlock> {
     gr::PortIn<float>  in;
@@ -714,6 +731,7 @@ void registerTestBlocks() {
         std::ignore = gr::globalBlockRegistry().insert<LimitedGain>();
         std::ignore = gr::globalBlockRegistry().insert<Source>();
         std::ignore = gr::globalBlockRegistry().insert<Sink>();
+        std::ignore = gr::globalBlockRegistry().insert<DeviceSink>();
         std::ignore = gr::globalBlockRegistry().insert<Ticker>();
         std::ignore = gr::globalBlockRegistry().insert<ConstructionCounter>();
         std::ignore = gr::globalBlockRegistry().insert<CountedTunable>();
@@ -2271,6 +2289,38 @@ const boost::ut::suite<"graph editing"> graphEditTests = [] {
         expect(eq(edgeBufferSizeFor(81920.0), kMinEdgeBufferSize)) << "the lower knee is the floor over the seconds, and the floor still answers it";
         expect(eq(edgeBufferSizeFor(81940.0), 2UZ * kMinEdgeBufferSize)) << "one sample past the knee the rate takes over";
         expect(eq(edgeBufferSizeFor(83886080.0), kMaxEdgeBufferSize)) << "the upper knee is the ceiling over the seconds";
+    };
+
+    "an output connects only to an input of its own domain, whichever way the edge is made"_test = [] {
+        gr::Graph flow;
+        auto&     deviceSource = flow.emplaceBlock<qa_edit::DeviceSource>();
+        auto&     deviceSink   = flow.emplaceBlock<qa_edit::DeviceSink>();
+        auto&     byName       = flow.emplaceBlock<qa_edit::Sink>(); // the call a graph file's connection makes
+        auto&     byEdit       = flow.emplaceBlock<qa_edit::Sink>();
+        expect(flow.connect<"out", "in">(deviceSource, deviceSink).has_value());
+        expect(flow.connect(deviceSource, gr::PortDefinition("out"), byName, gr::PortDefinition("in")).has_value());
+
+        expect(!flow.connectPendingEdges()) << "the edge into the host sink connected";
+        expect(fatal(eq(flow.edges().size(), 2UZ)));
+        expect(flow.edges()[0].state() == gr::Edge::EdgeState::Connected) << "the edge within the device domain did not connect";
+        expect(flow.edges()[1].state() == gr::Edge::EdgeState::IncompatiblePorts) << "the edge by port name into the host was not refused";
+        expect(deviceSink.in.isConnected()) << "the device sink does not read the device source";
+        expect(!byName.in.isConnected()) << "a host sink reads the device source's ring";
+
+        const auto emplaced = flow.emplaceEdge(deviceSource.unique_name, "out", byEdit.unique_name, "in", gr::undefined_size, 0, "edit");
+        expect(!emplaced.has_value()) << "an edge emplaced into the host was accepted";
+        expect(!byEdit.in.isConnected()) << "a host sink reads the device source's ring";
+
+#ifndef GR_TEST_WITHOUT_BLOCK_REGISTRY // replacement by name resolves the type through the registry
+        qa_edit::registerTestBlocks();
+        auto& hostSource = flow.emplaceBlock<qa_edit::Source>();
+        auto& hostSink   = flow.emplaceBlock<qa_edit::Sink>();
+        expect(flow.connect<"out", "in">(hostSource, hostSink).has_value());
+        expect(fatal(flow.connectPendingEdges())) << "the host edge did not connect";
+        const std::string refused = qa_edit::refusal([&] { std::ignore = flow.replaceBlock(hostSink.unique_name, gr::meta::type_name<qa_edit::DeviceSink>(), {}); });
+        expect(!refused.empty()) << "a device sink took over the host source's edge";
+        expect(hostSink.in.isConnected()) << "a refused replacement released the host sink's input";
+#endif
     };
 
     "a second edge into a taken stream input is refused and the refusal names both edges"_test = [] {

@@ -689,8 +689,8 @@ public:
 
     // Puts a new block of the given type in the place of the named block and returns the named block and the new one.
     // The new block's ports take over the edges and the buffers of the named block's ports: the samples and tags queued
-    // there stay queued, and every reader keeps its position. The new block needs a port of the same definition and
-    // type for each port that an edge names, and no span may be outstanding on those ports. A refused replacement
+    // there stay queued, and every reader keeps its position. The new block needs a port of the same definition, type
+    // and domain for each port that an edge names, and no span may be outstanding on those ports. A refused replacement
     // throws and leaves the graph as it was. A block whose port the graph exports cannot be replaced.
     std::pair<std::shared_ptr<BlockModel>, std::shared_ptr<BlockModel>> replaceBlock(std::string_view uniqueName, std::string_view type, const property_map& properties);
 
@@ -722,6 +722,9 @@ public:
 
         if (sourcePortRef.typeName() != destinationPortRef.typeName()) {
             return std::unexpected(Error(std::format("{}.{} can not be connected to {}.{} -- different types", sourceBlock, sourcePort, destinationBlock, destinationPort)));
+        }
+        if (sourcePortRef.domain() != destinationPortRef.domain()) {
+            return std::unexpected(Error(std::format("{}.{} can not be connected to {}.{} -- different domains {} and {}", sourceBlock, sourcePort, destinationBlock, destinationPort, sourcePortRef.domain(), destinationPortRef.domain())));
         }
 
         const bool        isArithmeticLike       = sourcePortRef.isArithmeticLikeValueType();
@@ -1025,7 +1028,10 @@ public:
         auto& sourcePort      = *srcPortResult.value();
         auto& destinationPort = *dstPortResult.value();
 
-        if (sourcePort.typeName() != destinationPort.typeName()) {
+        // a port's domain is the memory its block's work takes a span to be: host for CPU, device for GPU. The edge's
+        // compute domain chooses the ring's memory. Two ports of different domains connect only through a block that
+        // converts the data: each would take the ring's memory for a different kind
+        if (sourcePort.typeName() != destinationPort.typeName() || sourcePort.domain() != destinationPort.domain()) {
             edge._state = Edge::EdgeState::IncompatiblePorts;
         } else {
             // the source port may already carry readers wired by another graph — a subgraph's
