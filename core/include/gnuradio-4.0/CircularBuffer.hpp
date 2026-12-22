@@ -90,8 +90,9 @@ constexpr std::size_t round_up(std::size_t num_to_round, std::size_t multiple) n
  * resource only to an edge between two ports of another domain, such as PortIn<float, GPU>. One between two ports of the
  * CPU domain keeps its default. A resource that the edge itself names is used as named: the author of the graph keeps
  * host blocks off that edge, and core does not check them. The scheduler primes a feedback loop by writing default
- * samples on the host into the ring that closes it, and such a ring closes no loop. The resource serves rings only and
- * is not a general allocator. Examples are shared memory, huge pages and the memory of a device.
+ * samples on the host into the ring that closes it. When that ring is not host-accessible, the start fails with an
+ * error. The resource serves rings only and is not a general allocator. Examples are shared memory, huge pages and the
+ * memory of a device.
  *
  * The destructor is defined in the library gnuradio-shared-state, which emits the type information of the class once
  * for the whole program. A ring recognizes a resource that another shared object defines, a loaded plugin included.
@@ -873,6 +874,7 @@ public:
     [[nodiscard]] std::size_t n_writers() const { return gr::atomic_ref(_sharedBufferPtr->_writer_count).load_acquire(); }
     [[nodiscard]] std::size_t n_readers() const { return gr::atomic_ref(_sharedBufferPtr->_reader_count).load_acquire(); }
     [[nodiscard]] bool        isMmapAllocated() const noexcept { return _sharedBufferPtr->_isMmapAllocated; }
+    [[nodiscard]] bool        isHostAccessible() const noexcept { return _sharedBufferPtr->_isHostAccessible; }
     [[nodiscard]] const auto& claim_strategy() { return _sharedBufferPtr->_claimStrategy; }
     [[nodiscard]] const auto& wait_strategy() { return _sharedBufferPtr->_claimStrategy._wait_strategy; }
     [[nodiscard]] const auto& cursor_sequence() { return _sharedBufferPtr->_claimStrategy._publishCursor; }

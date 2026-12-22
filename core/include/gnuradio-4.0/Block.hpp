@@ -180,6 +180,7 @@ Error primePortNotIdleError(std::size_t portIdx, std::size_t nSamples, std::sour
 Error primePortIndexError(std::size_t portIdx, std::size_t nSamples, std::size_t nPorts, std::source_location loc);
 Error primePortUnexpectedError(std::size_t portIdx, std::size_t nSamples, std::source_location loc);
 Error primePortUnconnectedError(std::size_t portIdx, std::size_t nSamples, std::string_view portName, std::source_location loc);
+Error primePortNotHostAccessibleError(std::size_t portIdx, std::size_t nSamples, std::string_view portName, std::source_location loc);
 Error primePortSampleCountError(std::size_t portIdx, std::size_t nRequested, std::size_t nPublished, std::source_location loc);
 
 } // namespace detail
@@ -381,6 +382,11 @@ public:
 
             if (!port.isConnected()) {
                 result = std::unexpected(detail::primePortUnconnectedError(portIdx, nSamples, std::string_view(port.metaInfo.name), loc));
+                return;
+            }
+
+            if (!port.isHostAccessible()) { // the samples are written below, on the host
+                result = std::unexpected(detail::primePortNotHostAccessibleError(portIdx, nSamples, std::string_view(port.metaInfo.name), loc));
                 return;
             }
 

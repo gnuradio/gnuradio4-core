@@ -605,7 +605,7 @@ public:
      * @brief primes/injects dedicated number of samples into input port
      * @param portIdx port index [0, blockInputTypes().size()[
      * @param nSamples number of samples to be primed/injected
-     * @return number of samples actually primed (may be < count) or an Error.
+     * @return number of samples actually primed (may be < count) or an Error, such as for a buffer in memory that the host may not access.
      */
     [[nodiscard]] virtual std::expected<std::size_t, gr::Error> primeInputPort(std::size_t portIdx, std::size_t nSamples, std::source_location loc = std::source_location::current()) noexcept = 0;
 

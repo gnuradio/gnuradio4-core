@@ -186,6 +186,8 @@ Error primePortUnexpectedError(std::size_t portIdx, std::size_t nSamples, std::s
 
 Error primePortUnconnectedError(std::size_t portIdx, std::size_t nSamples, std::string_view portName, std::source_location loc) { return Error(std::format("primePort({}, {}) - port {} ({}) is not connected", portIdx, nSamples, portIdx, portName), loc); }
 
+Error primePortNotHostAccessibleError(std::size_t portIdx, std::size_t nSamples, std::string_view portName, std::source_location loc) { return Error(std::format("primePort({}, {}) - the buffer of port {} ({}) is in memory that the host may not access", portIdx, nSamples, portIdx, portName), loc); }
+
 Error primePortSampleCountError(std::size_t portIdx, std::size_t nRequested, std::size_t nPublished, std::source_location loc) { return Error(std::format("primePort({}, {}) - failed requested {} and got {} samples", portIdx, nRequested, nRequested, nPublished), loc); }
 
 } // namespace detail

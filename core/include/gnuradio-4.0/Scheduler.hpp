@@ -1628,23 +1628,10 @@ protected:
         });
     }
 
-    // connects the pending edges of the graph and of its transparent subgraphs and primes the feedback loops. The
-    // result lists the edges that did not connect: a port that does not exist, two ports of different types or
-    // domains, or a connection that the source port refused
+    // connects the pending edges of the graph and of its transparent subgraphs. The result lists the edges that did not
+    // connect: a port that does not exist, two ports of different types or domains, or a connection that the source port
+    // refused
     [[nodiscard]] std::vector<Edge> connectPendingEdges() {
-        auto primeFeedbackPorts = [&](const gr::Graph& graph) {
-            std::vector<graph::FeedbackLoop> feedbackLoops = gr::graph::detectFeedbackLoops(graph);
-            for (auto& loop : feedbackLoops) {
-                if (std::expected<std::size_t, Error> nPrimeSamples = gr::graph::calculateLoopPrimingSize(loop); nPrimeSamples) {
-                    if (auto ret = gr::graph::primeLoop(loop, nPrimeSamples.value()); !ret) {
-                        this->emitErrorMessage("connectPendingEdges()", std::format("failed to prime feedback loop: {}\nloop: {}", ret.error(), loop.edges));
-                    }
-                } else {
-                    this->emitErrorMessage("connectPendingEdges()", std::format("failed to prime feedback loop: {}\nloop: {}", nPrimeSamples.error(), loop.edges));
-                }
-            }
-        };
-
         _graph->connectPendingEdges();
         graph::forEachBlock<TransparentBlockGroup>(*_graph, [](auto& block) {
             if (block->blockCategory() == TransparentBlockGroup) {
@@ -1652,9 +1639,6 @@ protected:
                 graph->blockRef().connectPendingEdges();
             }
         });
-        // priming writes into the buffer of a connected edge. It runs once, after every transparent group's edges are
-        // connected, and the flattened graph holds each loop inside a group.
-        primeFeedbackPorts(gr::graph::flatten(*_graph)); // need to flatten graph due to potential loops from within the subgraph to blocks in the parents.
 
         std::vector<Edge> unconnected;
         graph::forEachEdge<TransparentBlockGroup>(*_graph, [&unconnected](const Edge& edge) {
@@ -1664,6 +1648,28 @@ protected:
             }
         });
         return unconnected;
+    }
+
+    // Writes the first samples of each feedback loop into the input that closes the loop. A start and a resume call it
+    // after every transparent group's edges are connected. The flattened graph holds each loop inside a group and each
+    // loop between a group and its parent. When a loop is not primed and its closing input has its buffer in memory that
+    // the host may not access, the result is an error, and the run ends. Any other loop that is not primed is reported on
+    // msgOut, and the run goes on.
+    [[nodiscard]] std::expected<void, Error> primeFeedbackLoops() {
+        for (const graph::FeedbackLoop& loop : gr::graph::detectFeedbackLoops(gr::graph::flatten(*_graph))) {
+            std::expected<std::size_t, Error> primed = gr::graph::calculateLoopPrimingSize(loop).and_then([&loop](std::size_t nSamples) { return gr::graph::primeLoop(loop, nSamples); });
+            if (primed.has_value()) {
+                continue;
+            }
+            Error       reason(std::format("failed to prime feedback loop: {}\nloop: {}", primed.error(), loop.edges));
+            const Edge& closingEdge  = loop.edges.back();
+            const auto  closingInput = closingEdge.destinationBlock()->dynamicInputPort(closingEdge.destinationPortDefinition());
+            if (closingInput.has_value() && !closingInput.value()->isHostAccessible()) {
+                return std::unexpected(std::move(reason));
+            }
+            this->emitErrorMessage("connectPendingEdges()", std::move(reason));
+        }
+        return {};
     }
 
     // A mandatory synchronous input that no edge feeds never receives a sample, and its block never runs. One
@@ -1977,6 +1983,11 @@ protected:
             Error reason = unconnectedEdgesError(unconnected);
             this->emitErrorMessage("start()", reason);
             failStart(std::move(reason));
+            return;
+        }
+        if (std::expected<void, Error> primed = primeFeedbackLoops(); !primed.has_value()) {
+            this->emitErrorMessage("start()", primed.error());
+            failStart(std::move(primed.error()));
             return;
         }
         reportInputsWithoutEdge();
@@ -2948,11 +2959,16 @@ protected:
             const std::vector<std::shared_ptr<BlockModel>> subSchedulers = requestSubSchedulerWorkQuiescence(true);
 
             on_scope_exit releaseQuiescence = [this, &subSchedulers] { releaseWorkQuiescenceAll(subSchedulers); };
-            // a resume that cannot connect an edge stops the blocks while no other worker is inside work()
+            // a resume that cannot connect an edge or prime a loop stops the blocks while no other worker is inside work()
             if (const std::vector<Edge> unconnected = connectPendingEdges(); !unconnected.empty()) {
                 Error reason = unconnectedEdgesError(unconnected);
                 this->emitErrorMessage("resume()", reason);
                 failStart(std::move(reason));
+                return;
+            }
+            if (std::expected<void, Error> primed = primeFeedbackLoops(); !primed.has_value()) {
+                this->emitErrorMessage("resume()", primed.error());
+                failStart(std::move(primed.error()));
                 return;
             }
             // the scheduler already reads RUNNING, so a worker past the quiescence would call a block whose settings

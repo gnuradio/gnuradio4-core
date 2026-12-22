@@ -1013,6 +1013,15 @@ public:
 
     [[nodiscard]] constexpr std::size_t bufferSize() const noexcept { return hasRings() ? _ioHandler->buffer().size() : kDefaultBufferSize; }
 
+    /// false when the stream ring is in memory that the host may not access
+    [[nodiscard]] constexpr bool isHostAccessible() const noexcept {
+        if constexpr (requires { _ioHandler->buffer().isHostAccessible(); }) {
+            return !hasRings() || _ioHandler->buffer().isHostAccessible();
+        } else {
+            return true;
+        }
+    }
+
     [[nodiscard]] std::any defaultValue() const noexcept { return default_value; }
 
     [[nodiscard]] bool setDefaultValue(const std::any& newDefault) {
@@ -1380,7 +1389,8 @@ private:
     // A wrapper compiled without the interface offers no handlers.
     struct GNURADIO_EXPORT HandlerAccess {
         virtual ~HandlerAccess();
-        [[nodiscard]] virtual Handlers handlers() noexcept = 0;
+        [[nodiscard]] virtual Handlers handlers() noexcept               = 0;
+        [[nodiscard]] virtual bool     isHostAccessible() const noexcept = 0; // of the ring that the stream handler holds
     };
 
     [[nodiscard]] Handlers handlers() noexcept {
@@ -1409,6 +1419,14 @@ private:
                     }};
             }
             return {};
+        }
+
+        [[nodiscard]] bool isHostAccessible() const noexcept override {
+            if constexpr (requires { _value.isHostAccessible(); }) {
+                return _value.isHostAccessible();
+            } else {
+                return true;
+            }
         }
 
         [[nodiscard]] InternalPortBuffers writerHandlerInternal() noexcept { return _value.writerHandlerInternal(); };
@@ -1578,6 +1596,12 @@ public:
     [[nodiscard]] std::size_t nReaders() const { return _accessor->nReaders(); }
     [[nodiscard]] std::size_t nWriters() const { return _accessor->nWriters(); }
     [[nodiscard]] std::size_t bufferSize() const { return _accessor->bufferSize(); }
+
+    /// false when the port's stream ring is in memory that the host may not access
+    [[nodiscard]] bool isHostAccessible() const noexcept {
+        const auto* access = dynamic_cast<const HandlerAccess*>(_accessor.get());
+        return access == nullptr || access->isHostAccessible();
+    }
 
     [[nodiscard]] std::expected<void, Error> disconnect() { return _accessor->disconnect(); }
 
