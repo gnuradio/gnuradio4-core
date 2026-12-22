@@ -335,6 +335,10 @@ domain, message ports included, does not take it and keeps the buffer's default.
 block that reaches device memory declares it on its ports, for example
 `gr::PortIn<float, gr::GPU>`. A resource named in `dataResource` is used as named, and
 the author of the graph keeps host blocks off that edge.
+The scheduler starts a feedback loop by writing its first samples on the host, into the
+buffer of one edge: the edge that leads back to the block of the loop that the search
+reaches first, usually the one added first to the graph. When that buffer is not
+host-accessible, the start fails with an error, and no block of the graph runs.
 A buffer on a host-accessible `gr::MirroredMemoryResource` copies no sample at its end
 when the sample type is trivially copyable. A buffer of any other type, such as
 `std::string` or `gr::Message`, copies at its end as on any other resource.

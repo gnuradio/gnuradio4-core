@@ -266,8 +266,20 @@ std::pmr::memory_resource* sharedRingProvider(const gr::ComputeDomain&, void*) {
     return &resource;
 }
 
-struct DeviceRingResource final : SharedRingResource {
+struct DeviceRingResource : SharedRingResource {
     [[nodiscard]] bool isHostAccessible() const noexcept override { return false; }
+};
+
+// address space that faults at any access of the host
+struct UntouchableRingResource final : DeviceRingResource {
+    void* do_allocate(std::size_t bytes, std::size_t) override {
+        void* addresses = mmap(nullptr, 2UZ * bytes, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (addresses == MAP_FAILED) {
+            throw std::bad_alloc();
+        }
+        return addresses;
+    }
+    void do_deallocate(void* addresses, std::size_t bytes, std::size_t) override { munmap(addresses, 2UZ * bytes); }
 };
 
 std::pmr::memory_resource* deviceRingProvider(const gr::ComputeDomain&, void*) {
@@ -334,6 +346,44 @@ struct DomainCopy : gr::Block<DomainCopy<TInputDomain, TOutputDomain>> {
     }
 };
 
+inline constexpr std::size_t kLoopSamples = 100UZ;
+
+// one of the two blocks of a loop on a device's domain. It passes the samples on and ends the run after kLoopSamples
+struct LoopStage : gr::Block<LoopStage> {
+    gr::PortIn<float, gr::GPU>  in;
+    gr::PortOut<float, gr::GPU> out;
+
+    GR_MAKE_REFLECTABLE(LoopStage, in, out);
+
+    std::size_t _passed = 0UZ;
+
+    gr::work::Status processBulk(std::span<const float> input, std::span<float> output) {
+        std::ranges::copy(input, output.begin());
+        _passed += input.size();
+        return _passed >= kLoopSamples ? gr::work::Status::DONE : gr::work::Status::OK;
+    }
+};
+
+struct LoopRun {
+    std::expected<void, gr::Error> result;
+    gr::lifecycle::State           state;
+    std::size_t                    nPassed;
+};
+
+[[nodiscard]] LoopRun runLoopOn(std::pmr::memory_resource& resource) {
+    gr::Graph                flow;
+    auto&                    first  = flow.emplaceBlock<LoopStage>();
+    auto&                    second = flow.emplaceBlock<LoopStage>();
+    const gr::EdgeParameters onResource{.dataResource = &resource};
+    expect(flow.connect<"out", "in">(first, second, onResource).has_value());
+    expect(flow.connect<"out", "in">(second, first, onResource).has_value());
+
+    gr::scheduler::Simple<> scheduler{};
+    expect(fatal(scheduler.exchange(std::move(flow)).has_value()));
+    std::expected<void, gr::Error> result = scheduler.runAndWait();
+    return {.result = std::move(result), .state = scheduler.state(), .nPassed = first._passed + second._passed};
+}
+
 } // namespace qa_compute_domain
 
 const suite<"ComputeDomain edge"> _edgeTests = [] {
@@ -390,6 +440,19 @@ const suite<"ComputeDomain edge"> _edgeTests = [] {
         std::vector<float> expected(kSamples);
         std::iota(expected.begin(), expected.end(), 0.0f);
         expect(sink->blockRef().samples == expected) << "every sample crosses the device blocks";
+    };
+
+    "a loop runs on a mirrored resource of the host, and its start fails on one the host may not access"_test = [] {
+        SharedRingResource shared;
+        const LoopRun      onHost = runLoopOn(shared);
+        expect(onHost.result.has_value());
+        expect(ge(onHost.nPassed, kLoopSamples)) << "the primed samples circulate";
+
+        UntouchableRingResource device;
+        const LoopRun           onDevice = runLoopOn(device);
+        expect(!onDevice.result.has_value()) << "the host cannot write the loop's first samples";
+        expect(onDevice.state == gr::lifecycle::State::ERROR);
+        expect(eq(onDevice.nPassed, 0UZ)) << "no block of the loop runs";
     };
 };
 #endif
