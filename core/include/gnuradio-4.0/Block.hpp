@@ -794,6 +794,7 @@ public:
 
     alignas(kCacheLine) std::shared_ptr<gr::Sequence> progress = std::make_shared<gr::Sequence>();
 
+    static constexpr bool kDisconnectOnDone = true;
     using ResamplingValue = std::conditional_t<ResamplingControl::kIsConst, const gr::Size_t, gr::Size_t>;
     using ResamplingLimit = Limits<Min<gr::Size_t{1U}>>;
     using ResamplingDoc   = Doc<"For each `input_chunk_size` input samples, `output_chunk_size` output samples are published (in>out: Decimate, in<out: Interpolate, in==out: No change)">;
@@ -802,7 +803,7 @@ public:
     A<ResamplingValue, ResamplingDoc, ResamplingLimit> output_chunk_size                                                         = ResamplingControl::kOutputChunkSize;
     using StrideValue                                                                                                            = std::conditional_t<StrideControl::kIsConst, const gr::Size_t, gr::Size_t>;
     A<StrideValue, Doc<"samples between data processing. <N for overlap, >N for skip, =0 for back-to-back.">> stride             = StrideControl::kStride;
-    A<bool, Doc<"If no downstream blocks, declare itself 'DONE' and disconnect from upstream blocks.">>       disconnect_on_done = true;
+    A<bool, Doc<"If no downstream blocks, declare itself 'DONE' and disconnect from upstream blocks.">>       disconnect_on_done = kDisconnectOnDone;
     A<std::string, Doc<"compute domain/IO thread pool name">>                                                 compute_domain     = gr::thread_pool::kDefaultIoPoolId;
 
     gr::Size_t strideCounter = 0UL; // leftover stride from previous calls
@@ -829,6 +830,16 @@ public:
 private:
     template<typename TBlock>
     friend settings::detail::DeclarationTable settings::detail::buildDeclarationTable();
+
+    static void describeFrameworkDefaults(property_map& metadata) {
+        metadata.emplace("input_chunk_size::default", ResamplingControl::kInputChunkSize);
+        metadata.emplace("output_chunk_size::default", ResamplingControl::kOutputChunkSize);
+        metadata.emplace("stride::default", StrideControl::kStride);
+        metadata.emplace("disconnect_on_done::default", kDisconnectOnDone);
+        metadata.emplace("compute_domain::default", gr::thread_pool::kDefaultIoPoolId);
+        metadata.emplace("name::default", gr::meta::type_name<Derived>());
+        // unique_name includes a process-local instance ID.
+    }
 
     static constexpr void validatePortCountDescriptors() {
         if constexpr (Derived::blockCategory == block::Category::NormalBlock && PortReflectable<Derived>) {

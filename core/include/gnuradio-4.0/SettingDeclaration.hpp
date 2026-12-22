@@ -799,6 +799,38 @@ consteval void refuseStatusSettingName() {
     static_assert(kMemberName.size() == 0UZ, "a member of struct Status takes the name of a setting of the block: a name is a setting or a status value, never both");
 }
 
+// An aggregate alone is insufficient: a member initializer can open a device.
+// Require constant-evaluable initialization by default. A Settings type can
+// explicitly promise independent, deterministic initialization (e.g. PMT maps)
+// or decline it, including when runtime and constant evaluation would differ.
+template<typename S>
+consteval bool independentDefaults() {
+    if constexpr (std::is_void_v<S> || !requires { S{}; }) {
+        return false;
+    } else if constexpr (requires { S::kReflectDefaults; }) {
+        return S::kReflectDefaults;
+    } else {
+        return std::is_aggregate_v<S> && requires {
+            typename std::bool_constant<([] {
+                [[maybe_unused]] S settings{};
+                return true;
+            }())>;
+        };
+    }
+}
+
+template<typename TBlock>
+void describeSettingDefaults(property_map& metadata) {
+    if constexpr (holdsSettingsStruct<TBlock>() && independentDefaults<typename SettingsStructOf<TBlock>::type>()) {
+        const typename TBlock::Settings defaults{};
+        forEachFlatMember<TBlock>([&]<typename Member>(Member) {
+            if constexpr (Member::kInStruct && !Member::kInStatus && reflectedMemberOf<TBlock, Member>().role == ReflectedMember::Role::setting) {
+                metadata.emplace(std::format("{}::default", Member::kName.view()), storedValue(undecorated(Member::inStruct(defaults))));
+            }
+        });
+    }
+}
+
 template<typename TBlock>
 [[nodiscard]] DeclarationTable buildDeclarationTable() {
     static_assert(!(isScheduledBlockGroup<TBlock>() && holdsStatusStruct<TBlock>()), "a scheduler declares no struct Status");
@@ -827,6 +859,8 @@ template<typename TBlock>
     if (!TBlock::description.empty()) {
         table.metadata.emplace("description", TBlock::description);
     }
+    TBlock::describeFrameworkDefaults(table.metadata);
+    describeSettingDefaults<TBlock>(table.metadata);
     TBlock::validatePortCountDescriptors();
     return table;
 }
