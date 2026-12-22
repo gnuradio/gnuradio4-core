@@ -146,23 +146,26 @@ void applySettings(const Settings& s) {
 
 ### Reflection and graph files
 
-`BlockModel::metaInformation() const` and `MyBlock::metaInformation()` read the same immutable
-declarations. They include the block description and setting annotations. No
-settings check or initialization is required. Keep the plugin loaded while borrowing this
-map. Use `get()` for held values, `writableMembers()` for write access and `check()` for validation.
+`BlockRegistry::describe(key)` and `PluginLoader::describeBlock(key)` expose the registered
+type's canonical name and immutable declaration map without constructing a block. Typed blocks
+and wrappers share these declarations through `typeDeclarations()`. They include the block
+description and setting annotations. Keep the implementation library loaded while borrowing
+the map. Use `get()` for held values, `writableMembers()` for write access and `check()` for validation.
 
-Inspection with `BlockSerializationFlags::StaticData` includes this map. Executable graph saves
-omit it. Loading an older graph ignores block metadata, including application annotations,
-and drops the obsolete layout parameter. Keep application state in a separate document.
+`metaInformation()` reads or modifies an instance's opaque application metadata. The graph reader
+preserves `meta_information` independently of executable settings, and the writer saves it when
+nonempty. Inspection with `BlockSerializationFlags::StaticData` includes the authoritative
+`type_declarations` separately. Executable saves omit generated declarations. The reader preserves
+legacy application metadata and drops the obsolete layout parameter.
 Port names, indexed endpoints, tag couplings, scheduler settings and exports retain their meaning.
 
 The `grinfo` JSON schema advances to 3. Visibility and UI category fields are gone.
 An empty collection keeps its actual name and reports `instantiated: false`.
 Sample bounds describe instantiated ports only.
 
-Plugin ABI 17 requires a coordinated rebuild of hosts, schedulers and block libraries.
+Plugin ABI 18 requires a coordinated rebuild of hosts, schedulers and block libraries.
 Remove drawing and visibility annotations from block definitions. Keep rendering and layout
-in the consumer. Replace writes to block metadata with declarations in the block source.
+in the consumer. Keep type declarations in the block source and application-authored metadata in the instance map.
 Use a clean plugin directory for each SDK. The loader checks the plugin interface and block
 and scheduler registration versions before calling their factories. Native library loading
 can execute static initializers before these checks. Registration initializers must therefore
