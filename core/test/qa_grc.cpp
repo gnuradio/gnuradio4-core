@@ -1640,6 +1640,7 @@ connections:
       layout_hint: top-left
       application_note: free text
       " private#key ": preserved
+      "[chain]": preserved
       description: forged
       chain: {mode: iq, ports: [0, 1], taps: true}
       paramaters:
