@@ -799,6 +799,46 @@ consteval void refuseStatusSettingName() {
     static_assert(kMemberName.size() == 0UZ, "a member of struct Status takes the name of a setting of the block: a name is a setting or a status value, never both");
 }
 
+// An opt-out also protects derived types from running an unsafe base initializer.
+template<typename S>
+consteval bool reflectsDefaults() {
+    if constexpr (!requires { S{}; }) {
+        return false;
+    } else if constexpr (requires { S::kReflectDefaults; }) {
+        return S::kReflectDefaults;
+    }
+    return true;
+}
+
+template<typename TBlock>
+void describeSettingDefaults(property_map& metadata) {
+    if constexpr (holdsSettingsStruct<TBlock>()) {
+        using S = typename SettingsStructOf<TBlock>::type;
+        std::optional<S> defaults;
+        if constexpr (reflectsDefaults<S>()) {
+            try {
+                defaults.emplace();
+            } catch (...) {
+                // Type information and runtime markers remain available.
+            }
+        }
+        forEachFlatMember<TBlock>([&]<typename Member>(Member) {
+            if constexpr (Member::kInStruct && !Member::kInStatus && reflectedMemberOf<TBlock, Member>().role == ReflectedMember::Role::setting) {
+                using RawType = std::remove_cvref_t<typename Member::Type>;
+                if constexpr (AnnotatedType<RawType>) {
+                    if constexpr (RawType::runtimeDefault()) {
+                        metadata.emplace(std::format("{}::runtime_default", Member::kName.view()), true);
+                        return;
+                    }
+                }
+                if (defaults) {
+                    metadata.emplace(std::format("{}::default", Member::kName.view()), storedValue(undecorated(Member::inStruct(*defaults))));
+                }
+            }
+        });
+    }
+}
+
 template<typename TBlock>
 [[nodiscard]] DeclarationTable buildDeclarationTable() {
     static_assert(!(isScheduledBlockGroup<TBlock>() && holdsStatusStruct<TBlock>()), "a scheduler declares no struct Status");
@@ -828,6 +868,7 @@ template<typename TBlock>
         table.metadata.emplace("description", TBlock::description);
     }
     TBlock::describeFrameworkDefaults(table.metadata);
+    describeSettingDefaults<TBlock>(table.metadata);
     return table;
 }
 

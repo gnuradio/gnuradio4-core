@@ -603,6 +603,7 @@ const boost::ut::suite<"GrInfo"> grInfoTests = [] {
         expect(block.output.contains("\"query\": \"LibraryDoubler\"")) << block.output;
         expect(block.output.contains("\"name\": \"extra_gain\"")) << block.output;
         expect(block.output.contains("\"initialValue\": 1")) << block.output;
+        expect(block.output.contains("\"default\": 1")) << "a number is a number, not a string" << block.output;
         expect(block.output.contains("\"unit\": \"dB\"")) << block.output;
         expect(block.output.contains("\"framework\": false")) << "a setting of the block's own" << block.output;
         expect(!block.output.contains(": null")) << "a field the framework holds nothing in is left out" << block.output;
@@ -840,7 +841,10 @@ const boost::ut::suite<"GrInfo"> grInfoTests = [] {
         const Result json = run({"block", "probe::Stage", "--json", "--plugin-dir", fromEnvironment("GR_TOOLS_TEST_DOC_PROBE_LIBRARY")}, Streams::standardOutput);
         expect(eq(json.exitCode, 0)) << json.output;
         expect(json.output.contains(std::format("\"initialValue\": \"{}\"", written))) << json.output;
-        expect(!json.output.contains(std::format("\"default\": \"{}\"", written))) << json.output;
+        expect(json.output.contains("\"runtimeDefault\": true")) << json.output;
+        expect(json.output.contains("\"initialValue\": \"system-selected\"")) << json.output;
+        expect(!json.output.contains("\"default\": \"system-selected\"")) << json.output;
+        expect(json.output.contains(std::format("\"default\": \"{}\"", written))) << json.output;
     };
 
     // The three type names make the slugs probe-stage, probe-stage and probe-stage-1: the suffix that sets the second

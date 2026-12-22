@@ -19,9 +19,10 @@ struct Stage : gr::Block<Stage> {
     gr::PortOut<float> out;
 
     struct Settings {
-        gr::Annotated<std::string, gr::Doc<"text shown as written">> label = "*literal* &lt;";
+        gr::Annotated<std::string, gr::Doc<"text shown as written">> label  = "*literal* &lt;";
+        gr::Annotated<std::string, gr::RuntimeDefault>               device = "system-selected";
 
-        GR_MAKE_REFLECTABLE(Settings, label);
+        GR_MAKE_REFLECTABLE(Settings, label, device);
     } settings;
 
     GR_MAKE_REFLECTABLE(Stage, in, out, settings);

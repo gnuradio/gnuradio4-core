@@ -49,6 +49,68 @@ struct Bounded : gr::Block<Bounded> {
     [[nodiscard]] constexpr float processOne(float x) const noexcept { return x; }
 };
 
+struct Device : gr::Block<Device> {
+    inline static int probes = 0;
+    struct Settings {
+        static constexpr bool kReflectDefaults = false;
+        int                   gain             = ++probes;
+        GR_MAKE_REFLECTABLE(Settings, gain);
+    } settings;
+    GR_MAKE_REFLECTABLE(Device, settings);
+};
+
+struct DefaultBase {
+    int gain = 7;
+    GR_MAKE_REFLECTABLE(DefaultBase, gain);
+};
+
+struct Inherited : gr::Block<Inherited> {
+    struct Settings : Device::Settings {
+        int reading = ++Device::probes;
+        GR_MAKE_REFLECTABLE(Settings, reading);
+    } settings;
+    GR_MAKE_REFLECTABLE(Inherited, settings);
+};
+
+struct Runtime : gr::Block<Runtime> {
+    inline static int initializations = 0;
+    struct Settings {
+        Settings() { ++initializations; }
+        gr::Annotated<std::string, gr::RuntimeDefault, gr::Doc<"device serial">> serial{};
+        int                                                                      gain = 42;
+        GR_MAKE_REFLECTABLE(Settings, serial, gain);
+    } settings;
+    GR_MAKE_REFLECTABLE(Runtime, settings);
+};
+
+struct Throws : gr::Block<Throws> {
+    struct Settings {
+        Settings() { throw std::runtime_error("no default"); }
+        int                                      gain = 8;
+        gr::Annotated<float, gr::RuntimeDefault> rate = 0.f;
+        GR_MAKE_REFLECTABLE(Settings, gain, rate);
+    } settings;
+    GR_MAKE_REFLECTABLE(Throws, settings);
+};
+
+struct Independent : gr::Block<Independent> {
+    struct Settings : DefaultBase {
+        const std::int64_t       offset  = -42;
+        std::uint64_t            count   = UINT64_MAX;
+        bool                     enabled = false;
+        std::string              text{};
+        std::complex<double>     value{1., -2.};
+        std::vector<float>       empty{};
+        property_map             data{{"key", 3}};
+        std::vector<std::string> labels{"first", "second"};
+        gr::Tensor<float>        weights{1.f, 2.f};
+        Value                    extra{3};
+        gr::meta::immutable<int> scaled = gain * 2;
+        GR_MAKE_REFLECTABLE(Settings, offset, count, enabled, text, value, empty, data, labels, weights, extra, scaled);
+    } settings;
+    GR_MAKE_REFLECTABLE(Independent, settings);
+};
+
 struct Mixer : gr::Block<Mixer> {
     using Description                   = gr::Doc<"a reflected block that declares its keys by annotations">;
     inline static int  constructions    = 0;
@@ -234,6 +296,48 @@ const boost::ut::suite<"describe"> _describe = [] {
     using namespace boost::ut;
     using namespace qa_setting_declaration;
 
+    "a runtime default suppresses only that member and the table initializes once"_test = [] {
+        const auto& meta = Runtime::typeDeclarations();
+        expect(meta.at("serial::runtime_default") == Value(true));
+        expect(!meta.contains("serial::default"));
+        expect(meta.at("serial::documentation") == Value("device serial"));
+        expect(!meta.contains("gain::runtime_default"));
+        expect(meta.at("gain::default") == Value(42));
+        expect(&meta == &Runtime::typeDeclarations());
+        expect(eq(Runtime::initializations, 1));
+    };
+
+    "settings defaults are automatic unless disabled or initialization fails"_test = [] {
+        const auto& device = Device::typeDeclarations();
+        expect(device.contains("gain::type") && !device.contains("gain::default"));
+        const auto& ordinary = Bounded::typeDeclarations();
+        expect(ordinary.at("cutoff::default") == Value(0.25f));
+        const auto& inherited = Inherited::typeDeclarations();
+        expect(inherited.contains("reading::type") && !inherited.contains("reading::default"));
+        expect(!inherited.contains("gain::default"));
+        expect(eq(Device::probes, 0));
+        expect(Exported::typeDeclarations().at("n_inputs::default") == Value(gr::Size_t{1}));
+        const auto& failed = Throws::typeDeclarations();
+        expect(failed.contains("gain::type") && !failed.contains("gain::default"));
+        expect(failed.contains("stride::default"));
+        expect(failed.at("rate::runtime_default") == Value(true));
+        expect(!Exported::typeDeclarations().contains("level::default"));
+        const auto& meta = Independent::typeDeclarations();
+        expect(meta.at("gain::default") == Value(7));
+        expect(meta.at("scaled::default") == Value(14));
+        expect(meta.at("weights::default") == Value(gr::Tensor<float>{1.f, 2.f}));
+        expect(meta.at("labels::default") == Value(std::vector<std::string>{"first", "second"}));
+        expect(meta.at("extra::default") == Value(3));
+        expect(meta.at("offset::default") == Value(std::int64_t{-42}));
+        expect(meta.at("offset::access") == Value("read_only"));
+        expect(meta.at("count::default") == Value(UINT64_MAX));
+        expect(meta.at("enabled::default") == Value(false));
+        expect(meta.at("text::default") == Value(""));
+        expect(meta.at("value::default") == Value(std::complex<double>{1., -2.}));
+        expect(meta.at("empty::default") == Value(std::vector<float>{}));
+        expect(meta.at("data::default") == Value(property_map{{"key", 3}}));
+    };
+
     "retained descriptions own the declarations after a definition is dropped"_test = [] {
         using Table = gr::settings::detail::DeclarationTable;
         static std::shared_ptr<const Table> current;
@@ -284,6 +388,11 @@ const boost::ut::suite<"describe"> _describe = [] {
             expect(eq(type->canonicalName, gr::meta::type_name<Mixer>()));
             expect(type->declarations.get() == &Mixer::typeDeclarations());
             expect(eq(metaText(*type->declarations, "sample_rate::documentation"), std::string("the input's rate")));
+            expect(type->declarations->at("sample_rate::default") == Value(1e6f));
+            expect(type->declarations->at("mode::default") == Value("automatic"));
+            expect(type->declarations->at("ppm::default") == Value(0.0));
+            expect(type->declarations->at("corner::default") == Value(std::vector<double>{0., 1.}));
+            expect(type->declarations->at("taps::default") == Value(std::vector<float>{1.f}));
             expect(type->declarations->at("input_chunk_size::default") == Value(gr::Size_t{1}));
             expect(type->declarations->at("disconnect_on_done::default") == Value(true));
             expect(!type->declarations->contains("unique_name::default"));
