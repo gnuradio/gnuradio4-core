@@ -45,7 +45,8 @@
 // passes the output's writers through the model to the input port.
 // The layout of `CircularBuffer`'s shared state crosses the boundary with the stream ring. The host asks a plugin's
 // port through virtual calls whether that ring is host-accessible and for the identity that tells one ring from another.
-#define GR_PLUGIN_CURRENT_ABI_VERSION 19
+// ABI 20 adds plugin declaration lookup and separates type declarations from instance metadata in BlockModel.
+#define GR_PLUGIN_CURRENT_ABI_VERSION 20
 
 namespace gr {
 

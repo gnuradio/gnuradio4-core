@@ -19,7 +19,7 @@ struct Stage : gr::Block<Stage> {
     gr::PortOut<float> out;
 
     struct Settings {
-        gr::Annotated<std::string, gr::Visible, gr::Doc<"text shown as written">> label = "*literal* &lt;";
+        gr::Annotated<std::string, gr::Doc<"text shown as written">> label = "*literal* &lt;";
 
         GR_MAKE_REFLECTABLE(Settings, label);
     } settings;

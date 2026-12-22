@@ -27,7 +27,7 @@ struct LibraryDoubler : gr::Block<LibraryDoubler> {
     gr::PortOut<float> out;
 
     struct Settings {
-        gr::Annotated<float, gr::Visible, gr::Doc<"applied on top of the doubling">, gr::Unit<"dB">, gr::Limits<gr::Over<0.f>, gr::Max<100.f>>> extra_gain = 1.0f;
+        gr::Annotated<float, gr::Doc<"applied on top of the doubling">, gr::Unit<"dB">, gr::Limits<gr::Over<0.f>, gr::Max<100.f>>> extra_gain = 1.0f;
 
         GR_MAKE_REFLECTABLE(Settings, extra_gain);
     } settings;

@@ -108,6 +108,7 @@ public:
     [[nodiscard]] std::set<std::string> writableMembers() const;
 
     [[nodiscard]] property_map metaInformation() const;
+    [[nodiscard]] property_map typeDeclarations() const;
 
     /// The names `RuntimeGraph::connect()` accepts for the block's ports. An element of a port collection is named
     /// `base#index`, such as `in#1`.

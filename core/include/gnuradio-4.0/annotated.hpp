@@ -68,11 +68,6 @@ static_assert(!UnitType<EmptyDoc>);
 static_assert(!Documentation<EmptyUnit>);
 
 /**
- * @brief Annotates field etc. that the entity is visible from a UI perspective.
- */
-struct Visible {};
-
-/**
  * @brief Annotates a setting the block takes only while the graph is stopped: its settings refuse a change of it while
  * the graph runs or is paused. A setting without it applies while the block runs.
  */
@@ -229,68 +224,6 @@ template<typename T>
 using is_incompleteFinalUpdatePolicy = std::bool_constant<IsIncompleteFinalUpdatePolicy<T>>;
 
 static_assert(is_incompleteFinalUpdatePolicy<IncompleteFinalUpdatePolicy<IncompleteFinalUpdateEnum::DROP>>::value);
-
-enum class UICategory {
-    None,        /// No UI contribution (default).
-    MenuBar,     /// Global app menu bar items (File/Edit/View…).
-    Toolbar,     /// Compact, frequently used actions/toggles.
-    StatusBar,   /// Always-visible, low-interaction status readouts.
-    Content,     /// Primary viewport output (plots/canvases/dashboards).
-    Panel,       /// Secondary panels (inspectors, settings, lists, logs).
-    Overlay,     /// Layered HUD over Content (cursors/markers/annotations).
-    ContextMenu, /// Right-click / long-press contextual popup menus.
-    Dialog,      /// Modal/semi-modal short workflows (export/config/confirm).
-    Notification /// Transient non-modal feedback (toast/banner).
-};
-
-} // namespace gr
-
-// Compile-time performance override; phased out with C++26 reflection.
-namespace gr::meta::detail {
-template<>
-struct EnumTraits<gr::UICategory> {
-    static constexpr std::array<std::pair<gr::UICategory, std::string_view>, 10> entries = {{
-        {gr::UICategory::None, "None"},
-        {gr::UICategory::MenuBar, "MenuBar"},
-        {gr::UICategory::Toolbar, "Toolbar"},
-        {gr::UICategory::StatusBar, "StatusBar"},
-        {gr::UICategory::Content, "Content"},
-        {gr::UICategory::Panel, "Panel"},
-        {gr::UICategory::Overlay, "Overlay"},
-        {gr::UICategory::ContextMenu, "ContextMenu"},
-        {gr::UICategory::Dialog, "Dialog"},
-        {gr::UICategory::Notification, "Notification"},
-    }};
-};
-} // namespace gr::meta::detail
-
-namespace gr {
-
-/**
- * @brief Annotates block, indicating that it is drawable and provides a  mandatory `void draw()` method.
- *
- * @tparam category_ ui category where it
- * @tparam toolkit_ specifies the applicable UI toolkit (e.g. 'console', 'ImGui', 'Qt', etc.)
- */
-template<UICategory category_, gr::meta::fixed_string toolkit_ = "">
-struct Drawable {
-    static constexpr UICategory             kCategory = category_;
-    static constexpr gr::meta::fixed_string kToolkit  = toolkit_;
-};
-
-template<typename T>
-concept IsDrawable = requires {
-    T::kCategory;
-    T::kToolkit;
-} && std::is_base_of_v<Drawable<T::kCategory, T::kToolkit>, T>;
-
-template<typename T>
-using is_drawable = std::bool_constant<IsDrawable<T>>;
-
-using NotDrawable = Drawable<UICategory::None, "">; // nomen-est-omen
-static_assert(is_drawable<NotDrawable>::value);
-static_assert(is_drawable<Drawable<UICategory::Content, "console">>::value);
-static_assert(!is_drawable<int>::value);
 
 /**
  * @brief Annotates templated block, indicating which port data types are supported.
@@ -821,8 +754,6 @@ public:
         using PhysicalUnit = typename gr::meta::typelist<Arguments...>::template find_or_default<is_unit, EmptyUnit>;
         return std::string_view{PhysicalUnit::value};
     }
-
-    inline static constexpr bool visible() noexcept { return gr::meta::typelist<Arguments...>::template contains<Visible>; }
 
     inline static constexpr bool stoppedOnly() noexcept { return gr::meta::typelist<Arguments...>::template contains<StoppedOnly>; }
 

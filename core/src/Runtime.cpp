@@ -383,6 +383,8 @@ std::expected<settings::Values, settings::Rejected> BlockHandle::get(std::span<c
 
 std::set<std::string> BlockHandle::writableMembers() const { return _model ? modelOf(_model)->writableMembers() : std::set<std::string>{}; }
 
+property_map BlockHandle::typeDeclarations() const { return _model ? modelOf(_model)->typeDeclarations() : property_map{}; }
+
 property_map BlockHandle::metaInformation() const { return _model ? modelOf(_model)->metaInformation() : property_map{}; }
 
 std::vector<std::string> BlockHandle::inputPortNames() const { return _model ? portNamesOf(*modelOf(_model), true) : std::vector<std::string>{}; }

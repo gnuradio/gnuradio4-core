@@ -7,6 +7,7 @@
 #include <expected>
 #include <format>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -15,6 +16,7 @@
 #include <vector>
 
 #include <gnuradio-4.0/Block.hpp>
+#include <gnuradio-4.0/BlockRegistry.hpp>
 #include <gnuradio-4.0/Scheduler.hpp>
 #include <gnuradio-4.0/SettingDeclaration.hpp>
 
@@ -48,17 +50,25 @@ struct Bounded : gr::Block<Bounded> {
 };
 
 struct Mixer : gr::Block<Mixer> {
-    using Description = gr::Doc<"a reflected block that declares its keys by annotations">;
+    using Description                   = gr::Doc<"a reflected block that declares its keys by annotations">;
+    inline static int  constructions    = 0;
+    inline static bool failConstruction = false;
+    explicit Mixer(gr::property_map params = {}) : Block(std::move(params)) {
+        ++constructions;
+        if (failConstruction) {
+            throw std::runtime_error("constructor unavailable");
+        }
+    }
 
     gr::PortIn<float>  in;
     gr::PortOut<float> out;
 
     struct Settings {
-        gr::Annotated<float, gr::Unit<"S/s">, gr::Doc<"the input's rate">, gr::Visible, gr::Limits<gr::Min<1.f>, gr::Max<1e7f>>> sample_rate = 1e6f;
-        double                                                                                                                   ppm         = 0.0;
-        Mode                                                                                                                     mode        = Mode::automatic;
-        std::vector<float>                                                                                                       taps        = {1.f};
-        std::array<double, 2UZ>                                                                                                  corner      = {0.0, 1.0};
+        gr::Annotated<float, gr::Unit<"S/s">, gr::Doc<"the input's rate">, gr::Limits<gr::Min<1.f>, gr::Max<1e7f>>> sample_rate = 1e6f;
+        double                                                                                                      ppm         = 0.0;
+        Mode                                                                                                        mode        = Mode::automatic;
+        std::vector<float>                                                                                          taps        = {1.f};
+        std::array<double, 2UZ>                                                                                     corner      = {0.0, 1.0};
 
         GR_MAKE_REFLECTABLE(Settings, sample_rate, ppm, mode, taps, corner);
     } settings;
@@ -106,12 +116,12 @@ struct StructTuner : gr::Block<StructTuner<T>> {
     gr::PortOut<T>             out;
 
     struct Settings {
-        gr::Annotated<float, gr::Unit<"S/s">, gr::Doc<"the input's rate">, gr::Visible, gr::Limits<gr::Min<1.f>, gr::Max<1e7f>>> sample_rate = 1e6f;
-        gr::Annotated<gr::Size_t, gr::PortCountFor<"inputs">, gr::StoppedOnly>                                                   n_inputs    = 1U;
-        Mode                                                                                                                     mode        = Mode::automatic;
-        std::vector<T>                                                                                                           taps        = {T{1}};
-        gr::Annotated<std::pmr::string>                                                                                          label       = std::pmr::string("tuner");
-        gr::Annotated<float>                                                                                                     level       = 0.f;
+        gr::Annotated<float, gr::Unit<"S/s">, gr::Doc<"the input's rate">, gr::Limits<gr::Min<1.f>, gr::Max<1e7f>>> sample_rate = 1e6f;
+        gr::Annotated<gr::Size_t, gr::PortCountFor<"inputs">, gr::StoppedOnly>                                      n_inputs    = 1U;
+        Mode                                                                                                        mode        = Mode::automatic;
+        std::vector<T>                                                                                              taps        = {T{1}};
+        gr::Annotated<std::pmr::string>                                                                             label       = std::pmr::string("tuner");
+        gr::Annotated<float>                                                                                        level       = 0.f;
 
         GR_MAKE_REFLECTABLE(Settings, sample_rate, n_inputs, mode, taps, label, level);
     } settings;
@@ -224,33 +234,96 @@ const boost::ut::suite<"describe"> _describe = [] {
     using namespace boost::ut;
     using namespace qa_setting_declaration;
 
-    "describe writes a reflected block's own description and an annotated member's fields"_test = [] {
-        Mixer mixer;
-        gr::settings::detail::describe(mixer);
-        const property_map& meta = mixer.meta_information.value;
+    "retained descriptions own the declarations after a definition is dropped"_test = [] {
+        using Table = gr::settings::detail::DeclarationTable;
+        static std::shared_ptr<const Table> current;
+        auto                                definition = std::make_shared<Table>();
+        definition->blockType                          = "temporary";
+        definition->metadata.emplace("description", "original");
+        current = std::move(definition);
+
+        gr::BlockRegistry registry;
+        const auto        factory  = [](property_map) -> std::unique_ptr<gr::BlockModel> { return {}; };
+        const auto        accessor = []() -> const std::shared_ptr<const Table>& { return current; };
+        expect(registry.insert("temporary", "", factory, accessor, GR_PLUGIN_CURRENT_ABI_VERSION));
+        auto retained = registry.describe("temporary");
+        current.reset();
+        expect(!registry.describe("temporary"));
+        expect(fatal(retained.has_value()));
+        expect(eq(retained->canonicalName, std::string("temporary")));
+        expect(retained->declarations->at("description") == Value("original"));
+    };
+
+    "registry merge keeps each accessor with the winning registration"_test = [] {
+        const auto        record = gr::makeBlockRegistration<Mixer, "=alias">([](property_map params) -> std::unique_ptr<gr::BlockModel> { return std::make_unique<gr::BlockWrapper<Mixer>>(std::move(params)); });
+        gr::BlockRegistry manual;
+        gr::BlockRegistry incoming;
+        expect(manual.insert(record.name, "", record.factory));
+        expect(gr::insertBlockFactory(incoming, record));
+        manual.merge(incoming);
+        gr::BlockRegistry moved(std::move(manual));
+        expect(!moved.describe(record.name));
+        auto saved = moved.takeEntries();
+        expect(moved.insert("alias", "", record.factory));
+        expect(!moved.describe("alias"));
+        moved.restoreEntries(std::move(saved), false);
+        const auto alias = moved.describe("alias");
+        expect(fatal(alias.has_value()));
+        expect(alias->declarations.get() == &Mixer::typeDeclarations());
+    };
+
+    "registry declarations do not require construction"_test = [] {
+        gr::BlockRegistry registry;
+        Mixer::constructions = 0;
+        {
+            Mixer::failConstruction   = true;
+            gr::on_scope_exit restore = [] { Mixer::failConstruction = false; };
+            expect(registry.insert<Mixer>("=documented"));
+            const auto type = registry.describe("documented");
+            expect(fatal(type.has_value()));
+            expect(eq(type->canonicalName, gr::meta::type_name<Mixer>()));
+            expect(type->declarations.get() == &Mixer::typeDeclarations());
+            expect(eq(metaText(*type->declarations, "sample_rate::documentation"), std::string("the input's rate")));
+            expect(type->declarations->at("input_chunk_size::default") == Value(gr::Size_t{1}));
+            expect(type->declarations->at("disconnect_on_done::default") == Value(true));
+            expect(!type->declarations->contains("unique_name::default"));
+            expect(eq(Mixer::constructions, 0));
+            expect(throws<std::runtime_error>([&] { std::ignore = registry.create("documented", {}); }));
+        }
+        const auto type = registry.describe("documented");
+        expect(fatal(type.has_value()));
+        auto first  = registry.create("documented", {});
+        auto second = registry.create("documented", {});
+        expect(eq(Mixer::constructions, 3));
+        expect(first->metaInformation().empty());
+        first->metaInformation()["description"] = std::string("application");
+        expect(second->metaInformation().empty());
+        expect(&first->typeDeclarations() == type->declarations.get());
+        expect(eq(metaText(*type->declarations, "description"), std::string(Mixer::description)));
+    };
+
+    "metadata includes a reflected block's own description and an annotated member's fields"_test = [] {
+        Mixer               mixer;
+        const property_map& meta = mixer.typeDeclarations();
         expect(!Mixer::description.empty());
         expect(eq(metaText(meta, "description"), std::string(Mixer::description)));
         expect(eq(metaText(meta, "sample_rate::unit"), std::string("S/s")));
         expect(eq(metaText(meta, "sample_rate::documentation"), std::string("the input's rate")));
-        expect(meta.contains("sample_rate::visible") && meta.at("sample_rate::visible") == Value(true));
-        expect(meta.contains("ppm::visible") == false) << "a member with no annotation exports none";
         expect(metaText(meta, "mode::enum_type").contains("Mode")) << metaText(meta, "mode::enum_type");
     };
 
-    "describe exports each update policy as declared, and every port key as topology"_test = [] {
-        Exported exported;
-        gr::settings::detail::describe(exported);
-        const property_map& meta = exported.meta_information.value;
+    "metadata includes each update policy as declared, and every port key as topology"_test = [] {
+        Exported            exported;
+        const property_map& meta = exported.typeDeclarations();
         expect(eq(metaText(meta, "stopped_key::update_policy"), std::string("stopped")));
         expect(eq(metaText(meta, "n_inputs::update_policy"), std::string("topology")));
         expect(eq(metaText(meta, "n_outputs::update_policy"), std::string("topology"))) << "a port key also declared Stopped";
         expect(!meta.contains("plain_key::update_policy"));
     };
 
-    "describe exports the port collections and the limits of a reflected port key"_test = [] {
-        Exported exported;
-        gr::settings::detail::describe(exported);
-        const property_map& meta = exported.meta_information.value;
+    "metadata includes the port collections and the limits of a reflected port key"_test = [] {
+        Exported            exported;
+        const property_map& meta = exported.typeDeclarations();
         expect(eq(metaText(meta, "n_inputs::port_count_for"), std::string("inputs")));
         expect(meta.contains("n_inputs::minimum") && meta.at("n_inputs::minimum") == Value(std::uint32_t{1}));
         expect(meta.contains("n_inputs::maximum") && meta.at("n_inputs::maximum") == Value(std::uint32_t{8}));
@@ -263,10 +336,9 @@ const boost::ut::suite<"describe"> _describe = [] {
         expect(!meta.contains("plain_key::port_count_for"));
     };
 
-    "describe exports each end of a key's predicates with whether it is excluded, the values of a OneOf and their text"_test = [] {
-        Bounded bounded;
-        gr::settings::detail::describe(bounded);
-        const property_map& meta = bounded.meta_information.value;
+    "metadata includes each end of a key's predicates with whether it is excluded, the values of a OneOf and their text"_test = [] {
+        Bounded             bounded;
+        const property_map& meta = bounded.typeDeclarations();
         expect(meta.contains("cutoff::minimum") && meta.at("cutoff::minimum") == Value(0.f));
         expect(meta.contains("cutoff::minimum_excluded") && meta.at("cutoff::minimum_excluded") == Value(true));
         expect(meta.contains("cutoff::maximum") && meta.at("cutoff::maximum") == Value(0.5f));
@@ -297,16 +369,14 @@ const boost::ut::suite<"describe"> _describe = [] {
         expect(!meta.contains("taper::minimum") && !meta.contains("taper::maximum"));
     };
 
-    "describe exports every key's type, a key that holds no value included"_test = [] {
-        Exported exported;
-        gr::settings::detail::describe(exported);
-        const property_map& meta = exported.meta_information.value;
+    "metadata includes every key's type, a key that holds no value included"_test = [] {
+        Exported            exported;
+        const property_map& meta = exported.typeDeclarations();
         expect(eq(metaText(meta, "plain_key::type"), std::string("float32")));
         expect(eq(metaText(meta, "sample_count::type"), std::string(sizeof(std::size_t) == 8UZ ? "uint64" : "uint32"))) << "a std::size_t member in the platform's width";
         Mixer mixer;
-        gr::settings::detail::describe(mixer);
-        expect(eq(metaText(mixer.meta_information.value, "taps::type"), std::string("float32_vector"))) << "a list of any length";
-        expect(eq(metaText(mixer.meta_information.value, "corner::type"), std::string("float64_vector[2]"))) << "a list of fixed length";
+        expect(eq(metaText(mixer.typeDeclarations(), "taps::type"), std::string("float32_vector"))) << "a list of any length";
+        expect(eq(metaText(mixer.typeDeclarations(), "corner::type"), std::string("float64_vector[2]"))) << "a list of fixed length";
     };
 
     "the generated documentation lists the struct's settings"_test = [] {

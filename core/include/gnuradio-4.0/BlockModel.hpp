@@ -93,11 +93,9 @@ struct Edge {
     ComputeDomain              _domain       = ComputeDomain::host();
     std::string                _domainStr; // owns the string that _domain.backend may point into
 
-    std::shared_ptr<property_map> _uiConstraints{std::make_shared<property_map>()}; // used to store UI and other non-dsp related meta-information
-
     Edge() = delete;
 
-    Edge(const Edge& other) : _sourceBlock(other._sourceBlock), _destinationBlock(other._destinationBlock), _sourcePortDefinition(other._sourcePortDefinition), _destinationPortDefinition(other._destinationPortDefinition), _state(other._state), _actualBufferSize(other._actualBufferSize), _edgeType(other._edgeType), _minBufferSize(other._minBufferSize), _weight(other._weight), _name(other._name), _dataResource(other._dataResource), _tagResource(other._tagResource), _domain(other._domain), _domainStr(other._domainStr), _uiConstraints(other._uiConstraints) {
+    Edge(const Edge& other) : _sourceBlock(other._sourceBlock), _destinationBlock(other._destinationBlock), _sourcePortDefinition(other._sourcePortDefinition), _destinationPortDefinition(other._destinationPortDefinition), _state(other._state), _actualBufferSize(other._actualBufferSize), _edgeType(other._edgeType), _minBufferSize(other._minBufferSize), _weight(other._weight), _name(other._name), _dataResource(other._dataResource), _tagResource(other._tagResource), _domain(other._domain), _domainStr(other._domainStr) {
         if (!_domainStr.empty()) {
             _domain = ComputeDomain::parse(_domainStr); // re-parse so string_views point into our _domainStr
         }
@@ -142,16 +140,13 @@ struct Edge {
     constexpr void setWeight(std::int32_t weight) { _weight = weight; }
     constexpr void setName(std::string name) { _name = std::move(name); }
 
-    constexpr std::size_t             bufferSize() const { return _actualBufferSize; }
-    [[nodiscard]] std::size_t         nReaders() const;
-    [[nodiscard]] std::size_t         nWriters() const;
-    constexpr PortType                edgeType() const { return _edgeType; }
-    [[nodiscard]] property_map&       uiConstraints() noexcept { return *_uiConstraints; }
-    [[nodiscard]] const property_map& uiConstraints() const { return *_uiConstraints; }
-
-    [[nodiscard]] bool hasSameSourcePort(const Edge& other) const;
-    [[nodiscard]] bool hasSameInput(const Edge& other, PortType type) const;
-    [[nodiscard]] bool hasSameStreamInput(const Edge& other) const { return hasSameInput(other, PortType::STREAM); }
+    constexpr std::size_t     bufferSize() const { return _actualBufferSize; }
+    [[nodiscard]] std::size_t nReaders() const;
+    [[nodiscard]] std::size_t nWriters() const;
+    constexpr PortType        edgeType() const { return _edgeType; }
+    [[nodiscard]] bool        hasSameSourcePort(const Edge& other) const;
+    [[nodiscard]] bool        hasSameInput(const Edge& other, PortType type) const;
+    [[nodiscard]] bool        hasSameStreamInput(const Edge& other) const { return hasSameInput(other, PortType::STREAM); }
 
     bool operator==(const Edge& other) const noexcept {
         return sourceBlock() == other.sourceBlock()                                                       //
@@ -265,8 +260,8 @@ protected:
             const std::string_view base(name.begin(), separatorIt);
             const std::string_view indexString(separatorIt + 1, name.end());
             std::size_t            index = -1UZ;
-            auto [_, ec]                 = std::from_chars(indexString.data(), indexString.data() + indexString.size(), index);
-            if (ec != std::errc()) {
+            auto [end, ec]               = std::from_chars(indexString.data(), indexString.data() + indexString.size(), index);
+            if (ec != std::errc() || end != indexString.data() + indexString.size()) {
                 return std::unexpected(Error(std::format("dynamicPortFromName([{}]) - Invalid index {} specified, needs to be an integer", what.size(), indexString), location));
             }
 
@@ -476,18 +471,12 @@ public:
      */
     virtual std::expected<settings::Values, settings::Rejected> setName(std::string name) noexcept = 0;
 
-    /**
-     * @brief used to store static non-graph-processing information like Annotated<> info etc.
-     */
-    [[nodiscard]] virtual property_map& metaInformation() noexcept = 0;
+    /// Immutable declarations of the loaded implementation. Copy before releasing the plugin.
+    [[nodiscard]] virtual const property_map& typeDeclarations() const = 0;
 
+    /// Opaque application data. Applications synchronize access to this map.
+    [[nodiscard]] virtual property_map&       metaInformation()       = 0;
     [[nodiscard]] virtual const property_map& metaInformation() const = 0;
-
-    /**
-     * @brief used to store non-graph-processing information like UI block position etc.
-     * N.B. a host writes it with set("ui_constraints", ...), which keeps it in force and saves it
-     */
-    [[nodiscard]] virtual const property_map& uiConstraints() const = 0;
 
     /**
      * @brief process-wide unique name
@@ -518,8 +507,6 @@ public:
     // falls back to REQUESTED_STOP for custom work(), invoking its stop hook.
     // Scheduler forwarding must honor the shared deadline when taking guards.
     virtual void requestFinish(std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::time_point::max()) = 0;
-
-    [[nodiscard]] virtual work::Status draw(const property_map& config = {}) = 0;
 
     [[nodiscard]] virtual block::Category blockCategory() const { return block::Category::NormalBlock; }
 
@@ -554,8 +541,6 @@ private:
     }
 
 public:
-    [[nodiscard]] virtual UICategory uiCategory() const { return UICategory::None; }
-
     // port and sample information
     /**
      * @brief returns the input_chunk_size to output_chunk_size ratio for the block
@@ -696,13 +681,14 @@ using namespace std::string_view_literals;
 using namespace std::string_literals;
 
 // Serialization block fields for which we don't use reflection
-constexpr auto BLOCK_ID               = "id"sv;
-constexpr auto BLOCK_NAME             = "name"sv;
-constexpr auto BLOCK_UNIQUE_NAME      = "unique_name"sv;
-constexpr auto BLOCK_META_INFORMATION = "meta_information"sv;
-constexpr auto BLOCK_PARAMETERS       = "parameters"sv;
-constexpr auto BLOCK_CATEGORY         = "block_category"sv;
-constexpr auto BLOCK_TAG_COUPLINGS    = "tag_couplings"sv;
+constexpr auto BLOCK_ID                = "id"sv;
+constexpr auto BLOCK_NAME              = "name"sv;
+constexpr auto BLOCK_UNIQUE_NAME       = "unique_name"sv;
+constexpr auto BLOCK_META_INFORMATION  = "meta_information"sv;
+constexpr auto BLOCK_TYPE_DECLARATIONS = "type_declarations"sv;
+constexpr auto BLOCK_PARAMETERS        = "parameters"sv;
+constexpr auto BLOCK_CATEGORY          = "block_category"sv;
+constexpr auto BLOCK_TAG_COUPLINGS     = "tag_couplings"sv;
 
 constexpr auto BLOCK_INPUT_PORTS  = "input_ports"sv;
 constexpr auto BLOCK_OUTPUT_PORTS = "output_ports"sv;
@@ -910,16 +896,7 @@ public:
         }
     }
 
-    constexpr work::Status draw(const property_map& config = {}) override {
-        if constexpr (requires { blockRef().draw(config); }) {
-            return blockRef().draw(config);
-        }
-        return work::Status::ERROR;
-    }
-
     [[nodiscard]] block::Category blockCategory() const override { return T::blockCategory; }
-
-    [[nodiscard]] UICategory uiCategory() const override { return T::DrawableControl::kCategory; }
 
     [[nodiscard]] gr::Ratio  resamplingRatio() const noexcept override { return {static_cast<std::int32_t>(blockRef().input_chunk_size), static_cast<std::int32_t>(blockRef().output_chunk_size)}; }
     [[nodiscard]] gr::Size_t stride() const noexcept override { return blockRef().stride; }
@@ -1008,9 +985,9 @@ public:
     [[nodiscard]] std::expected<void, Error> changeStateTo(lifecycle::State newState) noexcept override { return blockRef().changeStateTo(newState); }
     [[nodiscard]] lifecycle::State           state() const noexcept override { return blockRef().state(); }
     [[nodiscard]] std::string_view           name() const override { return blockRef().name; }
-    [[nodiscard]] property_map&              metaInformation() noexcept override { return blockRef().meta_information; } // TODO: to be removed (read-only)
-    [[nodiscard]] const property_map&        metaInformation() const override { return blockRef().meta_information; }
-    [[nodiscard]] const property_map&        uiConstraints() const override { return blockRef().ui_constraints; }
+    [[nodiscard]] const property_map&        typeDeclarations() const override { return T::typeDeclarations(); }
+    [[nodiscard]] property_map&              metaInformation() override { return blockRef().metaInformation(); }
+    [[nodiscard]] const property_map&        metaInformation() const override { return blockRef().metaInformation(); }
     [[nodiscard]] std::string_view           uniqueName() const override { return blockRef().unique_name; }
     [[nodiscard]] void*                      raw() override { return std::addressof(blockRef()); }
 

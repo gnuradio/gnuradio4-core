@@ -27,6 +27,8 @@ public:
 
     virtual std::vector<std::string>            availableSchedulers() const                                           = 0;
     virtual std::unique_ptr<gr::SchedulerModel> createScheduler(std::string_view name, const gr::property_map& param) = 0;
+
+    virtual std::optional<gr::RegisteredTypeDescription> describeBlock(std::string_view name) const = 0;
 };
 
 namespace gr {
@@ -46,6 +48,8 @@ public:
 
     std::vector<std::string>            availableSchedulers() const override { return schedulerRegistry.keys(); }
     std::unique_ptr<gr::SchedulerModel> createScheduler(std::string_view name, const property_map& params) override { return schedulerRegistry.create(name, params); }
+
+    std::optional<RegisteredTypeDescription> describeBlock(std::string_view name) const override { return registry.describe(name); }
 
     operator gr::BlockRegistry&() { return registry; }
     operator gr::SchedulerRegistry&() { return schedulerRegistry; }

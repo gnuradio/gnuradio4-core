@@ -37,7 +37,14 @@ struct Refused;
 
 namespace gr::settings {
 
+// These templates hold function pointers into their defining module. ELF
+// GNU-unique symbols can otherwise coalesce even across RTLD_LOCAL plugins,
+// including a refused plugin compiled with an incompatible declaration layout.
+#if defined(__GNUC__) && !defined(_WIN32) && !defined(__CYGWIN__)
+namespace [[gnu::visibility("hidden")]] detail {
+#else
 namespace detail {
+#endif
 
 // a caller writes a read-write key; nothing writes a fixed key, a `const` or immutable member, and a read returns its
 // field; a reported key is a member of the block's `Status`, and a read returns the value the block published or the
@@ -81,7 +88,6 @@ struct Declaration {
     bool        annotated = false;
     std::string unit{};
     std::string documentation{};
-    bool        visible = false;
     std::string enumType{};
 
     FieldAddress fieldAddress    = nullptr;
@@ -116,7 +122,7 @@ struct DeclarationTable {
     std::vector<std::string>                             portCollections{};   // the block's dynamic port collections
     std::map<std::string, CollectionResize, std::less<>> collectionResizes{}; // each reflected collection's resize, by name
     std::map<std::string, CollectionSize, std::less<>>   collectionSizes{};   // each reflected collection's size, by name
-    property_map                                         keyMetadata{};       // the `<key>::<field>` metadata of every key, the same for each block of the type
+    property_map                                         metadata{};          // immutable block and setting declarations
 
     // the declaration of `key`, or null; allocates nothing
     [[nodiscard]] const Declaration* find(std::string_view key) const noexcept;
@@ -130,9 +136,8 @@ inline constexpr std::string_view kNotificationLevelKey = "notification_level";
 // the reason the declaration's limits or list of values refuse a value `convert` returned, or nothing
 [[nodiscard]] std::optional<std::string> refuseByLimits(const Declaration& declaration, const pmt::Value& converted);
 
-// checks the table and formats its `keyMetadata`; a scheduler's table gains the notification level
+// checks the table and formats its `metadata`; a scheduler's table gains the notification level
 void finishDeclarationTable(DeclarationTable& table);
-void writeMetadata(const DeclarationTable& table, std::string_view blockDescription, property_map& metaInformation);
 
 template<typename T>
 struct FieldValue {
@@ -607,7 +612,6 @@ void declareMember(Declaration& declaration) {
         declaration.annotated     = true;
         declaration.documentation = std::string(RawType::documentation());
         declaration.unit          = std::string(RawType::unit());
-        declaration.visible       = RawType::visible();
         declaration.stoppedOnly   = RawType::stoppedOnly();
         for (std::string_view collection : RawType::portCountFor()) {
             declaration.portCollections.emplace_back(collection);
@@ -820,25 +824,23 @@ template<typename TBlock>
     table.hasCheckHook       = CheckTakesSettingsStruct<TBlock>;
     table.applyTakesSettings = ApplyTakesSettings<TBlock> || ApplyTakesSettingsAndOld<TBlock> || AppliesSchedulerSettings<TBlock>;
     table.hasApplyHook       = table.applyTakesSettings || AppliesToMembers<TBlock>;
+    if (!TBlock::description.empty()) {
+        table.metadata.emplace("description", TBlock::description);
+    }
+    TBlock::describeFrameworkDefaults(table.metadata);
     return table;
-}
-
-template<typename TBlock>
-[[nodiscard]] property_map& metaInformationOf(TBlock& block) {
-    return block.meta_information.value;
 }
 
 // the declarations of TBlock, built at the first call and kept to the program's end
 template<typename TBlock>
-[[nodiscard]] const DeclarationTable& declarationTable() {
-    static const DeclarationTable table = detail::buildDeclarationTable<TBlock>();
+[[nodiscard]] const std::shared_ptr<const DeclarationTable>& sharedDeclarationTable() {
+    static const auto table = std::make_shared<const DeclarationTable>(detail::buildDeclarationTable<TBlock>());
     return table;
 }
 
-// writes the block's metadata keys from the type's table; checks nothing and calls no block hook
 template<typename TBlock>
-void describe(TBlock& block) {
-    detail::writeMetadata(declarationTable<TBlock>(), detail::undecorated(block.description), detail::metaInformationOf(block));
+[[nodiscard]] const DeclarationTable& declarationTable() {
+    return *sharedDeclarationTable<TBlock>();
 }
 } // namespace detail
 

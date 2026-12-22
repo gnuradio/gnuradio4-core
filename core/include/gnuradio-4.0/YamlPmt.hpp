@@ -251,7 +251,7 @@ void serialize(std::ostream& os, const pmt::Value& var, int level, std::span<con
             for (const auto* entry : entries) {
                 const auto& [key, val] = *entry;
                 indent(os, level + 1);
-                if (key.contains(':') || !std::ranges::all_of(key, ::isprint)) {
+                if (key.empty() || key.starts_with('-') || std::isspace(static_cast<unsigned char>(key.front())) || std::isspace(static_cast<unsigned char>(key.back())) || key.find_first_of(":#[]{}\"'\\") != std::string::npos || !std::ranges::all_of(key, [](unsigned char c) { return std::isprint(c); })) {
                     os << std::format("\"{}\": ", escapeString(key, true));
                 } else {
                     os << key << ": ";
