@@ -73,6 +73,9 @@ static_assert(!Documentation<EmptyUnit>);
  */
 struct StoppedOnly {};
 
+/// The block determines this setting at runtime. Its initializer still runs during discovery.
+struct RuntimeDefault {};
+
 /**
  * @brief Annotates an integer setting as the port count of one or more dynamic port collections of its block.
  *
@@ -754,6 +757,8 @@ public:
         using PhysicalUnit = typename gr::meta::typelist<Arguments...>::template find_or_default<is_unit, EmptyUnit>;
         return std::string_view{PhysicalUnit::value};
     }
+
+    inline static constexpr bool runtimeDefault() noexcept { return gr::meta::typelist<Arguments...>::template contains<RuntimeDefault>; }
 
     inline static constexpr bool stoppedOnly() noexcept { return gr::meta::typelist<Arguments...>::template contains<StoppedOnly>; }
 

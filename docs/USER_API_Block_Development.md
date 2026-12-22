@@ -162,6 +162,33 @@ the live block. A missing default alone says nothing about whether the key is re
 Framework defaults include chunk sizes and stride. Instance identifiers such as
 `unique_name` and reported status have no declared defaults.
 
+Core constructs one temporary `Settings` object when it first builds the type's
+declaration table. Keep all initializers deterministic and free of external side
+effects. Local allocation is fine. Move device access, environment lookups, clock
+reads and other runtime work into the block constructor, `start()` or `applySettings()`.
+
+```cpp
+struct Settings {
+    float gain = 1.f;
+    std::vector<std::string> labels{"left", "right"};
+    gr::Annotated<std::string, gr::RuntimeDefault, gr::Doc<"device serial">> serial{};
+
+    GR_MAKE_REFLECTABLE(Settings, gain, labels, serial);
+} settings;
+```
+
+Here the catalog publishes `gain::default`, `labels::default` and
+`serial::runtime_default = true`. The empty string is a sentinel, so the catalog
+omits `serial::default`. Use the same annotation when the effective value depends
+on another setting or the input. The initializer still runs. The annotation has
+no effect on validation, explicit overrides or the block's live values.
+
+If a struct cannot safely run its initializers during discovery, declare
+`static constexpr bool kReflectDefaults = false;` inside `Settings`. Derived
+settings inherit the opt-out. If initialization is disabled, unavailable or throws,
+core still publishes annotations, runtime markers and framework defaults. Discovery
+runs in the caller's process and cannot contain a crash or a hang.
+
 #### Graph compatibility
 
 `BlockHandle::metaInformation()` returns a copy of the instance's opaque application
@@ -182,7 +209,8 @@ reject unknown settings. Put application data under `meta_information`.
 declaration accessor is available. Other factories require an instance. Detailed
 reports construct an instance with no arguments to inspect its ports, tag couplings
 and initial values. JSON schema 3 uses `initialValue` for that observation and reserves
-`default` for independently declared defaults. It omits visibility and UI category
+`default` for independently declared defaults. A setting marked `runtimeDefault`
+can have an observed `initialValue` but has no `default`. The report omits visibility and UI category
 fields. An empty collection keeps its name and reports `instantiated: false`.
 Sample bounds describe instantiated ports only.
 

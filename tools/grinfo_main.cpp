@@ -116,8 +116,9 @@ Block listing uses registered declarations where available and otherwise
 constructs an instance. Detailed reports construct an instance to observe
 initial values and instantiated ports. In JSON, "initialValue" records that
 observation and "default" appears only for an independently declared default.
-The file a key came from is determined by the dynamic linker from its registered
-declarations or instance type information.
+"runtimeDefault" marks a setting whose value is determined at runtime.
+The dynamic linker identifies the file a key came from using its registered
+module address or instance type information.
 
 --json, --markdown and --html each select one form of the report, and a
 command line that selects two is refused.
@@ -571,6 +572,7 @@ struct Setting {
     std::string                   name;
     std::string                   type;
     std::optional<gr::pmt::Value> initialValue;
+    bool                          runtimeDefault = false;
     std::optional<gr::pmt::Value> declaredDefault;
     std::string                   unit;
     std::string                   documentation;
@@ -741,7 +743,8 @@ void collectSettings(const gr::BlockModel& block, std::vector<Setting>& into) {
     }
     for (const std::string& name : names) {
         Setting setting;
-        setting.name = name;
+        setting.name           = name;
+        setting.runtimeDefault = meta.contains(name + "::runtime_default");
         if (const auto declared = meta.find(name + "::default"); declared != meta.end()) {
             setting.declaredDefault = declared->second;
         }
@@ -1491,6 +1494,10 @@ void writeSetting(JsonWriter& json, const Setting& setting) {
     if (setting.declaredDefault.has_value()) {
         json.key("default");
         writeValue(json, *setting.declaredDefault);
+    }
+    if (setting.runtimeDefault) {
+        json.key("runtimeDefault");
+        json.boolean(true);
     }
     if (setting.initialValue.has_value()) {
         json.key("initialValue");
