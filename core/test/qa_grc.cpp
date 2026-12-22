@@ -453,26 +453,29 @@ const boost::ut::suite<"GRC round trip"> grcTests = [] {
 )yaml";
         const auto original = gr::loadGrc(oldLoader, legacy);
         const auto saved    = gr::saveGrc(oldLoader, *original);
-        expect(!saved.contains("meta_information") && !saved.contains("ui_constraints"));
-        const auto& implementation = onlyBlock(*original).metaInformation();
-        expect(implementation == RecordingSink::metaInformation());
+        expect(saved.contains("meta_information") && !saved.contains("ui_constraints"));
+        const auto& implementation = onlyBlock(*original).typeDeclarations();
+        expect(implementation == RecordingSink::typeDeclarations());
         expect(!implementation.contains("bogus::type") && !implementation.contains("gain::access"));
 
         const auto  current = gr::loadGrc(currentLoader, saved);
-        const auto& meta    = onlyBlock(*current).metaInformation();
-        expect(meta.at("gr:port_schema") == Scale::metaInformation().at("gr:port_schema"));
+        const auto& meta    = onlyBlock(*current).typeDeclarations();
+        expect(meta.at("gr:port_schema") == Scale::typeDeclarations().at("gr:port_schema"));
         expect(!meta.contains("application"));
+        expect(onlyBlock(*current).metaInformation() == onlyBlock(*original).metaInformation());
+        expect(onlyBlock(*current).writableMembers().contains("gain"));
         const auto forged = gr::loadGrc(currentLoader, legacy);
-        expect(onlyBlock(*forged).metaInformation() == meta);
+        expect(onlyBlock(*forged).typeDeclarations() == meta);
 
         const auto  ambiguous = gr::loadGrc(ambiguousLoader, legacy);
-        const auto& omitted   = onlyBlock(*ambiguous).metaInformation();
+        const auto& omitted   = onlyBlock(*ambiguous).typeDeclarations();
         expect(!omitted.contains("gr:port_schema"));
         expect(!omitted.contains("application"));
-        expect(!gr::saveGrc(ambiguousLoader, *ambiguous).contains("gr:port_schema"));
+        expect(onlyBlock(*ambiguous).metaInformation().contains("gr:port_schema"));
+        expect(gr::saveGrc(ambiguousLoader, *ambiguous).contains("gr:port_schema"));
     };
 
-    "a subgraph discards a supplied port schema and application metadata"_test = [] {
+    "a subgraph preserves opaque metadata without declaring a port schema"_test = [] {
         auto&       loader = gr::globalPluginLoader();
         const auto  graph  = gr::loadGrc(loader, R"yaml(blocks:
   - id: SUBGRAPH
@@ -487,13 +490,13 @@ const boost::ut::suite<"GRC round trip"> grcTests = [] {
     graph:
       blocks: []
 )yaml");
-        const auto& meta   = onlyBlock(*graph).metaInformation();
+        const auto& meta   = onlyBlock(*graph).typeDeclarations();
         expect(!meta.contains("gr:port_schema"));
         expect(!meta.contains("application"));
         const auto saved = gr::saveGrc(loader, *graph);
-        expect(!saved.contains("gr:port_schema"));
+        expect(saved.contains("gr:port_schema"));
         const auto reloaded = gr::loadGrc(loader, saved);
-        expect(!onlyBlock(*reloaded).metaInformation().contains("application"));
+        expect(onlyBlock(*reloaded).metaInformation() == onlyBlock(*graph).metaInformation());
     };
 
     "settings survive the round trip"_test = [] {

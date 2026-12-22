@@ -72,7 +72,7 @@ const boost::ut::suite<"port schema"> schemaTests = [] {
 
     "empty vectors retain their own element types and port attributes"_test = [] {
         gr::BlockWrapper<SchemaBlock> block;
-        const auto&                   schema = mapAt(block.metaInformation(), "gr:port_schema");
+        const auto&                   schema = mapAt(block.typeDeclarations(), "gr:port_schema");
         expect(schema.at("version") == Value(std::uint32_t{1}));
         const auto& inputs  = mapAt(schema, "inputs");
         const auto& samples = mapAt(inputs, "samples");
@@ -102,7 +102,7 @@ const boost::ut::suite<"port schema"> schemaTests = [] {
 
     "fixed arrays retain zero, one and larger extents while tuple members remain singles"_test = [] {
         gr::BlockWrapper<SchemaBlock> block;
-        const auto&                   schema    = mapAt(block.metaInformation(), "gr:port_schema");
+        const auto&                   schema    = mapAt(block.typeDeclarations(), "gr:port_schema");
         const auto&                   inputs    = mapAt(schema, "inputs");
         const auto&                   outputs   = mapAt(schema, "outputs");
         const auto&                   reference = mapAt(inputs, "reference");
@@ -120,7 +120,7 @@ const boost::ut::suite<"port schema"> schemaTests = [] {
 
     "an override may expose the same name in opposite directions"_test = [] {
         gr::BlockWrapper<Renamed> block;
-        const auto&               schema = mapAt(block.metaInformation(), "gr:port_schema");
+        const auto&               schema = mapAt(block.typeDeclarations(), "gr:port_schema");
         expect(mapAt(mapAt(schema, "inputs"), "shared").at("type") == Value("float32"));
         expect(mapAt(mapAt(schema, "outputs"), "shared").at("type") == Value("float64"));
         const auto input  = block.dynamicInputPort("shared");
@@ -131,35 +131,40 @@ const boost::ut::suite<"port schema"> schemaTests = [] {
     };
 
     "merged blocks expose only external ports and omit ambiguous schemas"_test = [] {
-        const auto& meta    = gr::Merge<Pass, "out", Add, "in">::metaInformation();
+        const auto& meta    = gr::Merge<Pass, "out", Add, "in">::typeDeclarations();
         const auto& schema  = mapAt(meta, "gr:port_schema");
         const auto& inputs  = mapAt(schema, "inputs");
         const auto& outputs = mapAt(schema, "outputs");
         expect(inputs.size() == 2UZ && inputs.contains("in") && inputs.contains("other"));
         expect(outputs.size() == 1UZ && outputs.contains("sum"));
         // Joining the other input leaves two external inputs named "in".
-        const auto& ambiguous = gr::Merge<Pass, "out", Add, "other">::metaInformation();
+        const auto& ambiguous = gr::Merge<Pass, "out", Add, "other">::typeDeclarations();
         expect(!ambiguous.contains("gr:port_schema"));
     };
 
     "an empty declaration is distinct from externally managed ports"_test = [] {
-        const auto  meta   = NoPorts::metaInformation();
+        const auto  meta   = NoPorts::typeDeclarations();
         const auto& schema = mapAt(meta, "gr:port_schema");
         expect(mapAt(schema, "inputs").empty() && mapAt(schema, "outputs").empty());
-        expect(!gr::Graph::metaInformation().contains("gr:port_schema"));
-        expect(!gr::scheduler::Simple<>::metaInformation().contains("gr:port_schema"));
+        expect(!gr::Graph::typeDeclarations().contains("gr:port_schema"));
+        expect(!gr::scheduler::Simple<>::typeDeclarations().contains("gr:port_schema"));
     };
 
-    "block serialization carries the schema through meta_information without requesting ports"_test = [] {
+    "block serialization carries the schema through type_declarations without requesting ports"_test = [] {
         gr::BlockRegistry     registry;
         gr::SchedulerRegistry schedulers;
         gr::PluginLoader      loader(registry, schedulers, {});
+        expect(registry.insert<SchemaBlock>("=schema"));
+        const auto type = loader.describeBlock("schema");
+        expect(fatal(type.has_value()));
+        expect(mapAt(type->declarations, "gr:port_schema").contains("inputs"));
         const auto            block = std::make_shared<gr::BlockWrapper<SchemaBlock>>();
+        expect(&type->declarations == &block->typeDeclarations());
         const gr::BlockWrapper<SchemaBlock> other;
-        static_assert(std::same_as<decltype(block->metaInformation()), const gr::property_map&>);
-        expect(&other.metaInformation() == &block->metaInformation());
+        static_assert(std::same_as<decltype(block->typeDeclarations()), const gr::property_map&>);
+        expect(&other.typeDeclarations() == &block->typeDeclarations());
         const auto            saved = gr::serializeBlock(loader, block, gr::BlockSerializationFlags::StaticData);
-        expect(mapAt(saved, "meta_information").at("gr:port_schema") == block->metaInformation().at("gr:port_schema"));
+        expect(mapAt(saved, "type_declarations").at("gr:port_schema") == block->typeDeclarations().at("gr:port_schema"));
         expect(!saved.contains("input_ports") && !saved.contains("output_ports"));
     };
 };
