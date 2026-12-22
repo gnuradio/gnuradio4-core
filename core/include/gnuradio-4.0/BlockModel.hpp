@@ -472,6 +472,10 @@ public:
     virtual std::expected<settings::Values, settings::Rejected> setName(std::string name) noexcept = 0;
 
     /// Immutable declarations of the loaded implementation. Copy before releasing the plugin.
+    [[nodiscard]] virtual const property_map& typeDeclarations() const = 0;
+
+    /// Opaque application data. Applications synchronize access to this map.
+    [[nodiscard]] virtual property_map& metaInformation() = 0;
     [[nodiscard]] virtual const property_map& metaInformation() const = 0;
 
     /**
@@ -681,6 +685,7 @@ constexpr auto BLOCK_ID               = "id"sv;
 constexpr auto BLOCK_NAME             = "name"sv;
 constexpr auto BLOCK_UNIQUE_NAME      = "unique_name"sv;
 constexpr auto BLOCK_META_INFORMATION = "meta_information"sv;
+constexpr auto BLOCK_TYPE_DECLARATIONS = "type_declarations"sv;
 constexpr auto BLOCK_PARAMETERS       = "parameters"sv;
 constexpr auto BLOCK_CATEGORY         = "block_category"sv;
 constexpr auto BLOCK_TAG_COUPLINGS    = "tag_couplings"sv;
@@ -980,7 +985,9 @@ public:
     [[nodiscard]] std::expected<void, Error> changeStateTo(lifecycle::State newState) noexcept override { return blockRef().changeStateTo(newState); }
     [[nodiscard]] lifecycle::State           state() const noexcept override { return blockRef().state(); }
     [[nodiscard]] std::string_view           name() const override { return blockRef().name; }
-    [[nodiscard]] const property_map&        metaInformation() const override { return T::metaInformation(); }
+    [[nodiscard]] const property_map&        typeDeclarations() const override { return T::typeDeclarations(); }
+    [[nodiscard]] property_map&              metaInformation() override { return blockRef().metaInformation(); }
+    [[nodiscard]] const property_map&        metaInformation() const override { return blockRef().metaInformation(); }
     [[nodiscard]] std::string_view           uniqueName() const override { return blockRef().unique_name; }
     [[nodiscard]] void*                      raw() override { return std::addressof(blockRef()); }
 

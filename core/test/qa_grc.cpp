@@ -1333,10 +1333,10 @@ connections:
             const std::shared_ptr<BlockModel>& fromFile = loaded->blocks()[1];
             expect(recorderOf(given).gainAtConstruction == std::optional(5.0f)) << "the constructor reads the given value";
             expect(eq(recorderOf(given).settings.gain.value, 5.0f)) << "the settings hold the given value";
-            expect(!given->metaInformation().contains("unread"));
+            expect(given->metaInformation().contains("unread"));
             expect(recorderOf(fromFile).gainAtConstruction == std::optional(3.0f)) << "a block without an entry is constructed with the file's parameters";
             expect(eq(recorderOf(fromFile).settings.gain.value, 3.0f));
-            expect(!fromFile->metaInformation().contains("unread"));
+            expect(fromFile->metaInformation().contains("unread"));
         }
 
         const auto alone = gr::loadGrc(loader, R"yaml(blocks:
@@ -1420,7 +1420,7 @@ const boost::ut::suite<"GRC subgraph settings"> grcSubgraphSettingsTests = [] {
 
         expect(eq(std::string(group.name()), std::string("group")));
         expect(gr::settings::heldValues(group.get()).at("disconnect_on_done") == pmt::Value(false)) << "the file's value must replace the default";
-        expect(!group.metaInformation().contains("unread"));
+        expect(group.metaInformation().contains("unread"));
         expect(fatal(group.graph() != nullptr));
         expect(eq(group.graph()->blocks().size(), 1UZ)) << "the interior loads beside the settings";
     };
@@ -1639,13 +1639,20 @@ connections:
     meta_information:
       layout_hint: top-left
       application_note: free text
+      description: forged
+      chain: {mode: iq, ports: [0, 1], taps: true}
       paramaters:
         nested: 3
 )yaml");
         BlockModel& scale  = onlyBlock(*loaded);
         for (const std::string_view key : {"layout_hint", "application_note", "paramaters"}) {
-            expect(!scale.metaInformation().contains(std::string(key)));
+            expect(scale.metaInformation().contains(std::string(key)));
         }
+        expect(scale.typeDeclarations() == Scale::typeDeclarations());
+        expect(scale.metaInformation().at("description") != scale.typeDeclarations().at("description"));
+        scale.metaInformation()["edited"] = std::string("application");
+        const auto reloaded = gr::loadGrc(gr::globalPluginLoader(), gr::saveGrc(gr::globalPluginLoader(), *loaded));
+        expect(onlyBlock(*reloaded).metaInformation() == scale.metaInformation());
         expect(!gr::settings::heldValues(scale.get()).contains("ui_constraints"));
         expect(!gr::saveGrc(gr::globalPluginLoader(), *loaded).contains("ui_constraints"));
         expect(!gr::settings::heldValues(scale.get()).contains("layout_hint")) << "a key under meta_information is no setting";

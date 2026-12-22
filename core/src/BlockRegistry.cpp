@@ -24,7 +24,13 @@ DeviceListingRegistry& globalDeviceListingRegistry() {
     return s_instance;
 }
 
-bool insertBlockFactory(BlockRegistry& registry, const BlockRegistration& registration, std::uint8_t abiVersion) { return registry.insert(registration.name, registration.alias, registration.factory, abiVersion); }
+bool insertBlockFactory(BlockRegistry& registry, const BlockRegistration& registration, std::uint8_t abiVersion) {
+    if (abiVersion != GR_PLUGIN_CURRENT_ABI_VERSION) {
+        // Older registration records end at factory, and their private registries lack the accessor map.
+        return registry.insert(registration.name, registration.alias, registration.factory, abiVersion);
+    }
+    return registry.insert(registration.name, registration.alias, registration.factory, registration.describe, abiVersion);
+}
 
 // Libraries compiled against a header whose insertBlockFactory() takes no version call this overload. On ELF and
 // Mach-O a loader opens files with RTLD_LAZY, and without this symbol such a library's static initializer would

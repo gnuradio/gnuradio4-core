@@ -47,6 +47,10 @@ property_map serializeBlockImpl(gr::PluginLoader& pluginLoader, const std::share
     result.emplace(serialization_fields::BLOCK_CATEGORY, std::string(gr::meta::enumName(block->blockCategory()).value_or("")));
 
     if (flags & BlockSerializationFlags::StaticData) {
+        result.emplace(serialization_fields::BLOCK_TYPE_DECLARATIONS, block->typeDeclarations());
+    }
+
+    if (!block->metaInformation().empty()) {
         result.emplace(serialization_fields::BLOCK_META_INFORMATION, block->metaInformation());
     }
 
@@ -113,6 +117,10 @@ property_map serializeBlock(PluginLoader& pluginLoader, const std::shared_ptr<Bl
         }
 
         if (flags & BlockSerializationFlags::StaticData) {
+            map.emplace(serialization_fields::BLOCK_TYPE_DECLARATIONS, block->typeDeclarations());
+        }
+
+        if (!block->metaInformation().empty()) {
             map.emplace(serialization_fields::BLOCK_META_INFORMATION, block->metaInformation());
         }
 

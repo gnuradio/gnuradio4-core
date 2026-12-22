@@ -498,6 +498,7 @@ const int kAddressInThisProgram = 0;
 [[nodiscard]] std::string thisProgramFile() { return fileHolding(static_cast<const void*>(std::addressof(kAddressInThisProgram))); }
 #else
 [[nodiscard]] std::string fileOfType(const gr::BlockModel&) { return {}; }
+[[nodiscard]] std::string fileHolding(const void*) { return {}; }
 
 [[nodiscard]] std::string thisProgramFile() { return {}; }
 #endif
@@ -720,7 +721,7 @@ void collectPorts(gr::BlockModel::DynamicPorts& ports, std::string_view directio
 }
 
 void collectSettings(const gr::BlockModel& block, std::vector<Setting>& into) {
-    const gr::property_map&     meta      = block.metaInformation();
+    const gr::property_map&     meta      = block.typeDeclarations();
     const gr::property_map      defaults  = gr::settings::heldValues(block.get()); // before `init()`, each key at its default
     const std::set<std::string> writable  = block.writableMembers();
     const gr::property_map      couplings = block.tagCouplings();
@@ -791,6 +792,19 @@ void collectSettings(const gr::BlockModel& block, std::vector<Setting>& into) {
     fact.name       = parts.name;
     fact.parameters = splitParameters(parts.parameters);
 
+    if (registry == Registry::Blocks) {
+        if (const auto type = context.loader.describeBlock(key)) {
+            fact.typeName = type->canonicalName;
+            fact.description = metaString(type->declarations, "description");
+            fact.file = fileHolding(std::addressof(type->declarations));
+            fact.origin = originOfFile(context, fact.file);
+            fact.blockCategory = std::format("{}", type->category);
+            if (!detailed) {
+                return fact;
+            }
+        }
+    }
+
     std::shared_ptr<gr::BlockModel> instance;
     try {
         instance = registry == Registry::Blocks ? context.loader.instantiate(key, {}) : gr::SchedulerModel::asBlockModelPtr(context.loader.instantiateScheduler(key, {}));
@@ -822,7 +836,7 @@ void collectSettings(const gr::BlockModel& block, std::vector<Setting>& into) {
     }
 
     fact.detailed    = true;
-    fact.description = metaString(instance->metaInformation(), "description");
+    fact.description = metaString(instance->typeDeclarations(), "description");
     if (registry == Registry::Blocks) {
         collectPorts(instance->dynamicInputPorts(), "input", fact.ports);
         collectPorts(instance->dynamicOutputPorts(), "output", fact.ports);

@@ -569,6 +569,10 @@ struct BlockBase {
 
     std::map<std::string, PropertyCallback> propertyCallbacks;
 
+    property_map meta_information{};
+    [[nodiscard]] property_map& metaInformation() noexcept { return meta_information; }
+    [[nodiscard]] const property_map& metaInformation() const noexcept { return meta_information; }
+
     // replies that found msgOut full, oldest first. They are sent before any newer reply. They are at most as many as
     // msgOut holds.
     std::vector<Message> _unsentReplies;
@@ -820,7 +824,7 @@ public:
     static_assert(std::atomic_ref<lifecycle::State>::is_always_lock_free, "std::atomic_ref<lifecycle::State> is not lock-free");
 #endif
 
-    [[nodiscard]] static const property_map& metaInformation() { return settings::detail::declarationTable<Derived>().metadata; }
+    [[nodiscard]] static const property_map& typeDeclarations() { return settings::detail::declarationTable<Derived>().metadata; }
 
 private:
     template<typename TBlock>

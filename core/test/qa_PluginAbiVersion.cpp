@@ -163,11 +163,14 @@ const boost::ut::suite<"PluginAbiVersion"> pluginAbiVersionTests = [] {
             auto first = loader.instantiate(kCurrentKey);
             survivor = loader.instantiate(kCurrentKey);
             expect(fatal(first != nullptr && survivor != nullptr));
-            declaration = &first->metaInformation();
-            expect(declaration == &survivor->metaInformation());
+            const auto type = loader.describeBlock(kCurrentKey);
+            expect(fatal(type.has_value()));
+            declaration = &type->declarations;
+            expect(declaration == &first->typeDeclarations());
+            expect(declaration == &survivor->typeDeclarations());
         }
-        expect(&survivor->metaInformation() == declaration);
-        auto copy = survivor->metaInformation();
+        expect(&survivor->typeDeclarations() == declaration);
+        auto copy = survivor->typeDeclarations();
         survivor.reset();
         expect(declaration->contains("description"));
         expect(copy == *declaration);

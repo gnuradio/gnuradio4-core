@@ -15,6 +15,7 @@
 #include <vector>
 
 #include <gnuradio-4.0/Block.hpp>
+#include <gnuradio-4.0/BlockRegistry.hpp>
 #include <gnuradio-4.0/Scheduler.hpp>
 #include <gnuradio-4.0/SettingDeclaration.hpp>
 
@@ -49,6 +50,14 @@ struct Bounded : gr::Block<Bounded> {
 
 struct Mixer : gr::Block<Mixer> {
     using Description = gr::Doc<"a reflected block that declares its keys by annotations">;
+    inline static int constructions = 0;
+    inline static bool failConstruction = false;
+    explicit Mixer(gr::property_map params = {}) : Block(std::move(params)) {
+        ++constructions;
+        if (failConstruction) {
+            throw std::runtime_error("constructor unavailable");
+        }
+    }
 
     gr::PortIn<float>  in;
     gr::PortOut<float> out;
@@ -224,9 +233,32 @@ const boost::ut::suite<"describe"> _describe = [] {
     using namespace boost::ut;
     using namespace qa_setting_declaration;
 
+    "registry declarations do not require construction"_test = [] {
+        gr::BlockRegistry registry;
+        Mixer::constructions = 0;
+        Mixer::failConstruction = true;
+        expect(registry.insert<Mixer>("=documented"));
+        const auto type = registry.describe("documented");
+        expect(fatal(type.has_value()));
+        expect(eq(type->canonicalName, gr::meta::type_name<Mixer>()));
+        expect(&type->declarations == &Mixer::typeDeclarations());
+        expect(eq(metaText(type->declarations, "sample_rate::documentation"), std::string("the input's rate")));
+        expect(eq(Mixer::constructions, 0));
+        expect(throws<std::runtime_error>([&] { std::ignore = registry.create("documented", {}); }));
+        Mixer::failConstruction = false;
+        auto first = registry.create("documented", {});
+        auto second = registry.create("documented", {});
+        expect(eq(Mixer::constructions, 3));
+        expect(first->metaInformation().empty());
+        first->metaInformation()["description"] = std::string("application");
+        expect(second->metaInformation().empty());
+        expect(&first->typeDeclarations() == &type->declarations);
+        expect(eq(metaText(type->declarations, "description"), std::string(Mixer::description)));
+    };
+
     "metadata includes a reflected block's own description and an annotated member's fields"_test = [] {
         Mixer mixer;
-        const property_map& meta = mixer.metaInformation();
+        const property_map& meta = mixer.typeDeclarations();
         expect(!Mixer::description.empty());
         expect(eq(metaText(meta, "description"), std::string(Mixer::description)));
         expect(eq(metaText(meta, "sample_rate::unit"), std::string("S/s")));
@@ -236,7 +268,7 @@ const boost::ut::suite<"describe"> _describe = [] {
 
     "metadata includes each update policy as declared, and every port key as topology"_test = [] {
         Exported exported;
-        const property_map& meta = exported.metaInformation();
+        const property_map& meta = exported.typeDeclarations();
         expect(eq(metaText(meta, "stopped_key::update_policy"), std::string("stopped")));
         expect(eq(metaText(meta, "n_inputs::update_policy"), std::string("topology")));
         expect(eq(metaText(meta, "n_outputs::update_policy"), std::string("topology"))) << "a port key also declared Stopped";
@@ -245,7 +277,7 @@ const boost::ut::suite<"describe"> _describe = [] {
 
     "metadata includes the port collections and the limits of a reflected port key"_test = [] {
         Exported exported;
-        const property_map& meta = exported.metaInformation();
+        const property_map& meta = exported.typeDeclarations();
         expect(eq(metaText(meta, "n_inputs::port_count_for"), std::string("inputs")));
         expect(meta.contains("n_inputs::minimum") && meta.at("n_inputs::minimum") == Value(std::uint32_t{1}));
         expect(meta.contains("n_inputs::maximum") && meta.at("n_inputs::maximum") == Value(std::uint32_t{8}));
@@ -260,7 +292,7 @@ const boost::ut::suite<"describe"> _describe = [] {
 
     "metadata includes each end of a key's predicates with whether it is excluded, the values of a OneOf and their text"_test = [] {
         Bounded bounded;
-        const property_map& meta = bounded.metaInformation();
+        const property_map& meta = bounded.typeDeclarations();
         expect(meta.contains("cutoff::minimum") && meta.at("cutoff::minimum") == Value(0.f));
         expect(meta.contains("cutoff::minimum_excluded") && meta.at("cutoff::minimum_excluded") == Value(true));
         expect(meta.contains("cutoff::maximum") && meta.at("cutoff::maximum") == Value(0.5f));
@@ -293,12 +325,12 @@ const boost::ut::suite<"describe"> _describe = [] {
 
     "metadata includes every key's type, a key that holds no value included"_test = [] {
         Exported exported;
-        const property_map& meta = exported.metaInformation();
+        const property_map& meta = exported.typeDeclarations();
         expect(eq(metaText(meta, "plain_key::type"), std::string("float32")));
         expect(eq(metaText(meta, "sample_count::type"), std::string(sizeof(std::size_t) == 8UZ ? "uint64" : "uint32"))) << "a std::size_t member in the platform's width";
         Mixer mixer;
-        expect(eq(metaText(mixer.metaInformation(), "taps::type"), std::string("float32_vector"))) << "a list of any length";
-        expect(eq(metaText(mixer.metaInformation(), "corner::type"), std::string("float64_vector[2]"))) << "a list of fixed length";
+        expect(eq(metaText(mixer.typeDeclarations(), "taps::type"), std::string("float32_vector"))) << "a list of any length";
+        expect(eq(metaText(mixer.typeDeclarations(), "corner::type"), std::string("float64_vector[2]"))) << "a list of fixed length";
     };
 
     "the generated documentation lists the struct's settings"_test = [] {

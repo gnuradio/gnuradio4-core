@@ -17,4 +17,4 @@ struct SwappedCollections : gr::Block<SwappedCollections> {
     GR_MAKE_REFLECTABLE(SwappedCollections, inputs, other, settings);
 };
 
-int main() { return SwappedCollections::metaInformation().empty() ? 1 : 0; }
+int main() { return SwappedCollections::typeDeclarations().empty() ? 1 : 0; }

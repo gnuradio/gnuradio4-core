@@ -406,6 +406,14 @@ inline LoadedBlocks loadGraphFromMap(PluginLoader& loader, gr::Graph& resultGrap
             currentBlock = std::make_shared<GraphWrapper<gr::Graph>>(gr::Graph(loader, parameters));
         }
 
+        if (const auto metadata = grcBlock.find(serialization_fields::BLOCK_META_INFORMATION); metadata != grcBlock.end()) {
+            const auto* map = metadata->second.get_if<property_map>();
+            if (map == nullptr) {
+                throw gr::exception(std::format("meta_information for '{}' must be a map", blockName));
+            }
+            currentBlock->metaInformation() = *map;
+        }
+
         checkDeclared(currentBlock->writableMembers(), blockName, currentBlock->uniqueName(), currentBlock->typeName(), parameters);
 
         std::ignore = currentBlock->setName(blockName);
