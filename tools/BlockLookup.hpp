@@ -58,6 +58,20 @@ struct Directory {
     return directories;
 }
 
+// Empty collections have no DynamicPort to query. The declaration outlives this lookup.
+inline const property_map* declaredPort(const property_map& declarations, std::string_view direction, std::string_view name) {
+    const auto child = [](const property_map& parent, std::string_view key) -> const property_map* {
+        const auto it = parent.find(key);
+        return it == parent.end() ? nullptr : it->second.get_if<property_map>();
+    };
+    const auto* schema = child(declarations, "gr:port_schema");
+    if (!schema || !schema->contains("version") || schema->at("version") != pmt::Value(std::uint32_t{1})) {
+        return nullptr;
+    }
+    const auto* ports = child(*schema, direction);
+    return ports ? child(*ports, name) : nullptr;
+}
+
 /// one output port of a block, as the block declares it
 struct OutputPort {
     std::string name;
@@ -68,8 +82,7 @@ struct OutputPort {
  * @brief The type of the items a block's output port carries, read from an instance of the block.
  *
  * A registry key is all a graph file gives, and only a block itself knows what its ports carry, so
- * the answer comes from a default-constructed instance: the settings' `describe()` copies the annotations
- * into the meta information and calls no block hook, and the block is never started. A key
+ * the answer comes from a default-constructed instance without starting the block. A key
  * no registry holds, a factory that refuses, and a port name the block does not declare each answer
  * with an empty string. The caller then prints no type at all, never a guess.
  *
@@ -85,6 +98,12 @@ public:
     /// `port` is the port as a connection spells it: its name, its name and index within a
     /// collection, or its position among the block's output ports with an optional sub-index
     [[nodiscard]] std::string operator()(std::string_view blockKey, std::string_view port) {
+        const std::string_view name = port.substr(0UZ, port.find('#'));
+        if (const auto type = _loader.describeBlock(blockKey)) {
+            if (const auto* declaration = declaredPort(type->declarations, "outputs", name); declaration && declaration->contains("type")) {
+                return std::string(declaration->at("type").value_or(std::string_view{}));
+            }
+        }
         const std::vector<OutputPort>& ports = outputsOf(blockKey);
         if (ports.empty()) {
             return {};
@@ -96,7 +115,6 @@ public:
             return at < ports.size() ? ports[at].dataType : std::string{};
         }
 
-        const std::string_view name  = port.substr(0UZ, port.find('#'));
         const auto             named = std::ranges::find(ports, name, &OutputPort::name);
         return named == ports.end() ? std::string{} : named->dataType;
     }
@@ -118,15 +136,16 @@ private:
 
         std::vector<OutputPort> ports;
         if (instance != nullptr) {
-            try {
-                gr::settings::detail::settingsOf(*instance).describe();
-            } catch (...) {
-                // a block whose description throws still declares its ports
-            }
             // a collection's members all carry the type of the collection, so it enters as one entry
             for (auto& entry : instance->dynamicOutputPorts()) {
                 if (auto* collection = std::get_if<BlockModel::NamedPortCollection>(&entry); collection != nullptr) {
-                    ports.push_back({.name = std::string(collection->name), .dataType = collection->ports.empty() ? std::string{} : std::string(collection->ports.front().metaInfo.data_type)});
+                    std::string type;
+                    if (const auto* port = declaredPort(instance->typeDeclarations(), "outputs", collection->name); port && port->contains("type")) {
+                        type = port->at("type").value_or(std::string_view{});
+                    } else if (!collection->ports.empty()) {
+                        type = collection->ports.front().metaInfo.data_type;
+                    }
+                    ports.push_back({.name = std::string(collection->name), .dataType = std::move(type)});
                 } else if (auto* single = std::get_if<DynamicPort>(&entry); single != nullptr) {
                     ports.push_back({.name = std::string(single->metaInfo.name), .dataType = std::string(single->metaInfo.data_type)});
                 }

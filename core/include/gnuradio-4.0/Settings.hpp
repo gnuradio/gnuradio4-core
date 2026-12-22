@@ -352,8 +352,6 @@ public:
         }
         return applyWhenDue(false, nullptr).value_or(Rejected{});
     }
-    // writes the block's metadata from its declarations; checks nothing and calls no hook
-    void describe();
     void moveState(settings::detail::BlockState state);
     void endFields(); // from the block's base destructor: no later copy reads the block's `Status`
     // a start or a resume up to the start hook: the changes held while the block did not run apply; returns what holds
@@ -419,7 +417,6 @@ private:
     [[nodiscard]] virtual ValueMap structDefaults() const = 0;
     // the members of the block's `Status` that changed since the copy before, every member at the first copy
     [[nodiscard]] virtual std::vector<settings::detail::StatusValue> changedStatus()    = 0;
-    virtual void                                                     describeBlock()    = 0;
     [[nodiscard]] virtual std::string                                uniqueName() const = 0;
 
     using Lock = std::unique_lock<std::mutex>;
@@ -807,8 +804,6 @@ private:
         }
         return values;
     }
-
-    void describeBlock() override { detail::describe(_block); }
 
     [[nodiscard]] std::string uniqueName() const override { return std::string(detail::undecorated(_block.unique_name)); }
 };

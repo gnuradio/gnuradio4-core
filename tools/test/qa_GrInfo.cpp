@@ -347,7 +347,8 @@ struct Link {
 
 // what an HTML page may not carry if it is to render with no network: a script, a style sheet or an image loaded
 // from elsewhere, or any address
-constexpr std::array<std::string_view, 5> kExternalReferences{"<script", "<link", "<img", "http", "@import"};
+// An installed block's namespace or documentation may contain "http".
+constexpr std::array<std::string_view, 11> kExternalReferences{"<script", "<link", "<img", "@import", "href=\"http", "src=\"http", "href=\"//", "src=\"//", "url(http", "url('http", "url(\"http"};
 
 // what a reader sees of a path the report had to cut: the tool keeps a path's tail, which is what tells one
 // directory from another
@@ -513,7 +514,7 @@ const boost::ut::suite<"GrInfo"> grInfoTests = [] {
         const Result version = run(overTestDirectories({"version", "--json"}), Streams::standardOutput);
         expect(eq(version.exitCode, 0)) << version.output;
         expect(isOneJsonDocument(version.output)) << version.output;
-        expect(version.output.contains("\"schema\": 2")) << version.output;
+        expect(version.output.contains("\"schema\": 3")) << version.output;
         for (const std::string_view key : {"\"framework\"", "\"directories\"", "\"libraries\"", "\"plugins\"", "\"schedulers\"", "\"totals\"", "\"blockKeys\""}) {
             expect(version.output.contains(key)) << key << version.output;
         }
@@ -537,7 +538,7 @@ const boost::ut::suite<"GrInfo"> grInfoTests = [] {
         const Result blocks = run(overTestDirectories({"blocks", "--json"}), Streams::standardOutput);
         expect(eq(blocks.exitCode, 0)) << blocks.output;
         expect(isOneJsonDocument(blocks.output)) << blocks.output;
-        expect(blocks.output.contains("\"schema\": 2")) << blocks.output;
+        expect(blocks.output.contains("\"schema\": 3")) << blocks.output;
         for (const std::string_view key : {"\"libraries\"", "\"families\"", "\"instantiations\"", "\"LibraryDoubler\""}) {
             expect(blocks.output.contains(key)) << key << blocks.output;
         }
@@ -568,6 +569,7 @@ const boost::ut::suite<"GrInfo"> grInfoTests = [] {
         expect(block.output.contains("status")) << "as a status value" << block.output;
         expect(!block.output.contains("read_only") && !block.output.contains("writable")) << "no read-only marking" << block.output;
         const Result json = run(overTestDirectories({"block", "LibraryDoubler", "--json"}), Streams::standardOutput);
+        expect(!json.output.contains(R"("visible":)") && !json.output.contains(R"("uiCategory":)")) << json.output;
         expect(json.output.contains("\"kind\": \"status\"")) << json.output;
         expect(json.output.contains("\"kind\": \"setting\"")) << json.output;
         expect(json.output.contains("\"documentation\": \"largest output seen\"")) << "a status value with its documentation" << json.output;
@@ -657,7 +659,7 @@ const boost::ut::suite<"GrInfo"> grInfoTests = [] {
         expect(schedulers.output.contains("\"unit\": \"ms\"")) << "the unit the annotation carries" << schedulers.output;
         expect(schedulers.output.contains("\"limits\": \">= 1\"")) << "the limits of process_stream_to_message_ratio, as a refusal states them" << schedulers.output;
         expect(!schedulers.output.contains(": null")) << schedulers.output;
-        for (const std::string_view blockOnly : {"\"ports\"", "\"blockCategory\"", "\"uiCategory\""}) {
+        for (const std::string_view blockOnly : {"\"ports\"", "\"blockCategory\""}) {
             expect(!schedulers.output.contains(blockOnly)) << "a scheduler entry carries nothing only a block has:" << blockOnly << schedulers.output;
         }
     };
@@ -906,8 +908,11 @@ const boost::ut::suite<"GrInfo"> grInfoTests = [] {
                 const std::optional<std::string> heading   = headingWithId(document.output, link.target, html);
                 expect(eq(heading.value_or("(no section)"), expected)) << form << link.label << "leads to" << link.target << document.output;
             }
-            std::ranges::sort(labels);
-            expect(labels == std::vector<std::string>{"probe::Stage", "probe_Stage", "probe_Stage_1"}) << form << "a link per block" << document.output;
+            // Production plugins may also be present in the installation directory.
+            // Each fixture block still has exactly one link to its own unique heading.
+            for (const std::string_view fixture : {"probe::Stage", "probe_Stage", "probe_Stage_1"}) {
+                expect(eq(std::ranges::count(labels, fixture), 1)) << form << fixture << document.output;
+            }
         }
     };
 #endif

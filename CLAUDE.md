@@ -156,19 +156,7 @@ struct MyBlock : gr::Block<MyBlock> {
   key usage. This is the _only_ required documentation.
 - **Class/struct-level block comments** — for public core infrastructure types (`/** ... */`),
   a detailed description explaining purpose, supported operations, and usage context is encouraged.
-  `@brief` may be used at this level. Example:
-  ```cpp
-  /**
-   * @brief Global signal legend displaying all registered sinks.
-   *
-   * This block implements Drawable<Toolbar> and renders a horizontal legend
-   * showing all sinks from SinkRegistry. It supports:
-   * - left-click: toggle sink draw enabled
-   * - right-click: callback for settings panel
-   * - drag: start drag operation for sink transfer
-   */
-  struct GlobalSignalLegend : gr::Block<...> { ... };
-  ```
+  `@brief` may be used at this level.
 - **Short end-of-line comments** — allowed when a field name alone cannot convey units, valid
   ranges, or non-obvious intent (e.g. `float threshold = 0.5f; // linear, not dB`).
 - **"Why" comments** — for non-obvious algorithmic choices, regulatory constraints, or

@@ -40,6 +40,7 @@ set(_CORE_TESTS
     qa_PluginInstalledDirectory
     qa_PmtCollections
     qa_Port
+    qa_PortSchema
     qa_ProcessOnePure
     qa_ProcessOneSimd
     qa_Profiler
@@ -169,6 +170,7 @@ set(_COMPILE_FAIL_SETTINGS_TESTS
     "cf_PortCountFor_float|PortCountFor annotates an integer setting"
     "cf_PortCountFor_no_collection|PortCountFor names a dynamic port collection of the block"
     "cf_PortCountFor_twice|two settings size one port collection"
+    "cf_PortCountFor_overridden|PortCountFor must identify the same unique dynamic collection"
     "cf_Settings_older_hook|a member named settingsChanged is no hook"
     "cf_Settings_mutable_check|the check hook is `std::optional<gr::Refused> checkSettings.const Settings& s. const`"
     "cf_Limits_type_cannot_hold|a predicate of Limits names a value the setting's type cannot hold"

@@ -368,7 +368,6 @@ std::expected<void, Rejected> SettingsBase::init() {
 }
 
 SetUpVerdict SettingsBase::setUpWith(Lock& lock, const property_map& changes, bool store) {
-    describeBlock();
     _inForce                = readFields(false);
     const ValueMap declared = _inForce;
     property_map   given    = _constructedWith;
@@ -1616,11 +1615,6 @@ std::set<std::string> SettingsBase::writableMembers() const {
         }
     }
     return names;
-}
-
-void SettingsBase::describe() {
-    const std::lock_guard lock(_lock);
-    describeBlock();
 }
 
 namespace {

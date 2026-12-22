@@ -344,9 +344,9 @@ const boost::ut::suite<"GraphDoc"> graphDocTests = [] {
         expect(eq(occurrences(document, "```mermaid"), 3UZ)) << "one diagram per graph level";
     };
 
-    "the block table has four columns, the unique name and the kind folded into two of them"_test = [] {
+    "the block table has three columns, the unique name and the kind folded into two of them"_test = [] {
         const std::string markdown = graphdoc::render(readFixture(), Format::Markdown, "Nested graph fixture");
-        expect(markdown.find("| Name | Type | Parameters | Meta information |") != std::string::npos) << "the table names four columns";
+        expect(markdown.find("| Name | Type | Parameters |\n") != std::string::npos) << "the table names three columns";
         expect(markdown.find("| Kind |") == std::string::npos) << "the kind has a column no longer";
         expect(markdown.find("| Unique name |") == std::string::npos) << "and neither has the unique name";
         expect(markdown.find("| source<br>(source_1) |") != std::string::npos) << "the unique name sits under the name";
@@ -355,7 +355,7 @@ const boost::ut::suite<"GraphDoc"> graphDocTests = [] {
         expect(markdown.find("| qa::RampSource |") != std::string::npos) << "a plain block's type cell carries the type alone";
 
         const std::string html = graphdoc::render(readFixture(), Format::Html, "Nested graph fixture");
-        expect(html.find("<th>Name</th><th>Type</th><th>Parameters</th><th>Meta information</th>") != std::string::npos) << html;
+        expect(html.find("<th>Name</th><th>Type</th><th>Parameters</th></tr>") != std::string::npos) << html;
         expect(html.find("<td>source<br>(source_1)</td>") != std::string::npos) << "the cell breaks its line in the page too";
     };
 
@@ -411,12 +411,13 @@ const boost::ut::suite<"GraphDoc"> graphDocTests = [] {
 
     "a block's uninterpreted keys are documented with the block"_test = [] {
         const graphdoc::Level level = readFixture();
-        expect(eq(level.blocks[2].uninterpretedKeys.size(), 1UZ)) << "layout_hint is not a key the reader interprets";
+        expect(eq(level.blocks[2].uninterpretedKeys.size(), 2UZ));
 
         for (const Format format : {Format::Markdown, Format::Html}) {
             const std::string document = graphdoc::render(level, format, "Nested graph fixture");
             expect(document.find("Other block keys") != std::string::npos) << "a block's unknown keys have no table";
             expect(document.find("layout_hint") != std::string::npos) << "the key itself is missing";
+            expect(document.contains("meta_information") && document.contains("terminal")) << "retain legacy fields in offline documentation";
             expect(document.find("bottom-right") != std::string::npos) << "the value of the key is missing";
         }
     };
