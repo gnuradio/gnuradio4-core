@@ -44,8 +44,9 @@ struct Gain : gr::Block<Gain<T>> {
 
     GR_MAKE_REFLECTABLE(Gain, in, out, settings);
 
-    // t_or_simd<T> accepts both scalar T and SIMD vector types — the framework
+    // t_or_simd<T> accepts T and, for arithmetic T, SIMD vector types — the framework
     // automatically vectorises processOne calls when the method is const & noexcept
+    // (for complex T see 'SIMD-aware processOne')
     template<gr::meta::t_or_simd<T> V>
     [[nodiscard]] constexpr V processOne(const V& a) const noexcept {
         return a * static_cast<T>(settings.gain);
@@ -497,7 +498,7 @@ override `work()` directly (see [Advanced: custom `work()` function](#advanced-c
 ### `processOne` — per-sample (preferred for 1:1 transforms)
 
 ```cpp
-// 1:1 transform
+// 1:1 transform (complex samples: see 'SIMD-aware processOne')
 template<gr::meta::t_or_simd<T> V>
 [[nodiscard]] constexpr V processOne(const V& a) const noexcept {
     return a * static_cast<T>(gain);
@@ -557,8 +558,8 @@ and must publish the whole span, because the gap would stall every later publica
 ### SIMD-aware `processOne`
 
 When `processOne` is `const` and `noexcept`, the framework automatically vectorises it
-using `vir::simd` / `std::simd`. The concept `gr::meta::t_or_simd<T>` accepts both
-scalar `T` and SIMD vector types — no special code is needed:
+using `vir::simd` / `std::simd`. The concept `gr::meta::t_or_simd<T>` accepts `T`
+and, for an arithmetic `T`, SIMD vector types — no special code is needed:
 
 ```cpp
 template<gr::meta::t_or_simd<T> V>
@@ -576,6 +577,26 @@ The framework determines the optimal SIMD width at compile time, packs input sam
 into SIMD registers, calls `processOne` with the widened type, and scatters results
 back to the output buffer — all transparently. A non-`const` or non-`noexcept`
 `processOne` falls back to scalar-only evaluation.
+
+For `std::complex<float>` and `std::complex<double>` samples, a body constrained by `t_or_simd<std::complex<T>>` takes
+one sample a call. To run on vectors, leave the template parameter unconstrained. The same body also runs on vectors for
+arithmetic samples:
+
+```cpp
+template<typename V>
+[[nodiscard]] constexpr V processOne(const V& a) const noexcept {
+    return a * value; // value is a std::complex<T>
+}
+```
+
+`V` is then `gr::meta::complex_simd` on targets with registers of 256 bits or more, and the sample type elsewhere. It
+has the arithmetic of `std::complex`, `real()`, `imag()`, and `conj`, `norm` and `abs`, which the body calls without
+`std::`. `std::abs(x)` and a branch on a sample do not compile there. `gr::meta::any_complex_simd<V>` tests for the type;
+`any_simd<V>` is false for it. A body that needs all of `std::complex`, such as `std::arg`, `std::exp` or a branch on the
+sample, keeps the constraint.
+
+A product with an infinite or NaN operand can give NaN where `std::complex` gives infinity, and a quotient can differ from
+`std::complex`'s in the last bits of its larger part and in more bits of the smaller one.
 
 ### SIMD-aware source blocks
 

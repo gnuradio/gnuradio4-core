@@ -2435,9 +2435,8 @@ public:
                 processedIn  = 0;
                 processedOut = 0;
             } else {
-                constexpr bool        kIsSourceBlock     = TInputTypes::size() == 0;
                 constexpr std::size_t kMaxWidth          = stdx::simd_abi::max_fixed_size<double>;
-                constexpr bool        kIsSimdSourceBlock = kIsSourceBlock and requires(const Derived& d) { d.processOne(meta::cw<kMaxWidth>); }; // source blocks opt into SIMD via processOne(width)
+                constexpr bool        kIsSimdSourceBlock = traits::block::can_processOne_simd_source<Derived, kMaxWidth>;
 
                 if constexpr (kIsSimdSourceBlock) {
                     constexpr auto kWidth = meta::cw<kMaxWidth>;
@@ -2450,13 +2449,16 @@ public:
 #else
                         constexpr std::size_t kMaxProcessOneWidth = kMaxWidth;
 #endif
-                        constexpr auto kWidth = meta::cw<std::min(kMaxProcessOneWidth, meta::simdize<typename TInputTypes::template apply<std::tuple>>::size() * std::size_t(4))>;
+                        constexpr auto kWidth = meta::cw<std::min(kMaxProcessOneWidth, meta::simdize_size<meta::simdize<typename TInputTypes::template apply<std::tuple>>>::value * std::size_t(4))>;
                         invokeUserProvidedFunction("invokeProcessOneSimd", [&userReturnStatus, &inputSpans, &outputSpans, &kWidth, &processedIn, this] noexcept(HasNoexceptProcessOneFunction<Derived>) { userReturnStatus = invokeProcessOneSimd(inputSpans, outputSpans, kWidth, processedIn); });
                     } else {
                         invokeUserProvidedFunction("invokeProcessOnePure", [&userReturnStatus, &inputSpans, &outputSpans, &processedIn, this] noexcept(HasNoexceptProcessOneFunction<Derived>) { userReturnStatus = invokeProcessOnePure(inputSpans, outputSpans, processedIn); });
                     }
                 } else {
-                    static_assert(not traits::block::can_processOne_simd<Derived>, "A non-const processOne function implies sample-by-sample processing, which is not compatible with SIMD arguments. Consider marking the function 'const' or using non-SIMD argument types.");
+                    // complex samples reach a non-const processOne one at a time, never as meta::complex_simd
+                    if constexpr (not TInputTypes::template any_of<meta::is_complex_sample>) {
+                        static_assert(not traits::block::can_processOne_simd<Derived>, "A non-const processOne function implies sample-by-sample processing, which is not compatible with SIMD arguments. Consider marking the function 'const' or using non-SIMD argument types.");
+                    }
                     const auto result = invokeProcessOneNonConst(inputSpans, outputSpans, processedIn);
                     userReturnStatus  = result.status;
                     processedIn       = result.processedIn;
