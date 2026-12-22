@@ -169,17 +169,22 @@ struct ConstructionRecorder : Block<ConstructionRecorder> {
     PortOut<float> out;
 
     struct Settings {
-        Annotated<float> gain = 1.0f;
+        Annotated<float> gain           = 1.0f;
+        std::string      ui_constraints = "unset";
 
-        GR_MAKE_REFLECTABLE(Settings, gain);
+        GR_MAKE_REFLECTABLE(Settings, gain, ui_constraints);
     } settings;
 
     GR_MAKE_REFLECTABLE(ConstructionRecorder, in, out, settings);
 
+    std::string          constraintsAtConstruction;
     std::optional<float> gainAtConstruction; // the gain in the constructor's argument, if it held one
 
     // a graph file's untagged real number is a double, a caller's setting here a float
     explicit ConstructionRecorder(property_map init = {}) : Block<ConstructionRecorder>(init) {
+        if (const auto it = init.find("ui_constraints"); it != init.end()) {
+            constraintsAtConstruction = it->second.value_or(std::string_view{});
+        }
         if (const auto it = init.find("gain"); it != init.end()) {
             if (const float* given = it->second.get_if<float>(); given != nullptr) {
                 gainAtConstruction = *given;
@@ -342,6 +347,9 @@ blocks:
     exported_parameters:
       - name: gain_factor
         type: float32
+      - name: ui_constraints
+        type: float32
+        default: !!float32 1.0
     graph:
       blocks:
         - id: "qa::Scale"
@@ -841,6 +849,7 @@ connections:
     parameters:
       name: demod
       gain_factor: !!float32 3.5
+      ui_constraints: !!float32 7.0
 )yaml";
 
         auto loaded = gr::loadGrc(loader, document);
@@ -855,6 +864,9 @@ connections:
         expect(eq(std::string(composite->name()), std::string("demod"))) << "the file's own name did not reach the block";
         expect(!composite->metaInformation().contains("gain_factor")) << "a recipe parameter must not be left behind as meta_information";
 
+        expect(eq(composite->get<float>("ui_constraints").value_or(0.f), 7.f));
+        const auto reloaded = gr::loadGrc(loader, gr::saveGrc(loader, *loaded));
+        expect(eq(onlyBlock(*reloaded).get<float>("ui_constraints").value_or(0.f), 7.f));
         const auto gain = composite->graph()->blocks().front()->get<float>("gain");
         expect(gain.has_value());
         expect(eq(gain.value_or(float{}), 3.5f)) << "the supplied parameter did not reach the interior setting";
@@ -932,8 +944,14 @@ connections:
         gr::Graph         graph(loader);
         const std::string replacedName(graph.emplaceBlock("qa::Scale", {{"name", std::string("scale")}, {"gain", 2.0f}})->uniqueName());
 
-        const auto [oldBlock, composite] = graph.replaceBlock(replacedName, "qa::GainRecipe", {{"name", std::string("demod")}, {"gain_factor", 3.5f}});
+        const property_map metadata{{"application:label", "receiver"}};
+        graph.blocks().front()->metaInformation() = metadata;
+        const auto [original, replacement]        = graph.replaceBlock(replacedName, "qa::Scale", {});
+        expect(replacement->metaInformation() == metadata);
 
+        const auto [oldBlock, composite] = graph.replaceBlock(replacement->uniqueName(), "qa::GainRecipe", {{"name", std::string("demod")}, {"gain_factor", 3.5f}});
+
+        expect(composite->metaInformation() == metadata);
         expect(composite->graph() != nullptr) << "the recipe must come back as a composite";
         if (composite->graph() == nullptr || composite->graph()->blocks().empty()) {
             expect(false) << "the composite carries no interior block";
@@ -958,6 +976,8 @@ connections:
         const std::size_t nBlocksBefore = graph.blocks().size();
         const std::string namesBefore   = blockNames(graph);
 
+        const std::string unknown = refusalOf([&] { std::ignore = graph.emplaceBlock("qa::GainRecipe", {{"gain_factor", 3.5f}, {"misspelled", 7.0f}}); });
+        expect(unknown.contains("misspelled") && unknown.contains("unknown setting")) << unknown;
         const std::string refused = refusalOf([&] { std::ignore = graph.emplaceBlock("qa::GainRecipe", {{"name", std::string("demod")}, {"gain_factor", 3.5f}, {"compute_domain", 7.0f}}); });
         expect(refused.contains("'demod'") && refused.contains("qa::GainRecipe") && refused.contains("compute_domain")) << "the refusal names the block, its type and the key: " << refused;
         expect(eq(graph.blocks().size(), nBlocksBefore)) << "the refused recipe joined the graph";
@@ -1352,6 +1372,7 @@ const boost::ut::suite<"GRC subgraph settings"> grcSubgraphSettingsTests = [] {
     parameters:
       name: group
       disconnect_on_done: false
+      ui_constraints: {x: 4}
     graph:
       blocks:
         - id: qa::Scale
@@ -1371,6 +1392,7 @@ const boost::ut::suite<"GRC subgraph settings"> grcSubgraphSettingsTests = [] {
       parameters:
         name: from-the-scheduler
         timeout_ms: 7
+        ui_constraints: {x: 4}
     graph:
       blocks:
         - id: qa::Scale
@@ -1402,6 +1424,7 @@ const boost::ut::suite<"GRC subgraph settings"> grcSubgraphSettingsTests = [] {
         expect(parameters.at("watchdog_timeout") == pmt::Value(gr::Size_t{300U})) << "a key the scheduler leaves out keeps the entry's value";
 
         const property_map& constructedWith = static_cast<ConstructionRecordingScheduler*>(managed.raw())->constructedWith;
+        expect(!constructedWith.contains("ui_constraints"));
         expect(constructedWith.contains("watchdog_timeout")) << "the scheduler is constructed with the entry's parameters";
         expect(constructedWith.contains("timeout_ms") && constructedWith.at("timeout_ms") == pmt::Value(std::int64_t{7})) << "the scheduler is constructed with its own parameters over the entry's";
         expect(constructedWith.contains("name") && constructedWith.at("name").value_or(std::string_view{}) == "managed") << "the scheduler is constructed with the entry's name";
@@ -1413,7 +1436,17 @@ const boost::ut::suite<"GRC subgraph settings"> grcSubgraphSettingsTests = [] {
         PluginLoader& loader = gr::globalPluginLoader();
 
         for (const std::string_view document : {kGroup, kManaged}) {
-            const auto loaded            = gr::loadGrc(loader, document);
+            const auto  loaded = gr::loadGrc(loader, document);
+            BlockModel& outer  = onlyBlock(*loaded);
+            expect(fatal(outer.graph() != nullptr));
+            outer.metaInformation()["application:role"]                     = "group";
+            onlyBlock(*outer.graph()).metaInformation()["application:role"] = "inner";
+
+            const auto  reloaded = gr::loadGrc(loader, gr::saveGrc(loader, *loaded));
+            BlockModel& restored = onlyBlock(*reloaded);
+            expect(fatal(restored.graph() != nullptr));
+            expect(restored.metaInformation() == outer.metaInformation());
+            expect(onlyBlock(*restored.graph()).metaInformation() == onlyBlock(*outer.graph()).metaInformation());
             const auto [before, after]   = roundTrip(loader, *loaded);
             const std::string difference = describeDifference(before, after);
             expect(difference.empty()) << difference;
@@ -1594,15 +1627,65 @@ connections:
         expect(difference.empty()) << difference;
     };
 
-    "meta_information holds keys no block declares and the format does not name"_test = [] {
+    "a declared ui_constraints setting reaches construction and survives a save"_test = [] {
+        registerTestBlocks();
+        auto&       loader   = gr::globalPluginLoader();
+        const auto  loaded   = gr::loadGrc(loader, R"yaml(blocks:
+  - id: qa::ConstructionRecorder
+    parameters:
+      name: recorder
+      ui_constraints: configured
+)yaml");
+        const auto  reloaded = gr::loadGrc(loader, gr::saveGrc(loader, *loaded));
+        const auto& recorder = *static_cast<ConstructionRecorder*>(onlyBlock(*reloaded).raw());
+        expect(eq(recorder.constraintsAtConstruction, std::string("configured")));
+        expect(eq(recorder.settings.ui_constraints, std::string("configured")));
+    };
+
+    "a factory without a declaration accessor retains its own ui_constraints"_test = [] {
+        BlockRegistry     registry;
+        SchedulerRegistry schedulers;
+        expect(registry.insert("manual", "", [](property_map init) -> std::unique_ptr<BlockModel> { return std::make_unique<BlockWrapper<ConstructionRecorder>>(std::move(init)); }));
+        PluginLoader loader(registry, schedulers, {});
+        expect(!loader.describeBlock("manual"));
+        const auto loaded = gr::loadGrc(loader, R"yaml(blocks:
+  - id: manual
+    parameters:
+      name: manual
+      ui_constraints: configured
+)yaml");
+        expect(eq(onlyBlock(*loaded).get<std::string>("ui_constraints").value_or(""), std::string("configured")));
+    };
+
+    "a caller's ui_constraints override still needs a declaration"_test = [] {
+        registerTestBlocks();
+        const auto refused = refusalOf([] {
+            std::ignore = gr::loadGrc(gr::globalPluginLoader(), R"yaml(blocks:
+  - id: qa::Scale
+    parameters:
+      name: scale
+      ui_constraints: {x: 4}
+)yaml",
+                gr::BlockSettings{{"scale", {{"ui_constraints", 42}}}});
+        });
+        expect(refused.contains("ui_constraints")) << refused;
+    };
+
+    "legacy metadata cannot add settings or declarations"_test = [] {
         registerTestBlocks();
         const auto  loaded = gr::loadGrc(gr::globalPluginLoader(), R"yaml(blocks:
   - id: qa::Scale
     parameters:
       name: scale
+      ui_constraints: {x: 4}
     meta_information:
       layout_hint: top-left
       application_note: free text
+      " private#key ": preserved
+      "[chain]": preserved
+      description: forged
+      "gain::visible": true
+      chain: {mode: iq, ports: [0, 1], taps: true}
       paramaters:
         nested: 3
 )yaml");
@@ -1610,6 +1693,16 @@ connections:
         for (const std::string_view key : {"layout_hint", "application_note", "paramaters"}) {
             expect(scale.metaInformation().contains(std::string(key))) << std::format("meta_information lost '{}'", key);
         }
+        expect(scale.metaInformation().at("gain::visible") == pmt::Value(true));
+        expect(!scale.typeDeclarations().contains("gain::visible"));
+        expect(scale.typeDeclarations() == Scale::typeDeclarations());
+        expect(scale.metaInformation().at("description") != scale.typeDeclarations().at("description"));
+        scale.metaInformation()["edited"] = std::string("application");
+        const auto reloaded               = gr::loadGrc(gr::globalPluginLoader(), gr::saveGrc(gr::globalPluginLoader(), *loaded));
+        const auto difference             = describeDifference(onlyBlock(*reloaded).metaInformation(), scale.metaInformation());
+        expect(difference.empty()) << difference;
+        expect(!gr::settings::heldValues(scale.get()).contains("ui_constraints"));
+        expect(!gr::saveGrc(gr::globalPluginLoader(), *loaded).contains("ui_constraints"));
         expect(!gr::settings::heldValues(scale.get()).contains("layout_hint")) << "a key under meta_information is no setting";
     };
 };

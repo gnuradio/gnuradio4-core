@@ -31,8 +31,7 @@ namespace gr {
  * A key names the one block or subgraph that carries it as its `unique_name` or its `name`. A key no block carries, a
  * key two blocks carry and two keys for one block are refused before any block is made. A key the block does not
  * declare, given or in the file's `parameters`, is refused after the block is constructed and before it joins the graph.
- * A key the block does not declare belongs under the entry's `meta_information`. The entry's map replaces those keys of
- * the block's `parameters`. Every block is constructed with the merged parameters, which its settings check and apply
+ * Each entry overrides the matching keys in the block's `parameters`. The settings check and apply these values
  * when the graph takes the block. Its constructor, `applySettings()` and `start()` see the given values. A port count
  * such as `n_inputs` sizes the ports before the connections are made.
  */
@@ -303,22 +302,6 @@ inline LoadedBlocks loadGraphFromMap(PluginLoader& loader, gr::Graph& resultGrap
         const std::string&  blockUniqueName = identity.uniqueName;
         const std::string&  blockName       = identity.name;
 
-        // the block's own entries win: a block regenerates what it says about itself when it is
-        // constructed, so the file only contributes the keys the block does not regenerate
-        auto restoreMetaInformation = [&grcBlock](BlockModel& createdBlock) {
-            const auto metaIt = grcBlock.find("meta_information");
-            if (metaIt == grcBlock.cend()) {
-                return;
-            }
-            const auto meta = checked_access_ptr<const property_map, false>{metaIt->second.get_if<property_map>()};
-            if (meta == nullptr) {
-                return;
-            }
-            for (const auto& [key, value] : *meta) {
-                createdBlock.metaInformation().try_emplace(key, value);
-            }
-        };
-
         auto loadGraph = [&grcBlock, &loader, &location, &blockName, &blockType](const std::shared_ptr<BlockModel>& graphWrapper) {
             // checked_access_ptr terminates on a null unless not_null is turned off; the non-terminating form keeps the
             // report below reachable for a graph field that is present and not a map
@@ -390,8 +373,21 @@ inline LoadedBlocks loadGraphFromMap(PluginLoader& loader, gr::Graph& resultGrap
         // a recipe takes its exported parameters when the composite is built and has no setting of those names, so
         // they go with the instantiation and leave the settings map. Every other key loads as a setting. A block that is
         // not built from a definition declares none.
-        const auto          split      = splitRecipeParameters(loader, blockType, mergedParameters(&fromFile, given));
-        const property_map& parameters = split.remaining;
+        auto  split      = splitRecipeParameters(loader, blockType, mergedParameters(&fromFile, given));
+        auto& parameters = split.remaining;
+
+        // Old files stored editor layout in parameters. A recipe export has already been
+        // split off, and a caller's override must always go through normal validation.
+        property_map deferred;
+        if (auto layout = parameters.find("ui_constraints"); layout != parameters.end() && (given == nullptr || !given->contains("ui_constraints"))) {
+            const auto type = schedulerId ? loader.schedulerRegistry().describe(*schedulerId) : loader.describeBlock(blockType);
+            if (!type) {
+                // A factory without an accessor can only be queried after construction.
+                deferred.insert(parameters.extract(layout));
+            } else if (!type->declarations->contains("ui_constraints::type")) {
+                parameters.erase(layout);
+            }
+        }
 
         std::shared_ptr<BlockModel> currentBlock;
         if (!isSubgraph) {
@@ -415,11 +411,25 @@ inline LoadedBlocks loadGraphFromMap(PluginLoader& loader, gr::Graph& resultGrap
             currentBlock = std::make_shared<GraphWrapper<gr::Graph>>(gr::Graph(loader, parameters));
         }
 
+        if (const auto metadata = grcBlock.find(serialization_fields::BLOCK_META_INFORMATION); metadata != grcBlock.end()) {
+            const auto* map = metadata->second.get_if<property_map>();
+            if (map == nullptr) {
+                throw gr::exception(std::format("meta_information for '{}' must be a map", blockName));
+            }
+            currentBlock->metaInformation() = *map;
+        }
+
+        if (!deferred.empty() && !currentBlock->typeDeclarations().contains("ui_constraints::type")) {
+            deferred.clear();
+        }
         checkDeclared(currentBlock->writableMembers(), blockName, currentBlock->uniqueName(), currentBlock->typeName(), parameters);
 
         std::ignore = currentBlock->setName(blockName);
         // a definition is constructed with its exported parameters alone, so its other keys load as settings
-        loadEntrySettings(*currentBlock, grcBlock, split.fromDefinition ? &parameters : nullptr, identity);
+        if (split.fromDefinition) {
+            deferred.merge(parameters);
+        }
+        loadEntrySettings(*currentBlock, grcBlock, deferred.empty() ? nullptr : &deferred, identity);
         if (schedulerId.has_value()) {
             // A scheduler's init() hides the block init() that addBlock() calls. The loader initializes the scheduler's
             // settings here.
@@ -427,7 +437,6 @@ inline LoadedBlocks loadGraphFromMap(PluginLoader& loader, gr::Graph& resultGrap
                 throw settings::RefusedSettings(std::format("Unable to create block '{}' of type '{}': {}", blockName, *schedulerId, settings::describeRejected(initialized.error())), initialized.error(), currentBlock->uniqueName());
             }
         }
-        restoreMetaInformation(*currentBlock);
         // a subgraph loads its blocks before it joins the graph, so a refused inner block leaves the graph as it was
         if (isSubgraph) {
             loadGraph(currentBlock);
@@ -526,7 +535,7 @@ inline gr::property_map saveGraphToMap(PluginLoader& loader, const gr::Graph& ro
         const std::size_t  nBlocks = gr::graph::countBlocks<gr::block::Category::NormalBlock>(rootGraph);
         Tensor<pmt::Value> serializedBlocks;
         serializedBlocks.reserve(nBlocks);
-        gr::graph::forEachBlock<gr::block::Category::NormalBlock>(rootGraph, [&serializedBlocks, &loader](const std::shared_ptr<BlockModel>& block) { serializedBlocks.emplace_back(serializeBlock(loader, block, BlockSerializationFlags::All & (~BlockSerializationFlags::Ports))); });
+        gr::graph::forEachBlock<gr::block::Category::NormalBlock>(rootGraph, [&serializedBlocks, &loader](const std::shared_ptr<BlockModel>& block) { serializedBlocks.emplace_back(serializeBlock(loader, block, BlockSerializationFlags::Settings | BlockSerializationFlags::Children)); });
         result["blocks"] = std::move(serializedBlocks);
     }
 
@@ -593,7 +602,7 @@ inline gr::meta::indirect<gr::Graph> loadGrc(PluginLoader& loader, std::string_v
 /// skimming a block sees what it is before how it is configured. Every map in the document is
 /// emitted with these keys first and the remainder lexicographically, which also makes the
 /// output deterministic (the underlying map's own iteration order is a hash artifact).
-inline constexpr std::array<std::string_view, 12> grcYamlKeyOrder{"id", "name", "unique_name", "block_category", "meta_information", "parameters", "tag_couplings", "scheduler", "exported_ports", "blocks", "connections", "graph"};
+inline constexpr std::array<std::string_view, 11> grcYamlKeyOrder{"id", "name", "unique_name", "block_category", "parameters", "tag_couplings", "scheduler", "exported_ports", "blocks", "connections", "graph"};
 
 inline std::string saveGrc(PluginLoader& loader, const gr::Graph& rootGraph) { return pmt::yaml::serialize(detail::saveGraphToMap(loader, rootGraph), grcYamlKeyOrder); }
 

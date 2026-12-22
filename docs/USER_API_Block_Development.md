@@ -124,7 +124,7 @@ std::vector<gr::PortIn<T, gr::Async>>  inputs{};
 std::vector<gr::PortOut<T, gr::Async>> outputs{};
 
 struct Settings {
-    gr::Annotated<gr::Size_t, gr::Visible, gr::Limits<gr::Min<1U>, gr::Max<32U>>, gr::PortCountFor<"inputs">> n_inputs = 2U;
+    gr::Annotated<gr::Size_t, gr::Limits<gr::Min<1U>, gr::Max<32U>>, gr::PortCountFor<"inputs">> n_inputs = 2U;
 
     GR_MAKE_REFLECTABLE(Settings, n_inputs);
 } settings;
@@ -144,6 +144,58 @@ void applySettings(const Settings& s) {
 | `gr::Async`                     | rate-decoupled; excluded from synchronous scheduling |
 | `gr::Optional`                  | may be left unconnected                              |
 | `gr::RequiredSamples<min, max>` | constrain min/max samples per work call              |
+
+### Reflection and graph files
+
+`BlockRegistry::describe(key)` and `PluginLoader::describeBlock(key)` return the
+canonical name and immutable declarations without constructing a block. The result
+owns its name and shares the map through `std::shared_ptr<const property_map>`.
+Retain the description or its `declarations` pointer for as long as you need the data.
+Typed blocks and wrappers borrow the same map through `typeDeclarations()`. Use
+`get()` for held values, `writableMembers()` for write access and `check()` for validation.
+
+#### Declared defaults
+
+A `<key>::default` entry gives a typed configuration initializer. A constructor or
+setup hook can change the value, and a later reset restores the values recorded by
+the live block. A missing default alone says nothing about whether the key is required.
+Framework defaults include chunk sizes and stride. Instance identifiers such as
+`unique_name` and reported status have no declared defaults.
+
+#### Graph compatibility
+
+`BlockHandle::metaInformation()` returns a copy of the instance's opaque application
+data. Applications must synchronize access to the underlying `BlockModel` map.
+Graph files preserve `meta_information` independently of executable settings. Even
+`description` and `<key>::visible` from older files round-trip as application data
+and cannot override declarations. Inspection with `BlockSerializationFlags::StaticData`
+includes `type_declarations` separately. Executable saves omit generated declarations.
+
+Core no longer declares `ui_constraints`. When loading old files, the reader drops
+this layout parameter only if the receiving block, scheduler or recipe does not
+declare it. Explicit caller overrides still undergo validation. Recipe calls now
+reject unknown settings. Put application data under `meta_information`.
+
+#### Inspection and migration
+
+`grinfo blocks` reads registered declarations without constructing blocks when a
+declaration accessor is available. Other factories require an instance. Detailed
+reports construct an instance with no arguments to inspect its ports, tag couplings
+and initial values. JSON schema 3 uses `initialValue` for that observation and reserves
+`default` for independently declared defaults. It omits visibility and UI category
+fields. An empty collection keeps its name and reports `instantiated: false`.
+Sample bounds describe instantiated ports only.
+
+Plugin ABI 19 requires a coordinated rebuild of hosts, schedulers and block libraries.
+Remove `gr::Drawable` and `gr::Visible` from block definitions. Keep rendering and layout
+in the consumer. Keep type declarations in the block source and application-authored metadata in the instance map.
+Use a clean plugin directory for each SDK. The loader checks the plugin interface and block
+and scheduler registration versions before calling their factories. Native library loading
+can execute static initializers before these checks. Registration initializers must therefore
+avoid constructing blocks or exercising ABI-dependent runtime operations.
+Keep plugin implementation symbols private and mark intended entry points with `GNURADIO_EXPORT`.
+The generated plugin targets do this by default. Internal declaration storage is module-local so
+a refused older plugin cannot supply another plugin's declaration callbacks.
 
 ### Port span concepts (for `processBulk`)
 
@@ -185,13 +237,12 @@ A host names each member by its own name, `gain_db` or `overflows`; the structs 
 compiler refuses a name that both structs hold, and a block that declares a setting as a direct
 member of its own. A block without settings declares no `Settings`.
 
-A plain member works; `Annotated<>` adds a description, a unit, visibility and limits. Use it
-when a setting appears in generated documentation or a settings panel, or when its value has limits.
+A plain member works. Use `Annotated<>` to document meaning, units, constraints and update policy.
 
 ### Full syntax
 
 ```cpp
-gr::Annotated<T, Doc<"...">, Unit<"[V]">, Visible, Limits<Min<lo>, Under<hi>>>
+gr::Annotated<T, Doc<"...">, Unit<"[V]">, Limits<Min<lo>, Under<hi>>>
 ```
 
 The variable's name is the setting's name: `Annotated` takes no name string, and every argument after `T` is a type.
@@ -200,7 +251,6 @@ The variable's name is the setting's name: `Annotated` takes no name string, and
 | ------------- | ----------------------------------------------------------------- |
 | `Doc<"...">`  | human-readable description                                        |
 | `Unit<"[V]">` | physical SI unit (ISO 80000-1:2022)                               |
-| `Visible`     | show in UI settings panels                                        |
 | `Limits<...>` | the predicates a number must pass (see "Limits and enumerations") |
 
 A block declares no tag that sets a setting, and the framework infers nothing from a setting's name.
@@ -218,7 +268,7 @@ template<typename U, typename... Arguments>
 using A = gr::Annotated<U, Arguments...>;
 
 struct Settings {
-    A<gr::Size_t, gr::Visible, gr::Limits<gr::Min<1U>, gr::Max<32U>>> n_inputs = 1U;
+    A<gr::Size_t, gr::Limits<gr::Min<1U>, gr::Max<32U>>> n_inputs = 1U;
 
     GR_MAKE_REFLECTABLE(Settings, n_inputs);
 } settings;
@@ -252,7 +302,7 @@ Lists the block type followed by **all** reflected members: the ports and the me
 `Settings` and `Status`.
 The macro enables compile-time reflection, serialisation, and the settings pipeline.
 `gr::Block` adds its own settings `input_chunk_size`, `output_chunk_size`, `stride`, `disconnect_on_done`,
-`compute_domain`, `name`, `ui_constraints` and the read-only `unique_name`. These names are reserved: a block
+`compute_domain`, `name` and the read-only `unique_name`. These names are reserved: a block
 that declares a member of one of them fails to compile, whether or not the base's setting can be written.
 `notification_level` is a scheduler's: a block that declares a member of that name fails to compile.
 
@@ -415,7 +465,7 @@ stops, and takes back its value in force.
 new name at once, `get("name")` too unless the block runs, and `name()`
 returns it once the block applies it, at the start on a stopped graph; a scheduler-managed subgraph
 that runs applies it at its scheduler's next start. It returns the result of the `set()`, a refusal
-included. A host writes the UI map with `set("ui_constraints", ...)`; `uiConstraints()` reads it.
+included.
 
 A notification names the block, the key and a reason: `failed` at the `error` level for a key that
 failed, `changed` at `info` for a key that moved. The nearest scheduler's `notification_level`,
@@ -1262,7 +1312,7 @@ meaning.
 | `snake_case` for reflected settings                | `camelCase` for settings                                                                               |
 | `lowerCamelCase` for methods                       | `snake_case` for methods                                                                               |
 | settings in `struct Settings`, reports in `Status` | settings as direct members of the block                                                                |
-| `Annotated<T, ...>` for user-facing settings       | bare fields for user-facing settings (no UI metadata)                                                  |
+| `Annotated<T, ...>` for user-facing settings       | bare fields where units or limits matter                                                               |
 | `[[nodiscard]]`, `constexpr`, `noexcept`           | omit attributes on processing functions                                                                |
 | `std::expected` / `std::optional` for errors       | throw exceptions in library code                                                                       |
 | `vir::simd` / `std::simd` for SIMD                 | raw compiler intrinsics                                                                                |
@@ -1366,10 +1416,9 @@ Reference: [`Block.hpp`](../core/include/gnuradio-4.0/Block.hpp) (`workInternal`
 
 - [`USER_API_Tensor_Value.md`](USER_API_Tensor_Value.md) — `pmt::Value` and `Tensor<T>`
 - [`USER_API_handling_blocking_blocks.md`](USER_API_handling_blocking_blocks.md) — `BlockingSync<T>` pattern
-- [`USER_API_Drawable_UI.md`](USER_API_Drawable_UI.md) — `Drawable<>` UI blocks
 - [`Block.hpp`](../core/include/gnuradio-4.0/Block.hpp) — `Block<Derived>` base class
 - [`Port.hpp`](../core/include/gnuradio-4.0/Port.hpp) — port types and concepts
-- [`annotated.hpp`](../core/include/gnuradio-4.0/annotated.hpp) — `Annotated<T>`, `Limits`, `Doc`, `Unit`, `Visible`
+- [`annotated.hpp`](../core/include/gnuradio-4.0/annotated.hpp) — `Annotated<T>`, `Limits`, `Doc`, `Unit`
 - [`Tag.hpp`](../core/include/gnuradio-4.0/Tag.hpp) — `Tag` struct and standard keys
 - [`LifeCycle.hpp`](../core/include/gnuradio-4.0/LifeCycle.hpp) — state machine (canonical diagram)
 - `gnuradio4-blocks` — standard block implementations and block-level examples

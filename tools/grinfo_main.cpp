@@ -1,9 +1,8 @@
 // grinfo - report the framework, the directories it searches for blocks, and the blocks and schedulers they bring.
 //
-// No block name is built in: the registry linked into this program, the libraries the plugin loader opens and a
-// default-constructed instance of each registered key are the only sources, so a framework that gains a block
-// reports it here without this program being rebuilt. The one exception is core's `Simple` scheduler, which this
-// program registers itself under one key per execution policy.
+// A block listing uses registered declarations when available. Detailed reports also read
+// an instance created with no parameters. This program registers core's Simple scheduler
+// under one key per execution policy.
 
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE // dladdr, which names the file a block's type information was loaded from
@@ -62,6 +61,8 @@
 
 namespace {
 
+constexpr std::size_t kJsonSchema = 3UZ;
+
 using gr::tools::Directory;
 using gr::tools::searchDirectories;
 
@@ -73,7 +74,7 @@ constexpr std::size_t kWidth = 80UZ;
 
 // The settings gr::Block declares on behalf of every block. They carry the same name, type and default everywhere,
 // so the report leaves them out of a block's own table unless they are asked for.
-constexpr std::array<std::string_view, 9> kFrameworkSettings{"compute_domain", "disconnect_on_done", "input_chunk_size", "name", "notification_level", "output_chunk_size", "stride", "ui_constraints", "unique_name"};
+constexpr std::array<std::string_view, 8> kFrameworkSettings{"compute_domain", "disconnect_on_done", "input_chunk_size", "name", "notification_level", "output_chunk_size", "stride", "unique_name"};
 
 constexpr std::string_view kUsage = R"(grinfo - report the GNU Radio 4 framework, its plugins, blocks and schedulers
 
@@ -111,15 +112,17 @@ A block is reported once however many instantiations it has: their type
 parameters are listed together, and a port or a setting is written in terms of
 those parameters wherever that is what tells the instantiations apart.
 
-What a block or a scheduler reports is read from an instance the registry
-creates with no parameters. The file a key came from is the file the dynamic
-linker holds that instance's type information in, so a block linked into this
-program is told apart from one a library brought.
+Block listing uses registered declarations where available and otherwise
+constructs an instance. Detailed reports construct an instance to observe
+initial values and instantiated ports. In JSON, "initialValue" records that
+observation and "default" appears only for an independently declared default.
+The file a key came from is determined by the dynamic linker from its registered
+declarations or instance type information.
 
 --json, --markdown and --html each select one form of the report, and a
 command line that selects two is refused.
 
-The JSON document carries "schema": 2 and one shape per command. A field the
+The JSON document carries "schema": 3 and one shape per command. A field the
 framework holds nothing in is left out rather than written as null; an array is
 always present, and empty where the block declares none of it.
 
@@ -496,6 +499,7 @@ const int kAddressInThisProgram = 0;
 [[nodiscard]] std::string thisProgramFile() { return fileHolding(static_cast<const void*>(std::addressof(kAddressInThisProgram))); }
 #else
 [[nodiscard]] std::string fileOfType(const gr::BlockModel&) { return {}; }
+[[nodiscard]] std::string fileHolding(const void*) { return {}; }
 
 [[nodiscard]] std::string thisProgramFile() { return {}; }
 #endif
@@ -555,17 +559,19 @@ struct Port {
     std::string dataType;
     std::string portType;
     std::string domain;
-    bool        optional    = false;
-    bool        synchronous = false;
-    bool        collection  = false;
-    std::size_t minSamples  = 0UZ;
-    std::size_t maxSamples  = 0UZ;
+    bool        optional     = false;
+    bool        synchronous  = false;
+    bool        collection   = false;
+    bool        instantiated = true;
+    std::size_t minSamples   = 0UZ;
+    std::size_t maxSamples   = 0UZ;
 };
 
 struct Setting {
     std::string                   name;
     std::string                   type;
-    std::optional<gr::pmt::Value> defaultValue; // nothing where the block stores no default under the name
+    std::optional<gr::pmt::Value> initialValue;
+    std::optional<gr::pmt::Value> declaredDefault;
     std::string                   unit;
     std::string                   documentation;
     std::string                   enumValues;
@@ -573,7 +579,6 @@ struct Setting {
     std::string                   kind;         // `setting`, or `status` for a value the block reports and no caller sets
     std::string                   updatePolicy; // `stopped`, or `topology` for a port key; empty where the block declares none
     std::string                   tagKey;       // the tag key the instance couples the setting to, empty for none
-    bool                          visible = true;
 };
 
 enum class KeyOrigin : std::uint8_t { ThisProgram, BlockLibrary, Plugin, LinkedLibrary, NotAttributed };
@@ -602,7 +607,6 @@ struct Instantiation {
     KeyOrigin                origin = KeyOrigin::NotAttributed;
     std::string              typeName;
     std::string              blockCategory;
-    std::string              uiCategory;
     std::string              error; // why no instance could be made; nothing below is filled then
     bool                     detailed = false;
     std::string              description;
@@ -706,9 +710,10 @@ void collectPorts(gr::BlockModel::DynamicPorts& ports, std::string_view directio
             }
             if (collection->ports.empty()) {
                 Port empty;
-                empty.direction  = std::string(direction);
-                empty.name       = std::format("{} (empty collection)", collection->name);
-                empty.collection = true;
+                empty.direction    = std::string(direction);
+                empty.name         = collection->name;
+                empty.collection   = true;
+                empty.instantiated = false;
                 into.push_back(std::move(empty));
             }
         } else if (auto* port = std::get_if<gr::DynamicPort>(&ports[i]); port != nullptr) {
@@ -718,13 +723,13 @@ void collectPorts(gr::BlockModel::DynamicPorts& ports, std::string_view directio
 }
 
 void collectSettings(const gr::BlockModel& block, std::vector<Setting>& into) {
-    const gr::property_map&     meta      = block.metaInformation();
-    const gr::property_map      defaults  = gr::settings::heldValues(block.get()); // before `init()`, each key at its default
-    const std::set<std::string> writable  = block.writableMembers();
-    const gr::property_map      couplings = block.tagCouplings();
+    const gr::property_map&     meta          = block.typeDeclarations();
+    const gr::property_map      initialValues = gr::settings::heldValues(block.get());
+    const std::set<std::string> writable      = block.writableMembers();
+    const gr::property_map      couplings     = block.tagCouplings();
 
     std::set<std::string> names(writable.begin(), writable.end());
-    for (const auto& [name, _] : defaults) {
+    for (const auto& [name, _] : initialValues) {
         names.emplace(std::string_view(name));
     }
     // a status value holds no value before the block's setup copies its `Status`; its declaration's metadata names it
@@ -736,10 +741,13 @@ void collectSettings(const gr::BlockModel& block, std::vector<Setting>& into) {
     }
     for (const std::string& name : names) {
         Setting setting;
-        setting.name      = name;
-        const auto stored = defaults.find(std::string_view(name));
-        if (stored != defaults.cend()) {
-            setting.defaultValue = stored->second;
+        setting.name = name;
+        if (const auto declared = meta.find(name + "::default"); declared != meta.end()) {
+            setting.declaredDefault = declared->second;
+        }
+        const auto stored = initialValues.find(std::string_view(name));
+        if (stored != initialValues.cend()) {
+            setting.initialValue = stored->second;
             setting.type         = gr::pmt::detail::type_name(stored->second);
         } else {
             setting.type = metaString(meta, name + "::type"); // a key that holds no value, as a status value before the setup's copy
@@ -751,9 +759,6 @@ void collectSettings(const gr::BlockModel& block, std::vector<Setting>& into) {
         setting.kind          = writable.contains(name) ? "setting" : "status";
         setting.updatePolicy  = metaString(meta, name + "::update_policy");
         setting.tagKey        = metaString(couplings, name);
-        if (const auto visible = meta.find(name + "::visible"); visible != meta.cend()) {
-            setting.visible = visible->second.value_or(true);
-        }
         into.push_back(std::move(setting));
     }
 }
@@ -777,10 +782,9 @@ void collectSettings(const gr::BlockModel& block, std::vector<Setting>& into) {
 }
 
 /**
- * @brief Reads one registered key from a default-constructed instance of it.
+ * @brief Reads one registered key and observes an instance when needed.
  *
- * The settings' `describe()` copies a block's annotations into its meta information and its described defaults into
- * their fields, and calls no block hook and checks nothing, so the block is never initialized or started. Anything
+ * Reading declarations calls no block hooks. The block is never initialized or started. Anything
  * the instance throws on the way is kept as that key's error and every other key is read as before.
  */
 [[nodiscard]] Instantiation readKey(Context& context, const std::string& key, Registry registry, bool detailed) {
@@ -792,6 +796,19 @@ void collectSettings(const gr::BlockModel& block, std::vector<Setting>& into) {
     fact.family     = parts.family;
     fact.name       = parts.name;
     fact.parameters = splitParameters(parts.parameters);
+
+    if (registry == Registry::Blocks) {
+        if (const auto type = context.loader.describeBlock(key)) {
+            fact.typeName      = type->canonicalName;
+            fact.description   = metaString(*type->declarations, "description");
+            fact.file          = fileHolding(type->moduleAnchor);
+            fact.origin        = originOfFile(context, fact.file);
+            fact.blockCategory = std::format("{}", type->category);
+            if (!detailed) {
+                return fact;
+            }
+        }
+    }
 
     std::shared_ptr<gr::BlockModel> instance;
     try {
@@ -818,28 +835,22 @@ void collectSettings(const gr::BlockModel& block, std::vector<Setting>& into) {
     fact.typeName = std::string(instance->typeName());
     if (registry == Registry::Blocks) {
         fact.blockCategory = std::format("{}", instance->blockCategory());
-        fact.uiCategory    = std::format("{}", instance->uiCategory());
     }
     if (!detailed) {
         return fact;
     }
 
-    fact.detailed = true;
-    try {
-        gr::settings::detail::settingsOf(*instance).describe();
-    } catch (const gr::exception& error) {
-        fact.settingsError = error.message;
-    } catch (const std::exception& error) {
-        fact.settingsError = error.what();
-    } catch (...) {
-        fact.settingsError = "an exception that is not a std::exception";
-    }
-    fact.description = metaString(instance->metaInformation(), "description");
+    fact.detailed    = true;
+    fact.description = metaString(instance->typeDeclarations(), "description");
     if (registry == Registry::Blocks) {
         collectPorts(instance->dynamicInputPorts(), "input", fact.ports);
         collectPorts(instance->dynamicOutputPorts(), "output", fact.ports);
     }
-    collectSettings(*instance, fact.settings);
+    try {
+        collectSettings(*instance, fact.settings);
+    } catch (const std::exception& error) {
+        fact.settingsError = error.what();
+    }
     return fact;
 }
 
@@ -1044,7 +1055,7 @@ void mergeCells(Merged& merged, const std::vector<std::vector<std::string>>& per
 
 [[nodiscard]] std::string sampleBound(std::size_t count) { return count == std::numeric_limits<std::size_t>::max() ? "unbounded" : std::to_string(count); }
 
-[[nodiscard]] std::string defaultText(const Setting& setting) { return setting.defaultValue.has_value() ? gr::pmt::to_string(*setting.defaultValue) : "(not stored)"; }
+[[nodiscard]] std::string initialValueText(const Setting& setting) { return setting.initialValue.has_value() ? gr::pmt::to_string(*setting.initialValue) : "(not stored)"; }
 
 [[nodiscard]] std::string parameterList(const Instantiation& fact) {
     std::string text;
@@ -1124,7 +1135,7 @@ void printSection(std::string_view indent, std::string_view name, std::string_vi
 
 constexpr std::array<Column, 9> kPortColumns{Column{.header = "port"}, Column{.header = "direction"}, Column{.header = "type"}, Column{.header = "port type", .collapsible = true}, Column{.header = "domain", .collapsible = true}, Column{.header = "sync", .collapsible = true}, Column{.header = "optional", .collapsible = true}, Column{.header = "collection", .collapsible = true}, Column{.header = "samples", .collapsible = true}};
 
-constexpr std::array<Column, 7> kSettingColumns{Column{.header = "setting"}, Column{.header = "type"}, Column{.header = "default"}, Column{.header = "unit", .collapsible = true}, Column{.header = "limits", .collapsible = true, .yieldsFirst = true}, Column{.header = "kind", .collapsible = true}, Column{.header = "update policy", .collapsible = true}};
+constexpr std::array<Column, 7> kSettingColumns{Column{.header = "setting"}, Column{.header = "type"}, Column{.header = "initial"}, Column{.header = "unit", .collapsible = true}, Column{.header = "limits", .collapsible = true, .yieldsFirst = true}, Column{.header = "kind", .collapsible = true}, Column{.header = "update policy", .collapsible = true}};
 
 constexpr std::array<Column, 3> kDifferenceColumns{Column{.header = "item"}, Column{.header = "name"}, Column{.header = "types"}};
 
@@ -1163,7 +1174,9 @@ struct BlockTables {
     for (std::size_t i = 0UZ; i < block.instantiations.size(); ++i) {
         const Instantiation& fact = block.instantiations[i];
         for (const Port& port : fact.ports) {
-            place(ports, portCells, std::format("{}\t{}", port.direction, port.name), i, fact.parameters).push_back({port.dataType, port.portType, port.domain, yesNo(port.synchronous), yesNo(port.optional), yesNo(port.collection), std::format("{}..{}", sampleBound(port.minSamples), sampleBound(port.maxSamples))});
+            const auto label   = port.instantiated ? port.name : std::format("{} (empty collection)", port.name);
+            const auto samples = port.instantiated ? std::format("{}..{}", sampleBound(port.minSamples), sampleBound(port.maxSamples)) : std::string{};
+            place(ports, portCells, std::format("{}\t{}", port.direction, label), i, fact.parameters).push_back({port.dataType, port.portType, port.domain, port.portType.empty() ? "" : yesNo(port.synchronous), port.portType.empty() ? "" : yesNo(port.optional), yesNo(port.collection), samples});
         }
         for (const Setting& setting : fact.settings) {
             if (!allSettings && std::ranges::contains(kFrameworkSettings, std::string_view(setting.name))) {
@@ -1174,7 +1187,7 @@ struct BlockTables {
             if (!setting.enumValues.empty()) {
                 type += std::format(" (enum: {})", setting.enumValues);
             }
-            place(settings, settingCells, setting.name, i, fact.parameters).push_back({std::move(type), defaultText(setting), setting.unit, setting.limits, setting.kind, setting.updatePolicy});
+            place(settings, settingCells, setting.name, i, fact.parameters).push_back({std::move(type), initialValueText(setting), setting.unit, setting.limits, setting.kind, setting.updatePolicy});
         }
     }
 
@@ -1282,7 +1295,7 @@ void printPortsAndSettings(const BlockTables& tables, std::string_view indent) {
         return facts;
     }
     if (first.registry == Registry::Blocks) {
-        facts.emplace_back("category", std::format("{}, UI {}", first.blockCategory, first.uiCategory));
+        facts.emplace_back("category", first.blockCategory);
         // A key registered under a name of its own reports the type it is an alias of, and only then is the row
         // worth a line: the type name of a key that is not an alias is the key itself.
         const auto alias = std::ranges::find_if(block.instantiations, [](const Instantiation& fact) { return !fact.typeName.empty() && fact.typeName != fact.key; });
@@ -1419,7 +1432,7 @@ struct JsonWriter {
     }
 };
 
-// a setting's default as JSON where its type has a JSON form, and as the text the framework's own formatter prints
+// a setting value as JSON where its type has a JSON form, and as the text the framework's own formatter prints
 // where it has not: a complex number, a tensor and a map are strings, and so is a number that does not print as one
 void writeValue(JsonWriter& json, const gr::pmt::Value& value) {
     using ValueType = gr::pmt::Value::ValueType;
@@ -1454,13 +1467,18 @@ void writePort(JsonWriter& json, const Port& port) {
     json.member("dataType", port.dataType);
     json.member("portType", port.portType);
     json.member("domain", port.domain);
-    json.flag("synchronous", port.synchronous);
-    json.flag("optional", port.optional);
+    if (!port.portType.empty()) {
+        json.flag("synchronous", port.synchronous);
+        json.flag("optional", port.optional);
+    }
+    json.flag("instantiated", port.instantiated);
     json.flag("collection", port.collection);
-    json.count("minSamples", port.minSamples);
+    if (port.instantiated) {
+        json.count("minSamples", port.minSamples);
+    }
     // the largest representable count is the port's way of declaring no bound, and a member that is not there is
     // how this document says a thing has no value
-    if (port.maxSamples != std::numeric_limits<std::size_t>::max()) {
+    if (port.instantiated && port.maxSamples != std::numeric_limits<std::size_t>::max()) {
         json.count("maxSamples", port.maxSamples);
     }
     json.endObject();
@@ -1470,9 +1488,13 @@ void writeSetting(JsonWriter& json, const Setting& setting) {
     json.beginObject();
     json.member("name", setting.name);
     json.member("type", setting.type);
-    if (setting.defaultValue.has_value()) {
+    if (setting.declaredDefault.has_value()) {
         json.key("default");
-        writeValue(json, *setting.defaultValue);
+        writeValue(json, *setting.declaredDefault);
+    }
+    if (setting.initialValue.has_value()) {
+        json.key("initialValue");
+        writeValue(json, *setting.initialValue);
     }
     json.member("unit", setting.unit);
     json.member("documentation", setting.documentation);
@@ -1481,7 +1503,6 @@ void writeSetting(JsonWriter& json, const Setting& setting) {
     json.member("kind", setting.kind);
     json.member("updatePolicy", setting.updatePolicy);
     json.member("tagKey", setting.tagKey);
-    json.flag("visible", setting.visible);
     json.flag("framework", std::ranges::contains(kFrameworkSettings, std::string_view(setting.name)));
     json.endObject();
 }
@@ -1493,7 +1514,6 @@ void writeInstantiation(JsonWriter& json, const Instantiation& fact) {
     json.strings("parameters", fact.parameters);
     json.member("typeName", fact.typeName);
     json.member("blockCategory", fact.blockCategory);
-    json.member("uiCategory", fact.uiCategory);
     json.member("error", fact.error);
     json.member("settingsError", fact.settingsError);
     if (fact.detailed) {
@@ -1565,7 +1585,7 @@ void writeTotals(JsonWriter& json, const Totals& totals) {
 void reportVersionAsJson(const Context& context) {
     JsonWriter json;
     json.beginObject();
-    json.count("schema", 2UZ);
+    json.count("schema", kJsonSchema);
     json.member("command", "version");
 
     json.key("framework");
@@ -2091,7 +2111,7 @@ void reportBlocks(Context& context, const Options& options) {
     if (options.form == Form::Json) {
         JsonWriter json;
         json.beginObject();
-        json.count("schema", 2UZ);
+        json.count("schema", kJsonSchema);
         json.member("command", "blocks");
         writeLibraries(json, libraries, Registry::Blocks);
         writeTotals(json, context.totals);
@@ -2122,7 +2142,7 @@ void reportSchedulers(Context& context, const Options& options) {
     if (options.form == Form::Json) {
         JsonWriter json;
         json.beginObject();
-        json.count("schema", 2UZ);
+        json.count("schema", kJsonSchema);
         json.member("command", "schedulers");
         writeLibraries(json, libraries, Registry::Schedulers);
         writeTotals(json, context.totals);
@@ -2156,7 +2176,7 @@ void reportSchedulers(Context& context, const Options& options) {
 void writeDevicesAsJson(const gr::DeviceList& list) {
     JsonWriter json;
     json.beginObject();
-    json.count("schema", 2UZ);
+    json.count("schema", kJsonSchema);
     json.member("command", "devices");
     json.key("units");
     json.beginArray();
@@ -2288,7 +2308,7 @@ void reportDevices(const Context& context, const Options& options) {
     if (options.form == Form::Json) {
         JsonWriter json;
         json.beginObject();
-        json.count("schema", 2UZ);
+        json.count("schema", kJsonSchema);
         json.member("command", "block");
         json.member("query", wanted);
         json.key("blocks");

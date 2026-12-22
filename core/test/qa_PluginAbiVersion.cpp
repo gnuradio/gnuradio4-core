@@ -146,6 +146,30 @@ const boost::ut::suite<"PluginAbiVersion"> pluginAbiVersionTests = [] {
         expect(eq(std::string(block->typeName()), std::string("gr::testing::AbiProbe")));
     };
 
+    "admitted plugin reflection outlives the loader and an instance"_test = [] {
+        BlockRegistry                       registry;
+        SchedulerRegistry                   schedulers;
+        std::shared_ptr<BlockModel>         survivor;
+        std::shared_ptr<const property_map> declaration;
+        {
+            const std::vector<std::string> directories{abiPluginDirectory()};
+            PluginLoader                   loader(registry, schedulers, directories);
+            auto                           first = loader.instantiate(kCurrentKey);
+            survivor                             = loader.instantiate(kCurrentKey);
+            expect(fatal(first != nullptr && survivor != nullptr));
+            const auto type = loader.describeBlock(kCurrentKey);
+            expect(fatal(type.has_value()));
+            declaration = type->declarations;
+            expect(declaration.get() == &first->typeDeclarations());
+            expect(declaration.get() == &survivor->typeDeclarations());
+        }
+        expect(&survivor->typeDeclarations() == declaration.get());
+        auto copy = survivor->typeDeclarations();
+        survivor.reset();
+        expect(declaration->contains("description"));
+        expect(copy == *declaration);
+    };
+
     "a plugin that records the previous ABI version is refused"_test = [] {
         BlockRegistry                  registry;
         SchedulerRegistry              schedulerRegistry;

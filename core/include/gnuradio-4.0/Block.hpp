@@ -575,6 +575,10 @@ struct BlockBase {
 
     std::map<std::string, PropertyCallback> propertyCallbacks;
 
+    property_map                      meta_information{};
+    [[nodiscard]] property_map&       metaInformation() noexcept { return meta_information; }
+    [[nodiscard]] const property_map& metaInformation() const noexcept { return meta_information; }
+
     // replies that found msgOut full, oldest first. They are sent before any newer reply. They are at most as many as
     // msgOut holds.
     std::vector<Message> _unsentReplies;
@@ -758,7 +762,6 @@ public:
     using StrideControl              = ArgumentsTypeList::template find_or_default<is_stride, Stride<0UL, true>>;
     using DroppedTagKeysControl      = ArgumentsTypeList::template find_or_default<is_dropped_tag_keys, DroppedTagKeys<>>;
     using AllowIncompleteFinalUpdate = ArgumentsTypeList::template find_or_default<is_incompleteFinalUpdatePolicy, IncompleteFinalUpdatePolicy<IncompleteFinalUpdateEnum::DROP>>;
-    using DrawableControl            = ArgumentsTypeList::template find_or_default<is_drawable, Drawable<UICategory::None, "">>;
 
     constexpr static bool noTagPropagation       = std::disjunction_v<std::is_same<NoTagPropagation, Arguments>...>;
     constexpr static bool backwardTagPropagation = std::disjunction_v<std::is_same<BackwardTagPropagation, Arguments>...>;
@@ -797,15 +800,16 @@ public:
 
     alignas(kCacheLine) std::shared_ptr<gr::Sequence> progress = std::make_shared<gr::Sequence>();
 
-    using ResamplingValue = std::conditional_t<ResamplingControl::kIsConst, const gr::Size_t, gr::Size_t>;
-    using ResamplingLimit = Limits<Min<gr::Size_t{1U}>>;
-    using ResamplingDoc   = Doc<"For each `input_chunk_size` input samples, `output_chunk_size` output samples are published (in>out: Decimate, in<out: Interpolate, in==out: No change)">;
+    static constexpr bool kDisconnectOnDone = true;
+    using ResamplingValue                   = std::conditional_t<ResamplingControl::kIsConst, const gr::Size_t, gr::Size_t>;
+    using ResamplingLimit                   = Limits<Min<gr::Size_t{1U}>>;
+    using ResamplingDoc                     = Doc<"For each `input_chunk_size` input samples, `output_chunk_size` output samples are published (in>out: Decimate, in<out: Interpolate, in==out: No change)">;
 
     A<ResamplingValue, ResamplingDoc, ResamplingLimit> input_chunk_size                                                          = ResamplingControl::kInputChunkSize;
     A<ResamplingValue, ResamplingDoc, ResamplingLimit> output_chunk_size                                                         = ResamplingControl::kOutputChunkSize;
     using StrideValue                                                                                                            = std::conditional_t<StrideControl::kIsConst, const gr::Size_t, gr::Size_t>;
     A<StrideValue, Doc<"samples between data processing. <N for overlap, >N for skip, =0 for back-to-back.">> stride             = StrideControl::kStride;
-    A<bool, Doc<"If no downstream blocks, declare itself 'DONE' and disconnect from upstream blocks.">>       disconnect_on_done = true;
+    A<bool, Doc<"If no downstream blocks, declare itself 'DONE' and disconnect from upstream blocks.">>       disconnect_on_done = kDisconnectOnDone;
     A<std::string, Doc<"compute domain/IO thread pool name">>                                                 compute_domain     = gr::thread_pool::kDefaultIoPoolId;
 
     gr::Size_t strideCounter = 0UL; // leftover stride from previous calls
@@ -827,24 +831,24 @@ public:
     static_assert(std::atomic_ref<lifecycle::State>::is_always_lock_free, "std::atomic_ref<lifecycle::State> is not lock-free");
 #endif
 
-    //
-    static property_map initMetaInfo() {
-        using namespace std::string_literals;
-        property_map ret;
-        if constexpr (!std::is_same_v<NotDrawable, DrawableControl>) {
-            property_map info;
-            info.insert_or_assign("Category", std::string(gr::meta::enumName(DrawableControl::kCategory).value_or("")));
-            info.insert_or_assign("Toolkit", std::string(DrawableControl::kToolkit));
+    [[nodiscard]] static const property_map& typeDeclarations() { return settings::detail::declarationTable<Derived>().metadata; }
 
-            ret.insert_or_assign("Drawable", info);
-        }
-        return ret;
+private:
+    template<typename TBlock>
+    friend settings::detail::DeclarationTable settings::detail::buildDeclarationTable();
+
+    static void describeFrameworkDefaults(property_map& metadata) {
+        metadata.emplace("input_chunk_size::default", ResamplingControl::kInputChunkSize);
+        metadata.emplace("output_chunk_size::default", ResamplingControl::kOutputChunkSize);
+        metadata.emplace("stride::default", StrideControl::kStride);
+        metadata.emplace("disconnect_on_done::default", kDisconnectOnDone);
+        metadata.emplace("compute_domain::default", gr::thread_pool::kDefaultIoPoolId);
+        metadata.emplace("name::default", gr::meta::type_name<Derived>());
+        // unique_name includes a process-local instance ID.
     }
 
-    A<property_map, Doc<"store non-graph-processing information like UI block position etc.">>       ui_constraints;
-    A<property_map, Doc<"store static non-graph-processing information like Annotated<> info etc.">> meta_information = initMetaInfo();
-
-    GR_MAKE_REFLECTABLE(Block, input_chunk_size, output_chunk_size, stride, disconnect_on_done, compute_domain, unique_name, name, ui_constraints);
+public:
+    GR_MAKE_REFLECTABLE(Block, input_chunk_size, output_chunk_size, stride, disconnect_on_done, compute_domain, unique_name, name);
 
     // TODO: C++26 make sure these are not reflected
     // We support ports that are template parameters or reflected member variables,
@@ -966,7 +970,6 @@ public:
           compute_domain(std::move(other.compute_domain)),                                                               //
           strideCounter(other.strideCounter),                                                                            //
           unique_id(std::move(other.unique_id)), unique_name(std::move(other.unique_name)), name(std::move(other.name)), //
-          ui_constraints(std::move(other.ui_constraints)), meta_information(std::move(other.meta_information)),          //
           msgIn(std::move(other.msgIn)), msgOut(std::move(other.msgOut)),                                                //
           inputStreamCache(static_cast<Derived&>(*this)), outputStreamCache(static_cast<Derived&>(*this)),               //
           _inProcessOneDispatch{false}, _inputTagPresent{false}, _outputTagPending{false},                               //
@@ -3314,13 +3317,6 @@ std::format(R"(gr::work::Status processBulk({}{}{}) {{
         const std::string signatures = (has_port_collection ? "" : signatureProcessOne) + signaturesProcessBulk;
         throw std::invalid_argument(std::format("block {} has neither a valid processOne(...) nor valid processBulk(...) method\nPossible valid signatures (copy-paste):\n\n{}", detail::shortTypeName<TDecayedBlock>(), signatures));
     }
-
-    // test for optional Drawable interface
-    if constexpr (!std::is_same_v<NotDrawable, typename TDecayedBlock::DrawableControl> && !requires(TDecayedBlock t) {
-                      { t.draw() } -> std::same_as<work::Status>;
-                  }) {
-        static_assert(gr::meta::always_false<TDecayedBlock>, "annotated Block<Derived, Drawable<...>, ...> must implement 'work::Status draw() {}'");
-    }
 }
 
 } // namespace gr
@@ -3350,11 +3346,7 @@ template<BlockLike TBlock>
             using Type    = unwrap_if_wrapped_t<RawType>;
             if constexpr ((std::integral<Type> || std::floating_point<Type> || std::is_same_v<Type, std::string>)) {
                 if constexpr (is_annotated<RawType>()) {
-                    ret += std::format("{}{:10} {:<20} - unit: [{}] documentation: {}{}\n",
-                        RawType::visible() ? "" : "_",                       //
-                        refl::type_name<Type>.view(), TMember::kName.view(), //
-                        RawType::unit(), RawType::documentation(),           //
-                        RawType::visible() ? "" : "_");
+                    ret += std::format("{:10} {:<20} - unit: [{}] documentation: {}\n", refl::type_name<Type>.view(), TMember::kName.view(), RawType::unit(), RawType::documentation());
                 } else {
                     ret += std::format("_{:10} {}_\n", refl::type_name<Type>.view(), TMember::kName.view());
                 }
