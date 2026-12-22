@@ -707,8 +707,8 @@ public:
     }
 
     [[nodiscard]] std::optional<RegisteredTypeDescription> describeBlock(std::string_view name) const {
-        if (auto type = _registry->describe(name)) {
-            return type;
+        if (_registry->contains(name)) {
+            return _registry->describe(name);
         }
         if (auto* plugin = pluginForBlockName(name)) {
             return plugin->describeBlock(name);

@@ -113,10 +113,10 @@ A block is reported once however many instantiations it has: their type
 parameters are listed together, and a port or a setting is written in terms of
 those parameters wherever that is what tells the instantiations apart.
 
-What a block or a scheduler reports is read from an instance the registry
-creates with no parameters. The file a key came from is the file the dynamic
-linker holds that instance's type information in, so a block linked into this
-program is told apart from one a library brought.
+Block listing reads registered type declarations. Detailed reports observe an
+instance created with no parameters to obtain defaults and instantiated ports.
+The file a key came from is determined by the dynamic linker from its registered
+declarations or instance type information.
 
 --json, --markdown and --html each select one form of the report, and a
 command line that selects two is refused.
