@@ -30,4 +30,12 @@
 #define GR_LAMBDA_ALWAYS_INLINE [[gnu::always_inline]]
 #endif
 
+// GR_COLD_NOINLINE keeps a rarely called function out of line. GCC and Clang also take a call to it as unlikely; MSVC
+// ignores the GNU attributes (C5030) and has no counterpart of gnu::cold. Write it ahead of the other decl-specifiers.
+#if defined(_MSC_VER) && !defined(__clang__)
+#define GR_COLD_NOINLINE __declspec(noinline)
+#else
+#define GR_COLD_NOINLINE [[gnu::cold, gnu::noinline]]
+#endif
+
 #endif // GNURADIO_META_ATTRIBUTES_HPP

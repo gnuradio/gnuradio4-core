@@ -340,7 +340,7 @@ private:
 #ifdef GR_COMPLEX_SIMD_BUILTIN_VECTORS
     // out of line and by value: Clang otherwise moves the vectors to memory on the path that never calls this. The lanes
     // are read in arrays: Clang reads a lane of a vector by a variable index slowly.
-    [[gnu::cold, gnu::noinline]] static complex_simd withLibraryQuotients(complex_simd quotient, lanes_type ordinary, complex_simd a, complex_simd b) {
+    GR_COLD_NOINLINE static complex_simd withLibraryQuotients(complex_simd quotient, lanes_type ordinary, complex_simd a, complex_simd b) {
         alignas(64) bool       keeps[size()];
         alignas(64) value_type quotients[size()];
         alignas(64) value_type dividends[size()];
@@ -360,7 +360,7 @@ private:
 
     // the magnitude, with std::abs in each lane that is not ordinary. The samples are read from an array: GCC passes a
     // std::complex<float> in one register, and building it there from two lanes is slow.
-    [[gnu::cold, gnu::noinline]] static parts_type withLibraryMagnitudes(parts_type magnitude, lanes_type ordinary, complex_simd a) {
+    GR_COLD_NOINLINE static parts_type withLibraryMagnitudes(parts_type magnitude, lanes_type ordinary, complex_simd a) {
         alignas(64) bool       keeps[size()];
         alignas(64) T          magnitudes[size()];
         alignas(64) value_type samples[size()];
