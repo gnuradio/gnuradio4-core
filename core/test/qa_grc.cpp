@@ -1639,6 +1639,7 @@ connections:
     meta_information:
       layout_hint: top-left
       application_note: free text
+      " private#key ": preserved
       description: forged
       chain: {mode: iq, ports: [0, 1], taps: true}
       paramaters:
@@ -1652,7 +1653,8 @@ connections:
         expect(scale.metaInformation().at("description") != scale.typeDeclarations().at("description"));
         scale.metaInformation()["edited"] = std::string("application");
         const auto reloaded = gr::loadGrc(gr::globalPluginLoader(), gr::saveGrc(gr::globalPluginLoader(), *loaded));
-        expect(onlyBlock(*reloaded).metaInformation() == scale.metaInformation());
+        const auto difference = describeDifference(onlyBlock(*reloaded).metaInformation(), scale.metaInformation());
+        expect(difference.empty()) << difference;
         expect(!gr::settings::heldValues(scale.get()).contains("ui_constraints"));
         expect(!gr::saveGrc(gr::globalPluginLoader(), *loaded).contains("ui_constraints"));
         expect(!gr::settings::heldValues(scale.get()).contains("layout_hint")) << "a key under meta_information is no setting";
