@@ -315,6 +315,32 @@ const boost::ut::suite MirroredMemoryResourceTests = [] {
         }
         expect(!device.isAllocated()) << "the ring gives its memory back";
     };
+
+    "strings of any length cross the ring's end in batches on a mirrored resource"_test = [] {
+        gr::CircularBuffer<std::string> buffer(64UZ, gr::double_mapped_memory_resource::allocator<std::string>());
+        auto                            writer = buffer.new_writer();
+        auto                            reader = buffer.new_reader();
+
+        constexpr std::size_t kBatch = 5UZ;
+        const std::size_t     nTexts = 4UZ * buffer.size() * kBatch;
+        const auto            text   = [](std::size_t i) { return std::string(1UZ + (i * 7UZ) % 60UZ, static_cast<char>('a' + i % 26UZ)); };
+        std::size_t           nEqual = 0UZ;
+        for (std::size_t first = 0UZ; first < nTexts; first += kBatch) {
+            {
+                auto out = writer.reserve(kBatch);
+                for (std::size_t i = 0UZ; i < kBatch; ++i) {
+                    out[i] = text(first + i);
+                }
+                out.publish(kBatch);
+            }
+            auto in = reader.get(kBatch);
+            for (std::size_t i = 0UZ; i < in.size(); ++i) {
+                nEqual += in[i] == text(first + i) ? 1UZ : 0UZ;
+            }
+            std::ignore = in.consume(in.size());
+        }
+        expect(eq(nEqual, nTexts));
+    };
 };
 #endif
 
