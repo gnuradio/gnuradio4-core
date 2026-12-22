@@ -163,7 +163,7 @@ template<std::size_t... Is>
 auto can_processOne_invoke_test(auto& block, const auto& input, std::index_sequence<Is...>) -> decltype(block.processOne(std::get<Is>(input)...));
 
 template<PortReflectable TBlock>
-using simd_return_type_of_can_processOne = meta::simdize<stream_return_type<TBlock>, meta::simdize<stream_input_port_types_tuple<TBlock>>::size()>;
+using simd_return_type_of_can_processOne = meta::simdize<stream_return_type<TBlock>, meta::simdize_size<meta::simdize<stream_input_port_types_tuple<TBlock>>>::value>;
 } // namespace detail
 
 /* A block "can process simd" if its `processOne` function takes at least one argument and all
@@ -180,6 +180,12 @@ concept can_processOne_simd = //
     PortReflectable<TBlock> and traits::block::stream_input_ports<TBlock>::template none_of<port::is_dynamic_port_collection> and traits::block::stream_input_port_types<TBlock>::size() > 0 and requires(TBlock& block, const meta::simdize<stream_input_port_types_tuple<TBlock>>& input_simds) {
         { detail::can_processOne_invoke_test(block, input_simds, stream_input_ports<TBlock>::index_sequence) } -> std::same_as<detail::simd_return_type_of_can_processOne<TBlock>>;
     };
+
+/* A source block opts into SIMD output with `processOne(width)`. Only a block without stream inputs is asked, so a
+ * generic `processOne` of a block with inputs is never instantiated with a width, and may deduce its return type.
+ */
+template<typename TBlock, std::size_t width>
+concept can_processOne_simd_source = PortReflectable<TBlock> and traits::block::stream_input_port_types<TBlock>::size() == 0 and requires(const TBlock& block) { block.processOne(meta::cw<width>); };
 
 template<typename TBlock>
 concept can_processOne_simd_const = //

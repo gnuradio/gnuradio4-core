@@ -305,13 +305,24 @@ using MergedBlockBase = std::conditional_t<(memberForwardsNoTag<TMembers>() || .
     typename MergedBlockBaseOf<TComposed, typename JoinedDroppedTagKeys<typename MemberDroppedTagKeys<TMembers>::type...>::type, NoTagPropagation>::type, //
     typename MergedBlockBaseOf<TComposed, typename JoinedDroppedTagKeys<typename MemberDroppedTagKeys<TMembers>::type...>::type>::type>;
 
-/// common SIMD width of a pack of `meta::any_simd` inputs (they all share one width by construction);
+/// the alignment of the samples a vector V loads; a meta::complex_simd loads samples at any alignment, and vir-simd's
+/// own memory_alignment has no value for it
+template<typename V>
+[[nodiscard]] constexpr std::size_t loadAlignment() noexcept {
+    if constexpr (meta::any_complex_simd<V>) {
+        return alignof(typename V::value_type);
+    } else {
+        return stdx::memory_alignment_v<V>;
+    }
+}
+
+/// common SIMD width of a pack of `meta::any_simd` or `meta::any_complex_simd` inputs (they all share one width by construction);
 /// 0 -- i.e. the native width -- for any other pack.
 /// N.B. hoisted out of the `processOne` return type below, where MSVC ICEs on a comma fold. It has to
 /// stay total (hence the `if constexpr`): MSVC forms that return type before checking the constraints.
 template<typename... Ts>
 [[nodiscard]] constexpr std::size_t simdWidth() noexcept {
-    if constexpr ((meta::any_simd<Ts> && ...)) {
+    if constexpr (((meta::any_simd<Ts> || meta::any_complex_simd<Ts>) && ...)) {
         // assigned rather than folded over the comma operator: every left operand of such a fold is a
         // discarded value, which -Wunused-value rejects under -Werror
         std::size_t width = 0UZ;
@@ -441,8 +452,8 @@ public:
         detail::collectMemberSettings(copies, _leftBlock, _rightBlock);
     }
 
-    template<meta::any_simd... Ts>
-    requires traits::block::can_processOne_simd<Left> and traits::block::can_processOne_simd<Right>
+    template<typename... Ts>
+    requires((meta::any_simd<Ts> || meta::any_complex_simd<Ts>) && ...) and traits::block::can_processOne_simd<Left> and traits::block::can_processOne_simd<Right>
     constexpr meta::simdize<ReturnType, detail::simdWidth<Ts...>()> processOne(const Ts&... inputs) const {
         static_assert(traits::block::stream_output_port_types<Left>::size == 1, "TODO: SIMD for multiple output ports not implemented yet");
         return apply_right<InId, traits::block::stream_input_port_types<Right>::size() - InId - 1>(std::tie(inputs...), apply_left<traits::block::stream_input_port_types<Left>::size()>(std::tie(inputs...)));
@@ -461,7 +472,7 @@ public:
         } else {
             using LeftResult = typename traits::block::stream_return_type<Left>;
             using V          = meta::simdize<LeftResult, N>;
-            alignas(stdx::memory_alignment_v<V>) LeftResult tmp[V::size()];
+            alignas(detail::loadAlignment<V>()) LeftResult tmp[V::size()];
             for (std::size_t i = 0UZ; i < V::size(); ++i) {
                 tmp[i] = _leftBlock.processOne();
             }
