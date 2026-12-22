@@ -893,6 +893,7 @@ private:
                 port.emplace("is_optional", PortDesc::kIsOptional);
                 port.emplace("is_synchronous", PortDesc::kIsSynch);
                 auto& direction = PortDesc::kIsInput ? inputs : outputs;
+                port.emplace("index", static_cast<std::uint64_t>(direction.size()));
                 direction.emplace(std::string_view(PortDesc::Name), std::move(port));
             });
             // An override can repeat a name within a direction. Never publish a partial schema.

@@ -157,6 +157,7 @@ The schema is a property map with `version` (uint32, currently `1`) and two maps
 | Field             | Meaning                                                      |
 | ----------------- | ------------------------------------------------------------ |
 | `type`            | Portable name of the descriptor's `inner_value_type`         |
+| `index`           | Zero-based declaration order within this direction (uint64)  |
 | `collection_kind` | `single`, `fixed` (array) or `dynamic` (vector)              |
 | `fixed_extent`    | Declared length (uint64), present only for fixed collections |
 | `port_kind`       | `stream` or `message`                                        |

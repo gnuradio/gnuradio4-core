@@ -135,6 +135,9 @@ const boost::ut::suite<"port schema"> schemaTests = [] {
         const auto& schema  = mapAt(meta, "gr:port_schema");
         const auto& inputs  = mapAt(schema, "inputs");
         const auto& outputs = mapAt(schema, "outputs");
+        expect(meta.at("stride::default") == Value(gr::Size_t{0}));
+        expect(mapAt(inputs, "in").at("index") == Value(std::uint64_t{0}));
+        expect(mapAt(inputs, "other").at("index") == Value(std::uint64_t{1}));
         expect(inputs.size() == 2UZ && inputs.contains("in") && inputs.contains("other"));
         expect(outputs.size() == 1UZ && outputs.contains("sum"));
         // Joining the other input leaves two external inputs named "in".
