@@ -199,9 +199,9 @@ Follows the ISO 80000-1:2022 Quantities and Units conventions:
   * https://blog.ansi.org/iso-80000-1-2022-quantities-and-units/
 )*">; // long-term goal: enable compile-time checks based on https://github.com/mpusz/mp-units (N.B. will become part of C++26)
 
-    Annotated<std::string, Visible, Doc<"portable port data type name">>                              data_type = "<unknown>";
-    Annotated<std::string, Visible, Doc<"port name">>                                                 name;
-    Annotated<float, Visible, Doc<"sampling rate in samples per second (Hz)">>                        sample_rate = 1.f;
+    Annotated<std::string, Doc<"portable port data type name">>                                       data_type = "<unknown>";
+    Annotated<std::string, Doc<"port name">>                                                          name;
+    Annotated<float, Doc<"sampling rate in samples per second (Hz)">>                                 sample_rate = 1.f;
     Annotated<std::string, Doc<"name of the signal">>                                                 signal_name = "<unnamed>";
     Annotated<std::string, Doc<"physical quantity (e.g., 'voltage'). Follows ISO 80000-1:2022.">>     signal_quantity{};
     Annotated<std::string, Doc<"unit of measurement (e.g., '[V]', '[m]'). Follows ISO 80000-1:2022">> signal_unit{};

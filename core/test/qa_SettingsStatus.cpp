@@ -445,7 +445,7 @@ const suite<"SettingsStatus: the struct Status"> statusTests = [] {
         expect(meter.check({}).has_value());
         const std::set<std::string> writable = meter.writableMembers();
         expect(writable.contains("limit") && !writable.contains("peak") && !writable.contains("count"));
-        const property_map& metadata = gr::settings::detail::metaInformationOf(meter);
+        const property_map& metadata = meter.typeDeclarations();
         for (std::string_view field : {"peak::access", "peak::unit", "peak::documentation", "count::type"}) {
             expect(metadata.contains(field)) << field;
         }

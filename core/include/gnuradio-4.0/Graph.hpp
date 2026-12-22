@@ -303,7 +303,6 @@ public:
             }
         }
 
-        updateMetaInformation();
         if (_composite != nullptr) { // the stream paths through a recipe composite follow its exports
             attachStreamPaths();
         }
@@ -510,12 +509,6 @@ private:
             }
         }
         return std::make_pair(bookkeepingCollection.end(), false);
-    }
-
-    void updateMetaInformation() {
-        auto& info                  = this->metaInformation();
-        info["exportedInputPorts"]  = exportedPortsFor(_exportedInputPortsForBlock);
-        info["exportedOutputPorts"] = exportedPortsFor(_exportedOutputPortsForBlock);
     }
 };
 
