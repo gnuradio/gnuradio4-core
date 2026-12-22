@@ -712,7 +712,7 @@ void collectPorts(const gr::BlockModel& block, gr::BlockModel::DynamicPorts& por
                 empty.name         = collection->name;
                 empty.collection   = true;
                 empty.instantiated = false;
-                if (const auto* port = gr::tools::declaredPort(block, direction == "input" ? "inputs" : "outputs", collection->name);
+                if (const auto* port = gr::tools::declaredPort(block.typeDeclarations(), direction == "input" ? "inputs" : "outputs", collection->name);
                     port && port->contains("is_optional") && port->contains("is_synchronous") && port->contains("port_kind")) {
                     empty.dataType    = metaString(*port, "type");
                     empty.portType    = metaString(*port, "port_kind") == "message" ? "MESSAGE" : "STREAM";
