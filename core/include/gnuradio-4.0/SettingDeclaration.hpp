@@ -192,7 +192,7 @@ template<typename T>
 }
 
 template<typename T>
-[[nodiscard]] const auto& undecorated(const T& member) {
+[[nodiscard]] constexpr const auto& undecorated(const T& member) {
     if constexpr (AnnotatedType<T>) {
         return member.value;
     } else if constexpr (gr::meta::is_immutable<T>::value) {
@@ -357,7 +357,7 @@ struct FlatMember<TBlock, kIdx, kInner> {
     static constexpr std::size_t kIndex        = kIdx;
 
     static decltype(auto) of(auto& block) { return refl::data_member<kInner>(refl::data_member<kIdx>(block)); }
-    static decltype(auto) inStruct(auto& settings) { return refl::data_member<kInner>(settings); }
+    static constexpr decltype(auto) inStruct(auto& settings) { return refl::data_member<kInner>(settings); }
 };
 
 // the flat member `kFlat` of the block: its reflected members with its `Settings` and `Status` members replaced by those
@@ -819,13 +819,59 @@ consteval bool independentDefaults() {
     }
 }
 
+// A successful probe does not license running the initializer at runtime.
+// Copy transient constexpr allocations out as arrays before converting to PMT.
+template<typename S, typename Member>
+void describeConstantDefault(property_map& metadata, const std::string& key) {
+    constexpr auto read = [] {
+        S settings{};
+        return undecorated(Member::inStruct(settings));
+    };
+    using T = decltype(read());
+    if constexpr (!requires { typename std::bool_constant<(static_cast<void>(read()), true)>; }) {
+        return; // A field (e.g. mutable state) need not be readable in a constant expression.
+    } else if constexpr (kIsText<T> || kIsSequence<T>) {
+        using Element = typename T::value_type;
+        constexpr auto size = read().size();
+        if constexpr (!kIsText<Element> || size == 0UZ) {
+            constexpr auto values = [=] {
+                std::array<Element, size> result{};
+                std::ranges::copy(read(), result.begin());
+                return result;
+            }();
+            if constexpr (kIsText<T>) {
+                metadata.emplace(key, std::string(values.begin(), values.end()));
+            } else {
+                metadata.emplace(key, storedValue(values));
+            }
+        }
+    } else {
+        constexpr auto value = read();
+        metadata.emplace(key, storedValue(value));
+    }
+}
+
 template<typename TBlock>
 void describeSettingDefaults(property_map& metadata) {
-    if constexpr (holdsSettingsStruct<TBlock>() && independentDefaults<typename SettingsStructOf<TBlock>::type>()) {
-        const typename TBlock::Settings defaults{};
+    using S = typename SettingsStructOf<TBlock>::type;
+    if constexpr (holdsSettingsStruct<TBlock>() && independentDefaults<S>()) {
+        constexpr bool optedIn = requires { S::kReflectDefaults; };
+        std::conditional_t<optedIn, std::optional<S>, std::nullptr_t> defaults{};
+        if constexpr (optedIn) {
+            try {
+                defaults.emplace();
+            } catch (...) {
+                return; // Optional defaults must not prevent publishing the type.
+            }
+        }
         forEachFlatMember<TBlock>([&]<typename Member>(Member) {
             if constexpr (Member::kInStruct && !Member::kInStatus && reflectedMemberOf<TBlock, Member>().role == ReflectedMember::Role::setting) {
-                metadata.emplace(std::format("{}::default", Member::kName.view()), storedValue(undecorated(Member::inStruct(defaults))));
+                const auto key = std::format("{}::default", Member::kName.view());
+                if constexpr (optedIn) {
+                    metadata.emplace(key, storedValue(undecorated(Member::inStruct(*defaults))));
+                } else {
+                    describeConstantDefault<S, Member>(metadata, key);
+                }
             }
         });
     }

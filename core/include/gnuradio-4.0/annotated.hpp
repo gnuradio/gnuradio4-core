@@ -667,7 +667,7 @@ struct Annotated {
     static_assert(std::is_enum_v<std::remove_cv_t<T>> || LimitType::kNoPredicate || detail::LimitNumber<std::remove_cv_t<T>>, "Limits annotates a number setting, or an enumeration with OneOf");
     static_assert((std::is_enum_v<std::remove_cv_t<T>> && !LimitType::kOneOfAlone) || LimitType::template fitsIn<std::remove_cv_t<T>>(), "a predicate of Limits names a value the setting's type cannot hold");
 
-    T value;
+    T value{};
 
 private:
     template<typename TBlock>

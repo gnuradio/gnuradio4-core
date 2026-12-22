@@ -57,6 +57,40 @@ struct Device : gr::Block<Device> {
     GR_MAKE_REFLECTABLE(Device, settings);
 };
 
+struct ConstantOnly : gr::Block<ConstantOnly> {
+    struct Base {
+        static constexpr int initialGain() { return std::is_constant_evaluated() ? 7 : ++Device::probes; }
+        int gain = initialGain();
+        GR_MAKE_REFLECTABLE(Base, gain);
+    };
+    struct Settings : Base {
+        gr::Annotated<int> zero{};
+        int         scaled = 2 * gain;
+        std::string label  = "longer than a small string";
+        GR_MAKE_REFLECTABLE(Settings, scaled, label, zero);
+    } settings;
+    GR_MAKE_REFLECTABLE(ConstantOnly, settings);
+};
+
+struct OptOut : gr::Block<OptOut> {
+    struct Settings {
+        static constexpr bool kReflectDefaults = false;
+        int gain = 42;
+        GR_MAKE_REFLECTABLE(Settings, gain);
+    } settings;
+    GR_MAKE_REFLECTABLE(OptOut, settings);
+};
+
+struct Throws : gr::Block<Throws> {
+    struct Settings {
+        static constexpr bool kReflectDefaults = true;
+        Settings() { throw std::runtime_error("no default"); }
+        int gain = 8;
+        GR_MAKE_REFLECTABLE(Settings, gain);
+    } settings;
+    GR_MAKE_REFLECTABLE(Throws, settings);
+};
+
 struct Independent : gr::Block<Independent> {
     struct Settings {
         static constexpr bool kReflectDefaults = true;
@@ -260,7 +294,16 @@ const boost::ut::suite<"describe"> _describe = [] {
     "settings initialization is independent only when safe"_test = [] {
         const auto& device = Device::typeDeclarations();
         expect(device.contains("gain::type") && !device.contains("gain::default"));
+        const auto& constant = ConstantOnly::typeDeclarations();
+        expect(constant.at("gain::default") == Value(7));
+        expect(constant.at("scaled::default") == Value(14));
+        expect(constant.at("zero::default") == Value(0));
+        expect(constant.at("label::default") == Value("longer than a small string"));
         expect(eq(Device::probes, 0));
+        expect(!OptOut::typeDeclarations().contains("gain::default"));
+        const auto& failed = Throws::typeDeclarations();
+        expect(failed.contains("gain::type") && !failed.contains("gain::default"));
+        expect(failed.contains("stride::default"));
         expect(!Exported::typeDeclarations().contains("level::default"));
         const auto& meta = Independent::typeDeclarations();
         expect(meta.at("offset::default") == Value(std::int64_t{-42}));

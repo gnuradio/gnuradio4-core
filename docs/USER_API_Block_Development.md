@@ -157,13 +157,20 @@ means no independent default was supplied. This includes `unique_name`, reported
 status and values requiring a device. Constructed values, setup adjustments and
 reset values can differ. Setting a value still goes through the normal checks.
 
-For a reflected aggregate `Settings`, Core checks that `Settings{}` can be evaluated
-as a constant expression. It then constructs one temporary when building the
-declaration table. Initializers must be deterministic and side-effect free. Set
-`static constexpr bool kReflectDefaults = false;` inside `Settings` to opt out,
-including when runtime evaluation differs from constant evaluation. Set it to
-`true` only for independently safe initializers the compiler cannot evaluate,
-such as an empty property map. This applies to the entire struct. Keep resource
+Core reads automatic defaults from an aggregate `Settings{}` during constant
+evaluation only. This includes earlier and inherited members. A compiler or
+standard library that cannot evaluate an initializer can leave defaults absent.
+Set `static constexpr bool kReflectDefaults = false;` in `Settings` when the
+runtime value differs (including `std::is_constant_evaluated()` branches), or
+when the defaults depend on a device, environment, clock or process state.
+
+Set `static constexpr bool kReflectDefaults = true;` only to permit a runtime
+settings temporary when building the declaration table, for example for maps,
+tensors or nonempty lists of strings. The promise covers the entire struct,
+including inherited members. Override an inherited opt-in if new fields make
+it unsafe. Initialization must be deterministic, independent of block construction
+and free of external side effects. Local allocation is fine. If initialization
+throws, the type and its other declarations remain available. Keep resource
 acquisition and settings adjustments in the runtime hooks.
 
 `metaInformation()` reads or modifies an instance's opaque application metadata. The graph reader
