@@ -150,7 +150,7 @@ template<typename T>
 template<typename T>
 [[nodiscard]] std::map<std::string, std::size_t> outsideTheBound(const std::vector<std::complex<T>>& a, const std::vector<std::complex<T>>& b) {
     using C                     = std::complex<T>;
-    using Wide                  = std::complex<double>; // libgcc divides float in double, libc++ in float
+    using Wide                  = std::complex<double>;
     using V                     = gr::meta::complex_simd<T, 8>;
     constexpr std::size_t kSize = V::size();
 
@@ -194,8 +194,17 @@ template<typename T>
         eachPart("real(a), a.imag()", real(x) + x.imag(), [](C p, C) { return p.real() + p.imag(); }, 0);
         eachPart("norm(a)", norm(x), [](C p, C) { return std::norm(p); }, 1);
         eachPart("abs(a)", abs(x), [](C p, C) { return std::abs(p); }, 1);
-        each("a / b", x / y, [](C p, C q) { return C(Wide(p) / Wide(q)); }, 5);
-        each("real(b) / a", real(y) / x, [](C p, C q) { return C(Wide(static_cast<double>(q.real())) / Wide(p)); }, 5);
+        // A quotient passes near the one computed in double, or equal to std::complex's own. Some standard libraries
+        // divide complex<float> in float, where very large parts overflow and very small ones lose digits.
+        const auto eachQuotient = [&](const std::string& operation, const V& tried, auto operands) {
+            const std::span<const C> lanes = complexOf(tried);
+            for (std::size_t k = 0UZ; k < kSize; ++k) {
+                const auto [dividend, divisor] = operands(a[i + k], b[i + k]);
+                check(operation, near(C(Wide(dividend) / Wide(divisor)), lanes[k], 5) || near(dividend / divisor, lanes[k], 0));
+            }
+        };
+        eachQuotient("a / b", x / y, [](C p, C q) { return std::pair(p, q); });
+        eachQuotient("real(b) / a", real(y) / x, [](C p, C q) { return std::pair(C(q.real()), p); });
 
         const V                  product = x * y;
         const std::span<const C> lanes   = complexOf(product);
