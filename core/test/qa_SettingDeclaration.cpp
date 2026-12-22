@@ -48,6 +48,30 @@ struct Bounded : gr::Block<Bounded> {
     [[nodiscard]] constexpr float processOne(float x) const noexcept { return x; }
 };
 
+struct Device : gr::Block<Device> {
+    inline static int probes = 0;
+    struct Settings {
+        int gain = ++probes;
+        GR_MAKE_REFLECTABLE(Settings, gain);
+    } settings;
+    GR_MAKE_REFLECTABLE(Device, settings);
+};
+
+struct Independent : gr::Block<Independent> {
+    struct Settings {
+        static constexpr bool kReflectDefaults = true;
+        const std::int64_t offset = -42;
+        std::uint64_t count = UINT64_MAX;
+        bool enabled = false;
+        std::string text{};
+        std::complex<double> value{1., -2.};
+        std::vector<float> empty{};
+        property_map data{{"key", 3}};
+        GR_MAKE_REFLECTABLE(Settings, offset, count, enabled, text, value, empty, data);
+    } settings;
+    GR_MAKE_REFLECTABLE(Independent, settings);
+};
+
 struct Mixer : gr::Block<Mixer> {
     using Description = gr::Doc<"a reflected block that declares its keys by annotations">;
     inline static int constructions = 0;
@@ -233,6 +257,22 @@ const boost::ut::suite<"describe"> _describe = [] {
     using namespace boost::ut;
     using namespace qa_setting_declaration;
 
+    "settings initialization is independent only when safe"_test = [] {
+        const auto& device = Device::typeDeclarations();
+        expect(device.contains("gain::type") && !device.contains("gain::default"));
+        expect(eq(Device::probes, 0));
+        expect(!Exported::typeDeclarations().contains("level::default"));
+        const auto& meta = Independent::typeDeclarations();
+        expect(meta.at("offset::default") == Value(std::int64_t{-42}));
+        expect(meta.at("offset::access") == Value("read_only"));
+        expect(meta.at("count::default") == Value(UINT64_MAX));
+        expect(meta.at("enabled::default") == Value(false));
+        expect(meta.at("text::default") == Value(""));
+        expect(meta.at("value::default") == Value(std::complex<double>{1., -2.}));
+        expect(meta.at("empty::default") == Value(std::vector<float>{}));
+        expect(meta.at("data::default") == Value(property_map{{"key", 3}}));
+    };
+
     "registry declarations do not require construction"_test = [] {
         gr::BlockRegistry registry;
         Mixer::constructions = 0;
@@ -243,6 +283,14 @@ const boost::ut::suite<"describe"> _describe = [] {
         expect(eq(type->canonicalName, gr::meta::type_name<Mixer>()));
         expect(&type->declarations == &Mixer::typeDeclarations());
         expect(eq(metaText(type->declarations, "sample_rate::documentation"), std::string("the input's rate")));
+        expect(type->declarations.at("sample_rate::default") == Value(1e6f));
+        expect(type->declarations.at("mode::default") == Value("automatic"));
+        expect(type->declarations.at("ppm::default") == Value(0.0));
+        expect(type->declarations.at("corner::default") == Value(std::vector<double>{0., 1.}));
+        expect(type->declarations.at("taps::default") == Value(std::vector<float>{1.f}));
+        expect(type->declarations.at("input_chunk_size::default") == Value(gr::Size_t{1}));
+        expect(type->declarations.at("disconnect_on_done::default") == Value(true));
+        expect(!type->declarations.contains("unique_name::default"));
         expect(eq(Mixer::constructions, 0));
         expect(throws<std::runtime_error>([&] { std::ignore = registry.create("documented", {}); }));
         Mixer::failConstruction = false;

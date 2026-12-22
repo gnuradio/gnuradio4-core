@@ -152,6 +152,20 @@ and wrappers share these declarations through `typeDeclarations()`. They include
 description and setting annotations. Keep the implementation library loaded while borrowing
 the map. Use `get()` for held values, `writableMembers()` for write access and `check()` for validation.
 
+A present `<key>::default` gives the typed configuration initializer. An absent key
+means no independent default was supplied. This includes `unique_name`, reported
+status and values requiring a device. Constructed values, setup adjustments and
+reset values can differ. Setting a value still goes through the normal checks.
+
+For a reflected aggregate `Settings`, Core checks that `Settings{}` can be evaluated
+as a constant expression. It then constructs one temporary when building the
+declaration table. Initializers must be deterministic and side-effect free. Set
+`static constexpr bool kReflectDefaults = false;` inside `Settings` to opt out,
+including when runtime evaluation differs from constant evaluation. Set it to
+`true` only for independently safe initializers the compiler cannot evaluate,
+such as an empty property map. This applies to the entire struct. Keep resource
+acquisition and settings adjustments in the runtime hooks.
+
 `metaInformation()` reads or modifies an instance's opaque application metadata. The graph reader
 preserves `meta_information` independently of executable settings, and the writer saves it when
 nonempty. Inspection with `BlockSerializationFlags::StaticData` includes the authoritative
