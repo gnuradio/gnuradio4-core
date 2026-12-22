@@ -282,9 +282,19 @@ public:
             return;
         }
 
-        _blockTypeHandlers.insert(anotherRegistry._blockTypeHandlers.cbegin(), anotherRegistry._blockTypeHandlers.cend());
-        _abiVersions.insert(anotherRegistry._abiVersions.cbegin(), anotherRegistry._abiVersions.cend());
-        _accessors.insert(anotherRegistry._accessors.cbegin(), anotherRegistry._accessors.cend());
+        // A collision keeps the entire destination registration, even when
+        // both entries use the same factory and only one has an accessor.
+        for (const auto& [key, handler] : anotherRegistry._blockTypeHandlers) {
+            if (!_blockTypeHandlers.emplace(key, handler).second) {
+                continue;
+            }
+            if (auto version = anotherRegistry._abiVersions.find(key); version != anotherRegistry._abiVersions.end()) {
+                _abiVersions.emplace(*version);
+            }
+            if (auto accessor = anotherRegistry._accessors.find(key); accessor != anotherRegistry._accessors.end()) {
+                _accessors.emplace(*accessor);
+            }
+        }
     }
 };
 

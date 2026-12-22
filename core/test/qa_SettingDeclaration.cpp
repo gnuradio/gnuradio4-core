@@ -273,6 +273,26 @@ const boost::ut::suite<"describe"> _describe = [] {
         expect(meta.at("data::default") == Value(property_map{{"key", 3}}));
     };
 
+    "registry merge keeps each accessor with the winning registration"_test = [] {
+        const auto record = gr::makeBlockRegistration<Mixer, "=alias">([](property_map params) -> std::unique_ptr<gr::BlockModel> {
+            return std::make_unique<gr::BlockWrapper<Mixer>>(std::move(params));
+        });
+        gr::BlockRegistry manual;
+        gr::BlockRegistry incoming;
+        expect(manual.insert(record.name, "", record.factory));
+        expect(gr::insertBlockFactory(incoming, record));
+        manual.merge(incoming);
+        gr::BlockRegistry moved(std::move(manual));
+        expect(!moved.describe(record.name));
+        auto saved = moved.takeEntries();
+        expect(moved.insert("alias", "", record.factory));
+        expect(!moved.describe("alias"));
+        moved.restoreEntries(std::move(saved), false);
+        const auto alias = moved.describe("alias");
+        expect(fatal(alias.has_value()));
+        expect(&alias->declarations == &Mixer::typeDeclarations());
+    };
+
     "registry declarations do not require construction"_test = [] {
         gr::BlockRegistry registry;
         Mixer::constructions = 0;
