@@ -330,6 +330,14 @@ or in a graph file, resolves through its registered provider and fills only the
 fields left at `nullptr`. A named field keeps its resource.
 A resource that is a `gr::MirroredMemoryResource` fills the stream field only: it
 serves stream rings, and the tag buffer stays on the heap.
+When that resource is not host-accessible, an edge between two ports of the `gr::CPU`
+domain, message ports included, does not take it and keeps the buffer's default. A
+block that reaches device memory declares it on its ports, for example
+`gr::PortIn<float, gr::GPU>`. A resource named in `dataResource` is used as named, and
+the author of the graph keeps host blocks off that edge.
+A buffer on a host-accessible `gr::MirroredMemoryResource` copies no sample at its end
+when the sample type is trivially copyable. A buffer of any other type, such as
+`std::string` or `gr::Message`, copies at its end as on any other resource.
 
 ---
 

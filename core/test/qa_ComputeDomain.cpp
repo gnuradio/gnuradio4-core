@@ -251,7 +251,7 @@ const suite<"ComputeDomain::parse"> _parseTests = [] {
 namespace qa_compute_domain {
 
 // a ring resource of a provider's own, here on core's double-mapped memory
-struct SharedRingResource final : gr::MirroredMemoryResource {
+struct SharedRingResource : gr::MirroredMemoryResource {
     gr::double_mapped_memory_resource& mapped = *gr::double_mapped_memory_resource::defaultAllocator();
 
     void* do_allocate(std::size_t bytes, std::size_t alignment) override { return mapped.allocate(bytes, alignment); }
@@ -263,6 +263,15 @@ struct SharedRingResource final : gr::MirroredMemoryResource {
 
 std::pmr::memory_resource* sharedRingProvider(const gr::ComputeDomain&, void*) {
     static SharedRingResource resource;
+    return &resource;
+}
+
+struct DeviceRingResource final : SharedRingResource {
+    [[nodiscard]] bool isHostAccessible() const noexcept override { return false; }
+};
+
+std::pmr::memory_resource* deviceRingProvider(const gr::ComputeDomain&, void*) {
+    static DeviceRingResource resource;
     return &resource;
 }
 
@@ -296,15 +305,31 @@ struct RecordingSink : gr::Block<RecordingSink> {
     GR_MAKE_REFLECTABLE(RecordingSink, in);
 
     std::size_t              received = 0UZ;
+    std::vector<float>       samples;
     std::vector<std::size_t> tagIndices;
 
     gr::work::Status processBulk(gr::InputSpanLike auto& inSpan) {
         for (const gr::Tag& tag : inSpan.rawTags) {
             tagIndices.push_back(tag.index);
         }
+        samples.insert(samples.end(), inSpan.begin(), inSpan.end());
         received += inSpan.size();
         inSpan.consumeTags(inSpan.size());
         std::ignore = inSpan.consume(inSpan.size());
+        return gr::work::Status::OK;
+    }
+};
+
+// a port of the GPU domain stands for a device's side of the copy
+template<typename TInputDomain, typename TOutputDomain>
+struct DomainCopy : gr::Block<DomainCopy<TInputDomain, TOutputDomain>> {
+    gr::PortIn<float, TInputDomain>   in;
+    gr::PortOut<float, TOutputDomain> out;
+
+    GR_MAKE_REFLECTABLE(DomainCopy, in, out);
+
+    gr::work::Status processBulk(std::span<const float> input, std::span<float> output) {
+        std::ranges::copy(input, output.begin());
         return gr::work::Status::OK;
     }
 };
@@ -334,6 +359,37 @@ const suite<"ComputeDomain edge"> _edgeTests = [] {
 
         expect(eq(sink.received, kSamples));
         expect(sink.tagIndices == std::vector{kTagSample}) << "the tag crosses the edge at its sample";
+    };
+
+    "a graph on a device's domain runs with host blocks at its ends"_test = [] {
+        gr::ComputeRegistry::instance().register_provider("qa-device-ring", &deviceRingProvider);
+        auto* resource = deviceRingProvider({}, nullptr);
+
+        gr::Graph flow;
+        flow.compute_domain = "gpu:qa-device-ring";
+        auto source         = std::make_shared<gr::BlockWrapper<TaggingSource>>();
+        auto upload         = std::make_shared<gr::BlockWrapper<DomainCopy<gr::CPU, gr::GPU>>>();
+        auto download       = std::make_shared<gr::BlockWrapper<DomainCopy<gr::GPU, gr::CPU>>>();
+        auto sink           = std::make_shared<gr::BlockWrapper<RecordingSink>>();
+        for (const std::shared_ptr<gr::BlockModel>& block : std::initializer_list<std::shared_ptr<gr::BlockModel>>{source, upload, download, sink}) {
+            flow.addBlock(block); // the block takes the graph's compute_domain
+        }
+        expect(flow.connect(source, {"out"}, upload, {"in"}).has_value());
+        expect(flow.connect(upload, {"out"}, download, {"in"}).has_value());
+        expect(flow.connect(download, {"out"}, sink, {"in"}).has_value());
+        expect(fatal(flow.connectPendingEdges()));
+
+        expect(source->blockRef().out.dataResource() != resource) << "the ring between two host ports is on the host";
+        expect(upload->blockRef().out.dataResource() == resource);
+        expect(download->blockRef().out.dataResource() != resource) << "the ring between two host ports is on the host";
+
+        gr::scheduler::Simple<> scheduler{};
+        expect(fatal(scheduler.exchange(std::move(flow)).has_value()));
+        expect(scheduler.runAndWait().has_value());
+
+        std::vector<float> expected(kSamples);
+        std::iota(expected.begin(), expected.end(), 0.0f);
+        expect(sink->blockRef().samples == expected) << "every sample crosses the device blocks";
     };
 };
 #endif

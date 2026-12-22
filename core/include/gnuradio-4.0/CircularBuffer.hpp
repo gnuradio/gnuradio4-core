@@ -78,14 +78,20 @@ constexpr std::size_t round_up(std::size_t num_to_round, std::size_t multiple) n
  * @brief a memory resource for the storage of a CircularBuffer: an allocation of n bytes maps 2n bytes of address
  * space, and byte n + i is byte i
  *
- * A ring on such a resource copies no sample at its end. It makes one allocation of n bytes, n a multiple of
- * granularity() and of the element size, and deallocates it with the same n. Its size is rounded up to that multiple.
+ * A ring of trivially copyable elements on such a resource copies no sample at its end. Any other element, such as a
+ * std::string or a Message, can hold its own address and is not sound at two addresses: on a host-accessible resource
+ * its ring allocates twice its size and copies at its end, as on any other resource. Each ring makes one allocation of
+ * n bytes, n a multiple of granularity() and of the element size, and deallocates it with the same n. Its size is
+ * rounded up to that multiple.
+ *
  * When isHostAccessible() returns false, the 2n bytes need only be addresses: the ring constructs, reads, writes and
  * destroys no element, and its spans carry the addresses for code that can reach the memory, such as a device's
- * kernels. The blocks at both ends of such a ring reach the memory themselves; the authors of the resource and of the
- * graph keep host blocks off the edge, and core does not check them. The scheduler primes a feedback loop by writing
- * default samples on the host into the ring that closes it, and such a ring closes no loop. The resource serves rings
- * only and is not a general allocator. Examples are shared memory, huge pages and the memory of a device.
+ * kernels. The blocks at both ends of such a ring reach the memory themselves. A compute domain gives such a
+ * resource only to an edge between two ports of another domain, such as PortIn<float, GPU>. One between two ports of the
+ * CPU domain keeps its default. A resource that the edge itself names is used as named: the author of the graph keeps
+ * host blocks off that edge, and core does not check them. The scheduler primes a feedback loop by writing default
+ * samples on the host into the ring that closes it, and such a ring closes no loop. The resource serves rings only and
+ * is not a general allocator. Examples are shared memory, huge pages and the memory of a device.
  *
  * The destructor is defined in the library gnuradio-shared-state, which emits the type information of the class once
  * for the whole program. A ring recognizes a resource that another shared object defines, a loaded plugin included.
@@ -278,7 +284,7 @@ private:
         BufferImpl(const std::size_t min_size, Allocator allocator) : BufferImpl(min_size, allocator, dynamic_cast<const MirroredMemoryResource*>(allocator.resource())) {}
         BufferImpl(const std::size_t min_size, Allocator allocator, const MirroredMemoryResource* mirror)
             : _allocator(allocator),                                                                           //
-              _isMmapAllocated(mirror != nullptr),                                                             //
+              _isMmapAllocated(needsNoCopy(mirror)),                                                           //
               _isHostAccessible(mirror == nullptr || mirror->isHostAccessible()),                              //
               _size(align_with_granularity(min_size, mirror ? mirror->granularity() : 0UZ)), _mask(_size - 1), //
               _is_power_of_two(std::has_single_bit(_size)),                                                    //
@@ -304,6 +310,9 @@ private:
                 return cursor % _size;
             }
         }
+
+        // on the host, an element that is not trivially copyable is not sound at two addresses, and its ring copies at the end
+        static bool needsNoCopy(const MirroredMemoryResource* mirror) { return mirror != nullptr && (std::is_trivially_copyable_v<T> || !mirror->isHostAccessible()); }
 
         // granularity 0: any size
         constexpr static std::size_t align_with_granularity(std::size_t min_elems, std::size_t granularity) {
