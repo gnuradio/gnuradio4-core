@@ -217,6 +217,44 @@ struct SlowStartSource : gr::Block<SlowStartSource> {
     [[nodiscard]] constexpr float processOne() const noexcept { return 1.0f; }
 };
 
+// a sink whose device is as slow to open as SlowStartSource's
+struct SlowStartSink : gr::Block<SlowStartSink> {
+    gr::PortIn<float> in;
+
+    GR_MAKE_REFLECTABLE(SlowStartSink, in);
+
+    std::atomic<std::size_t> _nReceived{0UZ};
+
+    void start() {
+        gSlowStartEntered.store(true, std::memory_order_release);
+        gSlowStartReleased.wait(false, std::memory_order_acquire);
+    }
+
+    void processOne(float) { _nReceived.fetch_add(1UZ, std::memory_order_relaxed); }
+};
+
+// a source whose device delivers a bounded stream from the first work() call on. The device keeps no sample: those it
+// delivers before the graph's slow device is open are lost.
+struct LiveSource : gr::Block<LiveSource> {
+    gr::PortOut<float> out;
+
+    GR_MAKE_REFLECTABLE(LiveSource, out);
+
+    std::size_t              _nDelivered = 0UZ;
+    std::atomic<std::size_t> _nLost{0UZ};
+
+    gr::work::Status processBulk(gr::OutputSpanLike auto& outSpan) {
+        const std::size_t nDelivered = std::min(outSpan.size(), kSamplesBeforeTerminal - _nDelivered);
+        const bool        taken      = gSlowStartReleased.load(std::memory_order_acquire);
+        _nDelivered += nDelivered;
+        outSpan.publish(taken ? nDelivered : 0UZ);
+        if (!taken) {
+            _nLost.fetch_add(nDelivered, std::memory_order_release);
+        }
+        return gr::work::Status::OK;
+    }
+};
+
 // a source whose device is named by a setting it cannot resolve: applySettings() throws while the graph
 // is built, which is the user code Block::init() runs
 struct ThrowingInitSource : gr::Block<ThrowingInitSource> {
@@ -845,6 +883,9 @@ void expectFailedBySubScheduler(const TestScheduler& parent, bool ended, const s
     }
     return false;
 }
+
+constexpr gr::Size_t kShortStartLimitMs = 1000U; // a watchdog_timeout that a slow start outlasts
+constexpr auto       kSlowStart         = std::chrono::milliseconds(1500);
 
 constexpr auto kRunBound   = std::chrono::milliseconds(500);
 constexpr auto kEventBound = std::chrono::seconds(5);
@@ -2201,6 +2242,48 @@ const boost::ut::suite<"a start that cannot complete"> failedStartTests = [] {
         if (gr::lifecycle::isActive(scheduler.state())) {
             scheduler.requestStop();
         }
+    };
+
+    // the sub-scheduler's device opens after watchdog_timeout has passed and the parent has reported its wait. The
+    // parent's source runs once the device is open
+    "a parent's source loses no sample while a sub-scheduler's start outlasts watchdog_timeout"_test = [] {
+        qa_sched::gSlowStartEntered.store(false, std::memory_order_release);
+        qa_sched::gSlowStartReleased.store(false, std::memory_order_release);
+
+        gr::Graph innerFlow;
+        auto&     sink  = innerFlow.emplaceBlock<qa_sched::SlowStartSink>();
+        auto      inner = std::make_shared<gr::SchedulerWrapper<qa_sched::TestScheduler>>();
+        inner->setGraph(std::move(innerFlow));
+        expect(inner->exportPort(true, std::string(sink.unique_name), gr::PortDirection::INPUT, "in", "in").has_value());
+
+        gr::Graph                             flow;
+        auto&                                 source     = flow.emplaceBlock<qa_sched::LiveSource>();
+        const std::shared_ptr<gr::BlockModel> innerBlock = flow.addBlock(gr::SchedulerModel::asBlockModelPtr(inner));
+        expect(flow.connect(flow.blocks()[0], gr::PortDefinition{"out"}, innerBlock, gr::PortDefinition{"in"}).has_value());
+
+        qa_sched::TestScheduler parent({{"watchdog_timeout", qa_sched::kShortStartLimitMs}});
+        expect(parent.exchange(std::move(flow)).has_value());
+        gr::MsgPortIn fromParent;
+        expect(parent.msgOut.connect(fromParent).has_value());
+
+        std::thread runner([&parent] { std::ignore = parent.runAndWait(); });
+        expect(qa_sched::awaitCondition([] { return qa_sched::gSlowStartEntered.load(std::memory_order_acquire); })) << "the sub-scheduler's start never reached its sink";
+        // the report comes after watchdog_timeout. A parent that gives up on the start runs its source instead
+        expect(qa_sched::awaitCondition([&fromParent, &innerBlock] {
+            auto       messages = fromParent.streamReader().get();
+            const bool reported = std::ranges::any_of(messages, [&innerBlock](const gr::Message& message) { //
+                return message.endpoint == gr::scheduler::property::kSubSchedulerStarting && message.data.has_value() && message.data->at("uniqueName").value_or(std::string_view{}) == innerBlock->uniqueName();
+            });
+            std::ignore         = messages.consume(messages.size());
+            return reported;
+        })) << "the parent did not report the start it waits for";
+        qa_sched::gSlowStartReleased.store(true, std::memory_order_release);
+        qa_sched::gSlowStartReleased.notify_all();
+
+        expect(qa_sched::awaitCondition([&sink] { return sink._nReceived.load(std::memory_order_relaxed) >= qa_sched::kSamplesBeforeTerminal; })) << "the sub-scheduler did not receive every sample";
+        expect(eq(source._nLost.load(std::memory_order_acquire), 0UZ)) << "the parent's source ran before the sub-scheduler's device was open";
+        parent.requestStop();
+        runner.join();
     };
 
     "runAndWait returns the reason a start could not complete and leaves the scheduler in ERROR"_test = [] {
@@ -3661,9 +3744,8 @@ const boost::ut::suite<"adopting a sub-scheduler"> subSchedulerAdoptionTests = [
         runner.join();
     };
 
-    // the adoption waits up to watchdog_timeout for a worker of the sub-scheduler. A start that failed has none to wait
-    // for. The report and the sub-scheduler's own start errors reach msgOut together, from the test's thread and a
-    // worker
+    // the adoption waits for a worker of the sub-scheduler. A start that failed has none to wait for.
+    // The report and the sub-scheduler's own start errors reach msgOut together, from the test's thread and a worker
     "an adopted sub-scheduler whose start fails is reported with its reason before the timeout"_test = [] {
         auto pool = qa_sched::fixedPool(qa_sched::kAdoptionPoolName, 3U);
 
@@ -3705,7 +3787,7 @@ const boost::ut::suite<"adopting a sub-scheduler"> subSchedulerAdoptionTests = [
     };
 
     // a start still in progress has no worker yet and is not a failure. The adoption keeps waiting for the worker.
-    "an adopted sub-scheduler whose start is slow is waited for and runs"_test = [] {
+    "an adopted sub-scheduler whose start outlasts watchdog_timeout is waited for and runs"_test = [] {
         qa_sched::gSubSchedulerSamples.store(0UZ, std::memory_order_relaxed);
         qa_sched::gSlowStartEntered.store(false, std::memory_order_release);
         qa_sched::gSlowStartReleased.store(false, std::memory_order_release);
@@ -3720,7 +3802,7 @@ const boost::ut::suite<"adopting a sub-scheduler"> subSchedulerAdoptionTests = [
         inner->setGraph(std::move(innerFlow));
         const std::shared_ptr<gr::BlockModel> innerBlock = gr::SchedulerModel::asBlockModelPtr(inner);
 
-        qa_sched::AdoptingScheduler outer({{"poolName", std::string(qa_sched::kAdoptionPoolName)}, {"watchdog_timeout", static_cast<gr::Size_t>(std::chrono::milliseconds(qa_sched::kEventBound).count())}});
+        qa_sched::AdoptingScheduler outer({{"poolName", std::string(qa_sched::kAdoptionPoolName)}, {"watchdog_timeout", qa_sched::kShortStartLimitMs}});
         expect(outer.exchange(qa_sched::makeEndlessGraph()).has_value());
 
         gr::MsgPortIn fromOuter;
@@ -3737,7 +3819,7 @@ const boost::ut::suite<"adopting a sub-scheduler"> subSchedulerAdoptionTests = [
         });
 
         expect(qa_sched::awaitCondition([] { return qa_sched::gSlowStartEntered.load(std::memory_order_acquire); })) << "the sub-scheduler's start never reached its source";
-        std::this_thread::sleep_for(qa_sched::kRunBound); // the start stays in progress for the timeout the failed-start case allows
+        std::this_thread::sleep_for(qa_sched::kSlowStart); // the start stays in progress for longer than watchdog_timeout
         const bool returnedDuringStart = returned.load(std::memory_order_acquire);
         qa_sched::gSlowStartReleased.store(true, std::memory_order_release);
         qa_sched::gSlowStartReleased.notify_all();

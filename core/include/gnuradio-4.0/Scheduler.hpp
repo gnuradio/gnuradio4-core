@@ -162,6 +162,8 @@ inline static const char* const kSchedulerInspect   = "SchedulerInspect";
 inline static const char* const kSchedulerInspected = "SchedulerInspected";
 
 inline static const char* const kInputWithoutEdge = "InputWithoutEdge"; // names a mandatory synchronous input that no edge feeds
+
+inline static const char* const kSubSchedulerStarting = "SubSchedulerStarting"; // names a sub-scheduler whose start this scheduler still waits for
 } // namespace property
 
 enum class ExecutionPolicy {
@@ -2721,6 +2723,16 @@ protected:
         publishOnOwnWriter(std::move(message));
     }
 
+    // The report is a notification, not an error: rungraph ends a run at the first error, and a slow start is no failure
+    void emitStartWaitReport(std::string_view subScheduler, std::chrono::milliseconds waited) {
+        Message message;
+        message.cmd         = message::Command::Notify;
+        message.serviceName = this->unique_name;
+        message.endpoint    = scheduler::property::kSubSchedulerStarting;
+        message.data        = property_map{{"uniqueName", std::string(subScheduler)}, {"waited_ms", static_cast<std::uint64_t>(waited.count())}};
+        publishOnOwnWriter(std::move(message));
+    }
+
     // publishes one message on msgOut through a writer of its own on the multi-producer ring. The port's own writer
     // belongs to the caller that holds the message service's flag. A message that finds msgOut full is dropped and
     // counted.
@@ -3157,21 +3169,43 @@ protected:
 
     enum class SubSchedulerStart { workerRunning, failed, stopped, noWorkerInTime };
 
-    // waits at most watchdog_timeout for a sub-scheduler's start to settle. A worker counts itself before its run can end
-    // in ERROR, so ERROR with no worker counted is a failed start. A stop that claims the start leaves no worker and no
-    // ERROR
-    [[nodiscard]] SubSchedulerStart awaitSubSchedulerStart(const BlockModel& block, SchedulerModel& schedulerModel) const {
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(settings.watchdog_timeout.value);
+    // waits for a sub-scheduler's start to settle. The wait has no time limit while a thread carries out the start.
+    // Before that the start waits for its thread, and after it the workers wait for threads of their pool. Each of these
+    // two waits lasts at most watchdog_timeout. A worker counts itself before its run can end in ERROR, so ERROR with no
+    // worker counted is a failed start. A stop that claims the start leaves no worker and no ERROR. A stop or an error
+    // of this scheduler ends the wait as well: its sweep can wait for a lock that the caller holds, or for another
+    // sub-scheduler. A stop sent as a message can be read only after the wait, where the waiting worker is the one that
+    // reads the messages. A nested start() must not wait for this scheduler's graph to run: at this scheduler's
+    // own start, and in a single-threaded run, the graph runs only after the wait.
+    // A wait longer than watchdog_timeout and 1 s is reported on msgOut, again each time it has doubled. runAndWait()
+    // and Runtime::start() hold their caller during this scheduler's own start: only another thread can read the report
+    // in that time. The outer scheduler of a nested one passes the report on once its own start has ended
+    [[nodiscard]] SubSchedulerStart awaitSubSchedulerStart(const BlockModel& block, SchedulerModel& schedulerModel) {
+        const auto                limit       = std::chrono::milliseconds(settings.watchdog_timeout.value);
+        const auto                begin       = std::chrono::steady_clock::now();
+        auto                      deadline    = begin + limit;
+        std::chrono::milliseconds reportAfter = std::max(limit, std::chrono::milliseconds(1000));
         while (true) {
-            const lifecycle::State state = block.state();
+            const bool             isStarting = settings::detail::settingsOf(block).isStarting();
+            const lifecycle::State state      = block.state();
             if (schedulerModel.workerStarted()) {
                 return SubSchedulerStart::workerRunning;
             }
             if (state == lifecycle::State::ERROR) {
                 return SubSchedulerStart::failed;
             }
-            if (lifecycle::isShuttingDown(state)) {
+            if (lifecycle::isShuttingDown(state) || !lifecycle::isActive(this->state())) {
                 return SubSchedulerStart::stopped;
+            }
+            if (isStarting) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                const auto now = std::chrono::steady_clock::now();
+                deadline       = now + limit;
+                if (now - begin >= reportAfter) {
+                    emitStartWaitReport(block.uniqueName(), std::chrono::duration_cast<std::chrono::milliseconds>(now - begin));
+                    reportAfter *= 2;
+                }
+                continue;
             }
             if (std::chrono::steady_clock::now() >= deadline) {
                 return SubSchedulerStart::noWorkerInTime;

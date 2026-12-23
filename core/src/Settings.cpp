@@ -1541,6 +1541,11 @@ void SettingsBase::moveState(BlockState state) {
     _settled.notify_all();
 }
 
+bool SettingsBase::isStarting() const {
+    const std::lock_guard lock(_lock);
+    return _state == BlockState::starting;
+}
+
 void SettingsBase::endFields() {
     const std::lock_guard lock(_lock);
     _fieldsEnded = true;

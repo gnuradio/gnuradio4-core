@@ -329,7 +329,7 @@ void qualify() {
         gr::SchedulerWrapper<gr::scheduler::Simple<Policy>> scheduler;
         scheduler.setGraph(std::move(outer));
         expect(scheduler.start().has_value());
-        expect(wait([&] { return inner->blockRef().entered.load() && scheduler.workerStarted(); }));
+        expect(wait([&] { return inner->blockRef().entered.load(); }));
         auto drain = std::async(std::launch::async, [&] { return scheduler.stopAfterDrain(std::chrono::seconds(2)); });
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
         inner->blockRef().released = true;
