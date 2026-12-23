@@ -74,8 +74,9 @@ ComputeRegistry& computeRegistry() {
 }
 
 double_mapped_memory_resource* defaultDoubleMappedResource() {
-    static double_mapped_memory_resource resource;
-    return &resource;
+    // never destroyed: a static object made before the first call releases its rings at exit, after the statics made later are destroyed
+    static double_mapped_memory_resource* const resource = new double_mapped_memory_resource;
+    return resource;
 }
 
 std::atomic<std::size_t>& doubleMappedBufferCount() noexcept {

@@ -94,6 +94,9 @@ constexpr std::size_t round_up(std::size_t num_to_round, std::size_t multiple) n
  * error. The resource serves rings only and is not a general allocator. Examples are shared memory, huge pages and the
  * memory of a device.
  *
+ * The resource outlives every ring on it. A static object can hold a ring until the program ends, and a resource for
+ * such a ring is never destroyed.
+ *
  * The destructor is defined in the library gnuradio-shared-state, which emits the type information of the class once
  * for the whole program. A ring recognizes a resource that another shared object defines, a loaded plugin included.
  */

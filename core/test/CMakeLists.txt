@@ -28,6 +28,7 @@ set(_CORE_TESTS
     qa_BlockMessages
     qa_BlockRegistration
     qa_ComputeDomain
+    qa_GraphAtExit
     qa_DataSet
     qa_DestructionSafety
     qa_DynamicPort
