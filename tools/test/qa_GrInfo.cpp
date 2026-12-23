@@ -640,7 +640,8 @@ const boost::ut::suite<"GrInfo"> grInfoTests = [] {
         expect(schedulers.output.contains("timeout_ms")) << "a scheduler's own setting" << schedulers.output;
         expect(schedulers.output.contains("scheduler keys")) << schedulers.output;
         expect(!schedulers.output.contains("unique_name")) << "the framework's settings stay behind --all-settings" << schedulers.output;
-        for (const std::string_view blockOnly : {"no stream ports", "ports", "alias of", "category"}) {
+        // Match indented report labels. A library path can itself contain a directory named "ports".
+        for (const std::string_view blockOnly : {"  no stream ports", "  ports", "  alias of", "  category"}) {
             expect(!schedulers.output.contains(blockOnly)) << "a scheduler entry prints nothing only a block has:" << blockOnly << schedulers.output;
         }
     };

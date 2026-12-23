@@ -869,6 +869,7 @@ template<typename TBlock>
     }
     TBlock::describeFrameworkDefaults(table.metadata);
     describeSettingDefaults<TBlock>(table.metadata);
+    TBlock::describePorts(table.metadata);
     return table;
 }
 

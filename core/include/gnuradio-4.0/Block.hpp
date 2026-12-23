@@ -841,6 +841,37 @@ private:
         // unique_name includes a process-local instance ID.
     }
 
+    static void describePorts(property_map& metadata) {
+        // A collection can be empty. Read the effective descriptors before any port objects exist.
+        if constexpr (Derived::blockCategory == block::Category::NormalBlock && PortReflectable<Derived>) {
+            using Descriptors = traits::block::all_port_descriptors<Derived>;
+            property_map inputs;
+            property_map outputs;
+            Descriptors::for_each([&]<typename PortDesc>(auto, PortDesc*) {
+                property_map port;
+                port.emplace("type", meta::type_name<typename PortDesc::inner_value_type>());
+                port.emplace("collection_kind", PortDesc::kIsStaticCollection ? "fixed" : PortDesc::kIsDynamicCollection ? "dynamic" : "single");
+                if constexpr (PortDesc::kIsStaticCollection) {
+                    port.emplace("fixed_extent", static_cast<std::uint64_t>(std::tuple_size_v<typename PortDesc::value_type>));
+                }
+                port.emplace("port_kind", PortDesc::kPortType == PortType::STREAM ? "stream" : "message");
+                port.emplace("is_optional", PortDesc::kIsOptional);
+                port.emplace("is_synchronous", PortDesc::kIsSynch);
+                auto& direction = PortDesc::kIsInput ? inputs : outputs;
+                port.emplace("index", static_cast<std::uint64_t>(direction.size()));
+                direction.emplace(std::string_view(PortDesc::Name), std::move(port));
+            });
+            // An override can repeat a name within a direction. Never publish a partial schema.
+            if (inputs.size() + outputs.size() == Descriptors::size) {
+                property_map schema;
+                schema.emplace("version", std::uint32_t{1});
+                schema.emplace("inputs", std::move(inputs));
+                schema.emplace("outputs", std::move(outputs));
+                metadata.emplace("gr:port_schema", std::move(schema));
+            }
+        }
+    }
+
 public:
     GR_MAKE_REFLECTABLE(Block, input_chunk_size, output_chunk_size, stride, disconnect_on_done, compute_domain, unique_name, name);
 

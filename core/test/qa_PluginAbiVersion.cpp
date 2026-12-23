@@ -173,6 +173,7 @@ const boost::ut::suite<"PluginAbiVersion"> pluginAbiVersionTests = [] {
         auto copy = survivor->typeDeclarations();
         survivor.reset();
         expect(declaration->contains("description"));
+        expect(declaration->contains("gr:port_schema"));
         expect(copy == *declaration);
     };
 
