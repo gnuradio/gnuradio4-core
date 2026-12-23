@@ -116,7 +116,7 @@ Block listing uses registered declarations where available and otherwise
 constructs an instance. Detailed reports construct an instance to observe
 initial values and instantiated ports. In JSON, "initialValue" records that
 observation and "default" appears only for an independently declared default.
-"runtimeDefault" marks a setting whose value is determined at runtime.
+"runtimeDefault" means no explicit value is equivalent to omitting the setting.
 The dynamic linker identifies the file a key came from using its registered
 module address or instance type information.
 
