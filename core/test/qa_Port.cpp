@@ -887,6 +887,27 @@ const boost::ut::suite<"PortMetaInfo"> _pmi = [] { // NOSONAR (N.B. lambda size)
     };
 };
 
+namespace {
+template<typename TOutput, typename TInput>
+concept Connectable = requires(TOutput& output, TInput& input) { output.connect(input); };
+} // namespace
+
+const boost::ut::suite<"Port domains"> _portDomains = [] {
+    using namespace boost::ut;
+    using namespace gr;
+
+    "an output connects only to an input of its own domain"_test = [] {
+        static_assert(Connectable<PortOut<float>, PortIn<float>>);
+        static_assert(!Connectable<PortOut<float, GPU>, PortIn<float>>);
+        static_assert(!Connectable<PortOut<float>, PortIn<float, GPU>>);
+
+        PortOut<float, GPU> out;
+        PortIn<float, GPU>  in;
+        expect(out.connect(in).has_value());
+        expect(in.isConnected());
+    };
+};
+
 const boost::ut::suite<"DynamicPort"> _dyn = [] { // NOSONAR (N.B. lambda size)
     using namespace boost::ut;
     using namespace gr;
