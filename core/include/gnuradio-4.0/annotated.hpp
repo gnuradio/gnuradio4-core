@@ -73,7 +73,7 @@ static_assert(!Documentation<EmptyUnit>);
  */
 struct StoppedOnly {};
 
-/// The block determines this setting at runtime. Its initializer still runs during discovery.
+/// No value of this setting is equivalent to omitting it. Discovery runs the initializer but publishes no default.
 struct RuntimeDefault {};
 
 /**

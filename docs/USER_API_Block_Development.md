@@ -169,19 +169,24 @@ reads and other runtime work into the block constructor, `start()` or `applySett
 
 ```cpp
 struct Settings {
-    float gain = 1.f;
-    std::vector<std::string> labels{"left", "right"};
-    gr::Annotated<std::string, gr::RuntimeDefault, gr::Doc<"device serial">> serial{};
+    std::string device{};
+    gr::Annotated<bool, gr::RuntimeDefault, gr::Doc<"automatic gain control">> gain_mode = false;
 
-    GR_MAKE_REFLECTABLE(Settings, gain, labels, serial);
+    GR_MAKE_REFLECTABLE(Settings, device, gain_mode);
 } settings;
 ```
 
-Here the catalog publishes `gain::default`, `labels::default` and
-`serial::runtime_default = true`. The empty string is a sentinel, so the catalog
-omits `serial::default`. Use the same annotation when the effective value depends
-on another setting or the input. The initializer still runs. The annotation has
-no effect on validation, explicit overrides or the block's live values.
+Use `gr::RuntimeDefault` only when no value of the setting is equivalent to
+omitting it. Here the block checks `this->isGiven(settings.gain_mode)` before
+writing to the device. Omitting the setting leaves automatic gain control
+alone. Explicit `false` turns it off and `true` turns it on. The catalog publishes
+`gain_mode::runtime_default = true` and omits `gain_mode::default`. The annotation
+does not change initialization, validation or how the block applies settings.
+
+Keep a default when it expresses the caller's request. Here an empty device
+name selects the system default, so the catalog publishes `device::default = ""`.
+Likewise, if `taps = 0` requests automatic filter design, publish zero and
+report the designed length separately in `Status`.
 
 If a struct cannot safely run its initializers during discovery, declare
 `static constexpr bool kReflectDefaults = false;` inside `Settings`. Derived
