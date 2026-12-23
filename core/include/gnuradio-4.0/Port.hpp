@@ -1123,8 +1123,11 @@ public:
         return {};
     }
 
+    /// connects this output to an input of the same sample type and the same domain
     template<typename Other>
-    [[nodiscard]] std::expected<void, Error> connect(Other&& other) {
+    [[nodiscard]] std::expected<void, Error> connect(Other&& other)
+    requires(domain() == std::remove_cvref_t<Other>::domain())
+    {
         static_assert(kIsOutput && std::remove_cvref_t<Other>::kIsInput);
         static_assert(std::is_same_v<value_type, typename std::remove_cvref_t<Other>::value_type>);
         auto src_buffer = writerHandlerInternal();
