@@ -344,6 +344,7 @@ public:
     std::expected<void, Rejected> init();
     [[nodiscard]] bool            heldNotReady() const;
     [[nodiscard]] bool            isSetUp() const;
+    [[nodiscard]] bool            isStarting() const; // true while a thread carries out the block's start. The start of a scheduler ends when it releases its workers
     // the pending changes apply unless another thread holds the lock or applies; with nothing pending it reads one atomic
     // flag; it returns the failed keys
     Rejected applyStagedParameters() {
