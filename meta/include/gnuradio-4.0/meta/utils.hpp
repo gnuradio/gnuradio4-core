@@ -1056,6 +1056,11 @@ concept arithmetic_or_complex_like = std::is_arithmetic_v<std::remove_cvref_t<T>
 template<typename T>
 struct is_arithmetic_sample : std::bool_constant<arithmetic_or_complex_like<T>> {};
 
+/** A complex number of any arithmetic type, such as the std::complex<std::int16_t> of a radio. */
+template<typename T>
+requires std::is_arithmetic_v<T>
+struct is_arithmetic_sample<std::complex<T>> : std::true_type {};
+
 template<typename T>
 inline constexpr bool is_arithmetic_sample_v = is_arithmetic_sample<std::remove_cvref_t<T>>::value;
 

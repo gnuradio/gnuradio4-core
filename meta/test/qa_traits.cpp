@@ -35,6 +35,8 @@ static_assert(gr::arithmetic_or_complex_like<float>);
 static_assert(gr::arithmetic_or_complex_like<std::complex<double>>);
 static_assert(gr::arithmetic_sample_like<float>);
 static_assert(gr::arithmetic_sample_like<std::complex<double>>);
+static_assert(gr::arithmetic_sample_like<std::complex<std::int8_t>>);
+static_assert(gr::arithmetic_sample_like<const std::complex<std::int16_t>&>);
 static_assert(!gr::arithmetic_sample_like<std::vector<float>>);
 
 class MyClass {

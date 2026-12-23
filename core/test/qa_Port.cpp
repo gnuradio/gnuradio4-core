@@ -956,6 +956,8 @@ const boost::ut::suite<"DynamicPort"> _dyn = [] { // NOSONAR (N.B. lambda size)
         expect(port::decodePortType(dynSrc.portMaskInfo()) == PortType::STREAM);
         expect(port::decodeDirection(dynSrc.portMaskInfo()) == PortDirection::OUTPUT);
         expect(dynSrc.isArithmeticLikeValueType());
+        PortOut<std::complex<std::int16_t>> complexIntegers;
+        expect(DynamicPort(complexIntegers, DynamicPort::non_owned_reference_tag{}).isArithmeticLikeValueType()) << "an edge of complex integers gets the default size of a numeric type";
         port::BitMask mask = dynSrc.portMaskInfo();
         expect(gr::port::decodeDirection(mask) == PortDirection::OUTPUT);
         expect(!gr::port::isConnected(mask));
