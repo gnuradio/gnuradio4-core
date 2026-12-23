@@ -477,6 +477,41 @@ const boost::ut::suite<"Tensor<T> Shape Operations"> _tensorShape = [] {
         expect(throws([&] { tensor.reshape({7UZ}); }));
     };
 
+    "Reshape to the maximum rank"_test = [] {
+        Tensor<int> tensor({2UZ, 3UZ});
+        std::iota(tensor.begin(), tensor.end(), 0);
+
+        std::vector<std::size_t> extents(gr::detail::kMaxRank, 1UZ);
+        extents.front() = 6UZ;
+        tensor.reshape(extents);
+        expect(std::ranges::equal(tensor.extents(), extents));
+        expect(std::ranges::equal(tensor, std::views::iota(0, 6)));
+    };
+
+    "Rank too large"_test = [] {
+        Tensor<int> tensor({2UZ, 3UZ});
+        std::iota(tensor.begin(), tensor.end(), 0);
+        const Tensor<int> original(tensor);
+
+        std::vector<std::size_t> extents(gr::detail::kMaxRank + 1UZ, 1UZ);
+        extents.front() = 6UZ;
+        expect(throws<std::runtime_error>([&] { tensor.reshape(extents); })) << "reshape";
+        expect(tensor == original) << "unchanged by the refused reshape";
+        expect(throws<std::runtime_error>([&] { tensor.resize(extents); })) << "resize";
+        expect(tensor == original) << "unchanged by the refused resize";
+    };
+
+    "Rank mismatch on a tensor of fixed rank"_test = [] {
+        Tensor<int, std::dynamic_extent, std::dynamic_extent> tensor(gr::extents_from, {2UZ, 3UZ});
+        std::iota(tensor.begin(), tensor.end(), 0);
+        const auto original = tensor;
+
+        expect(throws<std::runtime_error>([&] { tensor.reshape({6UZ, 1UZ, 1UZ}); })) << "more extents than the rank";
+        expect(tensor == original) << "unchanged by the longer list";
+        expect(throws<std::runtime_error>([&] { tensor.reshape({6UZ}); })) << "fewer extents than the rank";
+        expect(tensor == original) << "unchanged by the shorter list";
+    };
+
     "Multi-dimensional resize"_test = [] {
         Tensor<int> tensor;
 
@@ -1354,6 +1389,22 @@ const boost::ut::suite<"TensorView"> _tensorView = [] {
 
             // Can't modify through const view
             // const_view[0, 0] = 42; // Would not compile
+        };
+
+        "source of another rank"_test = [] {
+            Tensor<int> matrix(gr::extents_from, {2, 3});
+            Tensor<int> cube(gr::extents_from, {1, 6, 1});
+            Tensor<int> row(gr::extents_from, {6});
+
+            TensorView<const int, std::dynamic_extent, std::dynamic_extent> view(matrix);
+            TensorView<int>                                                 cubeView(cube);
+            TensorView<int>                                                 rowView(row);
+
+            expect(throws<std::runtime_error>([&] { view = cubeView; })) << "higher rank";
+            expect(throws<std::runtime_error>([&] { view = rowView; })) << "lower rank";
+            expect(throws<std::runtime_error>([&] { std::ignore = TensorView<int, std::dynamic_extent, std::dynamic_extent>(cube); })) << "higher rank, constructed";
+            expect(std::ranges::equal(view.extents(), matrix.extents())) << "unchanged by the refused assignments";
+            expect(eq(view.data(), matrix.data())) << "still a view of the matrix";
         };
     };
 
