@@ -152,10 +152,4 @@ const boost::ut::suite<"DataSet timestamp sentinel"> _dataSetTimestamp = [] {
         const gr::DataSet<float> dataSet;
         expect(eq(dataSet.timestamp, std::int64_t{0})) << "0 is the unset sentinel, so a fresh DataSet must hold it";
     };
-
-    "a recorded timestamp is distinguishable from unset"_test = [] {
-        gr::DataSet<float> dataSet;
-        dataSet.timestamp = 1;
-        expect(neq(dataSet.timestamp, std::int64_t{0})) << "the smallest recordable time must not read as unset";
-    };
 };

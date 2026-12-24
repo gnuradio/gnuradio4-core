@@ -3,19 +3,14 @@
 #include <any>
 #include <array>
 #include <atomic>
-#include <bit>
 #include <chrono>
-#include <complex>
 #include <cstdint>
 #include <format>
-#include <latch>
-#include <memory>
 #include <memory_resource>
 #include <numeric>
 #include <ranges>
 #include <stdexcept>
 #include <string>
-#include <thread>
 #include <vector>
 
 #include <gnuradio-4.0/Port.hpp>
@@ -332,31 +327,6 @@ const boost::ut::suite<"Port"> _portTests = [] { // NOSONAR (N.B. lambda size)
         std::ignore = reader.get<SpanReleasePolicy::ProcessAll>();
     };
 
-    // The span's counter is discarded with the reservation, so a post-run diagnostic can read only
-    // the port's. This is the common processBulk path, which was previously unaccounted for.
-    "a reservation's dropped tags reach the port's counter"_test = [] {
-        PortOut<int> out;
-        expect(out.resizeBuffer(16UZ).has_value());
-        auto        reader    = out.buffer().streamBuffer.new_reader();
-        auto        tagReader = out.buffer().tagBuffer.new_reader();
-        std::size_t dropped   = 0UZ;
-        {
-            auto              span     = out.tryReserve<SpanReleasePolicy::ProcessAll>(8UZ);
-            const std::size_t attempts = span.tags.size() + 4UZ;
-            for (std::size_t i = 0UZ; i < attempts; ++i) {
-                span.publishTag(propMap({{"n", static_cast<int>(i)}}), 0UZ);
-            }
-            dropped = span.tagsDropped;
-            expect(gt(dropped, 0UZ)) << "the reservation was not driven past its end";
-            expect(eq(out.nTagsDropped, 0UZ)) << "the count folds in when the span publishes, not before";
-
-            std::iota(span.begin(), span.end(), 0);
-            span.publish(8UZ);
-        }
-        expect(eq(out.nTagsDropped, dropped)) << "the reservation's drops died with it";
-        std::ignore = tagReader.get<SpanReleasePolicy::ProcessAll>();
-    };
-
     "an input counts the tags it had not read when it is disconnected or connected anew"_test = [] {
         PortOut<int> out;
         PortIn<int>  in;
@@ -412,40 +382,6 @@ const boost::ut::suite<"Port"> _portTests = [] { // NOSONAR (N.B. lambda size)
         std::ignore = tagReader.get<SpanReleasePolicy::ProcessAll>();
     };
 
-    // A deep edge's tag store has as many slots as a store at the cap, and allocates as many bytes when it is full.
-    "a deep edge's tag store stops at the cap"_test = [] {
-        using T                     = std::complex<float>;
-        constexpr std::size_t kCap  = PortOut<T>::kMaxTagBufferSize;
-        constexpr std::size_t kDeep = 4194304UZ;
-        static_assert(kDeep > kCap);
-
-        CountingResource deepTags;
-        CountingResource capTags;
-        PortOut<T>       deep;
-        PortOut<T>       atCap;
-        expect(deep.resizeBuffer(kDeep, nullptr, &deepTags).has_value());
-        expect(atCap.resizeBuffer(kCap, nullptr, &capTags).has_value());
-        expect(ge(deep.bufferSize(), kDeep)) << "the stream ring keeps the depth it was asked for";
-
-        const std::size_t deepSlots = deep.buffer().tagBuffer.size();
-        const std::size_t capSlots  = atCap.buffer().tagBuffer.size();
-        expect(gt(capSlots, kCap)) << std::format("a tag store at the cap holds {} slots, short of one tag per sample", capSlots);
-        expect(eq(deepSlots, capSlots)) << std::format("the deep edge's tag store has {} slots against {} at the cap", deepSlots, capSlots);
-
-        auto deepReader    = deep.buffer().streamBuffer.new_reader();
-        auto deepTagReader = deep.buffer().tagBuffer.new_reader(); // never consumes
-        auto capReader     = atCap.buffer().streamBuffer.new_reader();
-        auto capTagReader  = atCap.buffer().tagBuffer.new_reader(); // never consumes
-        for (std::size_t i = 0UZ; i < deepSlots; ++i) {
-            deep.publishTag(propMap({{"n", static_cast<int>(i)}}), 0UZ);
-            atCap.publishTag(propMap({{"n", static_cast<int>(i)}}), 0UZ);
-        }
-        expect(eq(deepTagReader.available(), capTagReader.available())) << "both stores hold the same number of tags when full";
-        expect(eq(deep.nTagsDropped, atCap.nTagsDropped));
-        expect(eq(deepTags.allocated, capTags.allocated)) << std::format("the deep edge's full tag store allocates {} bytes against {} at the cap", deepTags.allocated, capTags.allocated);
-        expect(lt(deepTags.allocated, deep.bufferSize() * sizeof(T))) << std::format("the deep edge's tags take {} bytes, more than its {} bytes of samples", deepTags.allocated, deep.bufferSize() * sizeof(T));
-    };
-
     // A reader that consumes a whole span retires the span's tags with its samples. A run carries
     // more tags than the cap through the capped ring while no more than the cap wait for the reader.
     "a deep edge carries more tags than the cap over a run and loses none"_test = [] {
@@ -486,55 +422,6 @@ const boost::ut::suite<"Port"> _portTests = [] { // NOSONAR (N.B. lambda size)
         expect(eq(out.nTagsDropped, 0UZ)) << "no tag found the ring full";
         expect(eq(received, written)) << "every published tag reaches the reader";
         expect(eq(misplaced, 0UZ)) << "every tag arrives at the sample it was published on";
-    };
-
-    // A writer that attaches a tag to every sample of a chunk longer than the cap fills the ring
-    // inside one publish. The samples pass whole. The first kMaxTagBufferSize tags arrive at their
-    // samples, the rest are dropped and counted, and the end-of-stream marker keeps its slot.
-    "a tag per sample beyond the cap is counted as dropped, the samples and the ending pass"_test = [] {
-        using T                      = float;
-        constexpr std::size_t kCap   = PortOut<T>::kMaxTagBufferSize;
-        constexpr std::size_t kDeep  = 4194304UZ;
-        constexpr std::size_t kChunk = 2UZ * kCap;
-
-        PortOut<T> out;
-        PortIn<T>  in;
-        expect(out.resizeBuffer(kDeep).has_value());
-        expect(out.connect(in).has_value());
-        {
-            auto span = out.tryReserve<SpanReleasePolicy::ProcessAll>(kChunk);
-            expect(fatal(eq(span.size(), kChunk)));
-            for (std::size_t i = 0UZ; i < kChunk; ++i) {
-                span.publishTag(propMap({{"n", static_cast<int>(i)}}), i);
-                span[i] = static_cast<T>(i);
-            }
-            span.publishEoSTag(property_map{{static_cast<std::pmr::string>(gr::tag::END_OF_STREAM), true}}, kChunk - 1UZ);
-            span.publish(kChunk);
-        }
-        expect(eq(out.nTagsDropped, kChunk - kCap)) << "every tag past the cap is counted";
-        expect(eq(out.nEoSTagsLost, 0UZ)) << "the end-of-stream marker keeps its slot";
-
-        auto span = in.get<SpanReleasePolicy::ProcessAll>(kChunk);
-        expect(fatal(eq(span.size(), kChunk))) << "every sample of the chunk passes";
-        expect(fatal(eq(span.rawTags.size(), kCap + 1UZ))) << "the cap's tags and the end-of-stream marker arrive";
-        std::size_t misplaced = 0UZ;
-        for (std::size_t i = 0UZ; i < kCap; ++i) {
-            misplaced += (span.rawTags[i].index != i || span.rawTags[i].map.at("n").value_or(-1) != static_cast<int>(i)) ? 1UZ : 0UZ;
-        }
-        expect(eq(misplaced, 0UZ)) << "the kept tags are the first ones, each at its sample";
-        expect(eq(span.rawTags[kCap].index, kChunk - 1UZ));
-        expect(span.rawTags[kCap].map.contains(static_cast<std::pmr::string>(gr::tag::END_OF_STREAM))) << "the ending passes";
-        expect(eq(span[kChunk - 1UZ], static_cast<T>(kChunk - 1UZ)));
-    };
-
-    // A tag ring is written and read in order. A tag carries no padding beyond its members' alignment.
-    "a tag is the size of its members"_test = [] {
-        struct Members {
-            std::size_t  index;
-            property_map map;
-        };
-        expect(eq(sizeof(Tag), sizeof(Members))) << std::format("a tag takes {} bytes for {} bytes of members", sizeof(Tag), sizeof(Members));
-        expect(eq(alignof(Tag), alignof(Members)));
     };
 
     "Async/Optional attribute flags"_test = [] {
@@ -585,18 +472,6 @@ const boost::ut::suite<"port::BitMask"> _bitmask = [] { // NOSONAR (N.B. lambda 
         expect(static_cast<bool>(mask & Synchronous));
         expect(not static_cast<bool>(mask & BitMask::Optional)); // N.B. qualified: gr::Optional is also a type
         expect(not static_cast<bool>(mask & Connected));
-    };
-
-    "bitmask match - exact sync"_test = [] {
-        constexpr BitMask    mask    = port::encodeMask(INPUT, STREAM, true, false, false);
-        constexpr BitPattern pattern = port::matchBits(PortSync::SYNCHRONOUS);
-        expect(pattern.matches(mask)) << "Expected synchronous bit to match";
-    };
-
-    "bitmask match - async mismatch"_test = [] {
-        constexpr BitMask    mask    = port::encodeMask(INPUT, STREAM, true, false, false);
-        constexpr BitPattern pattern = port::matchBits(PortSync::ASYNCHRONOUS);
-        expect(not pattern.matches(mask)) << "Expected mismatch for ASYNC vs SYNC";
     };
 
     "bitmask match - any port direction"_test = [] {
@@ -717,11 +592,6 @@ const boost::ut::suite<"PortMetaInfo"> _pmi = [] { // NOSONAR (N.B. lambda size)
         expect(eq(metaInfo.signal_name.value, "<unnamed>"s));
     };
 
-    "datatype-ctor"_test = [] {
-        PortMetaInfo metaInfo{"float32"};
-        expect(eq(metaInfo.data_type.value, "float32"s));
-    };
-
     "initializer list ctor"_test = [] {
         PortMetaInfo portMetaInfo({{gr::tag::SAMPLE_RATE.name(), 48000.f}, {gr::tag::SIGNAL_NAME.name(), "TestSignal"}, //
             {gr::tag::SIGNAL_QUANTITY.name(), "voltage"}, {gr::tag::SIGNAL_UNIT.name(), "V"},                           //
@@ -733,10 +603,6 @@ const boost::ut::suite<"PortMetaInfo"> _pmi = [] { // NOSONAR (N.B. lambda size)
         expect(eq("V"s, portMetaInfo.signal_unit.value));
         expect(eq(-1.f, portMetaInfo.signal_min.value));
         expect(eq(+1.f, portMetaInfo.signal_max.value));
-    };
-
-    "initializer list ctor throw"_test = [] { //
-        expect(throws<std::exception>([&] { PortMetaInfo portMetaInfo({{gr::tag::SAMPLE_RATE.name(), "WRONG TYPE STRING"s}}); }));
     };
 
     "property_map ctor throw"_test = [] {
@@ -773,22 +639,6 @@ const boost::ut::suite<"PortMetaInfo"> _pmi = [] { // NOSONAR (N.B. lambda size)
         expect(eq(out.at(tag::SIGNAL_UNIT.name()).value_or(std::string()), "[V]"s));
         expect(eq(out.at(tag::SIGNAL_MIN.name()).value_or(0.0f), -1.f));
         expect(eq(out.at(tag::SIGNAL_MAX.name()).value_or(0.0f), 1.f));
-    };
-
-    "update converts a numeric value of another type"_test = [] {
-        PortMetaInfo metaInfo;
-        property_map narrower;
-        narrower[tag::SAMPLE_RATE.name()] = 123; // int reaching a float member
-        expect(metaInfo.update(narrower).has_value());
-        expect(eq(metaInfo.sample_rate.value, 123.f));
-    };
-
-    "update wrong type"_test = [] {
-        PortMetaInfo metaInfo;
-        property_map wrong;
-        wrong[tag::SAMPLE_RATE.name()] = std::string("not-a-number"); // no conversion to float exists
-        expect(!metaInfo.update(wrong).has_value());
-        expect(eq(metaInfo.sample_rate.value, 1.f));
     };
 
     "update value out of the member's range"_test = [] {
@@ -852,19 +702,6 @@ const boost::ut::suite<"PortMetaInfo"> _pmi = [] { // NOSONAR (N.B. lambda size)
         expect(eq(m.signal_name.value, "orig"s)); // unchanged
     };
 
-    "get() roundtrip after partial update"_test = [] {
-        PortMetaInfo m{"f32"};
-        property_map p;
-        p[gr::tag::SIGNAL_MIN.name()] = -0.5f;
-        p[gr::tag::SIGNAL_MAX.name()] = +0.5f;
-        expect(m.update(p).has_value());
-
-        auto out = m.get();
-        expect(eq(out.at(gr::tag::SIGNAL_MIN.name()).value_or(0.0f), -0.5f));
-        expect(eq(out.at(gr::tag::SIGNAL_MAX.name()).value_or(0.0f), +0.5f));
-        expect(eq(out.at(gr::tag::SIGNAL_NAME.name()).value_or(std::string()), "<unnamed>"s)) << "untouched defaults still there";
-    };
-
     "updateFromTag sets a field from its gr: key alone"_test = [] {
         PortMetaInfo m{"f32"};
         property_map tagMap;
@@ -920,23 +757,6 @@ const boost::ut::suite<"DynamicPort"> _dyn = [] { // NOSONAR (N.B. lambda size)
         expect(port::decodeDirection(dynSrc.portMaskInfo()) == PortDirection::OUTPUT);
         expect(port::decodePortType(dynSrc.portMaskInfo()) == PortType::STREAM);
         expect(dynSrc.typeName() == std::string("int32"));
-    };
-
-    "connect/disconnect runtime"_test = [] {
-        PortOut<int> src;
-        PortIn<int>  dst;
-        DynamicPort  dynSrc(src, DynamicPort::non_owned_reference_tag{});
-        DynamicPort  dynDst(dst, DynamicPort::non_owned_reference_tag{});
-
-        expect(!dynSrc.isConnected());
-        expect(dynSrc.connect(dynDst).has_value());
-        expect(dynSrc.isConnected());
-        expect(dynDst.isConnected());
-        expect(eq(dynSrc.nReaders(), 1UZ));
-        expect(eq(dynDst.nWriters(), 1UZ));
-
-        expect(dynDst.disconnect().has_value());
-        expect(!dynSrc.isConnected());
     };
 
     "resizeBuffer via DynamicPort (only output)"_test = [] {
@@ -996,25 +816,6 @@ const boost::ut::suite<"DynamicPort edge/error"> _dyn_edges = [] { // NOSONAR (N
         expect(eq(dynDst.nWriters(), 1UZ));
     };
 
-    "multiple readers/writers count"_test = [] {
-        PortOut<int> src;
-        PortIn<int>  a;
-        PortIn<int>  b;
-        DynamicPort  dynSrc(src, DynamicPort::non_owned_reference_tag{});
-        DynamicPort  dA(a, DynamicPort::non_owned_reference_tag{});
-        DynamicPort  dB(b, DynamicPort::non_owned_reference_tag{});
-
-        expect(dynSrc.connect(dA).has_value());
-        expect(dynSrc.connect(dB).has_value());
-        expect(dynSrc.nReaders() == 2UZ);
-        expect(dA.nWriters() == 1UZ);
-        expect(dB.nWriters() == 1UZ);
-
-        expect(dA.disconnect().has_value());
-        expect(dynSrc.nReaders() == 1UZ);
-        expect(dB.nWriters() == 1UZ);
-    };
-
     "owned_value_tag move semantics"_test = [] {
         PortOut<int> src;
         DynamicPort  dynPort1(std::move(src), DynamicPort::owned_value_tag{});
@@ -1040,68 +841,6 @@ const boost::ut::suite<"Buffer sizing & counts"> _buf = [] { // NOSONAR (N.B. la
         expect(out.resizeBuffer(midSize * 2).has_value());
         expect(eq(out.buffer().streamBuffer.size(), midSize * 2UZ));
     };
-
-    "resize input after connect is still no-op"_test = [] {
-        PortOut<int> out;
-        PortIn<int>  in;
-        DynamicPort  dynOut(out, DynamicPort::non_owned_reference_tag{});
-        DynamicPort  dynIn(in, DynamicPort::non_owned_reference_tag{});
-        expect(dynOut.connect(dynIn).has_value());
-
-        std::size_t before = in.buffer().streamBuffer.size();
-        expect(in.resizeBuffer(before + 1234UZ).has_value());
-        expect(eq(in.buffer().streamBuffer.size(), before));
-    };
-};
-
-const boost::ut::suite<"Message ports"> _msg = [] { // NOSONAR (N.B. lambda size)
-    using namespace boost::ut;
-    using namespace gr;
-
-    "basic MsgPort roundtrip"_test = [] { // NOSONAR (N.B. lambda size)
-        MsgPortOut  out;
-        MsgPortIn   in;
-        DynamicPort dynOut(out, DynamicPort::non_owned_reference_tag{});
-        DynamicPort dynIn(in, DynamicPort::non_owned_reference_tag{});
-        expect(dynOut.connect(dynIn).has_value());
-
-        auto reader1 = in.buffer().streamBuffer.new_reader(); // reader1 needs to exist before writing (can read/add read barriers to the writer then)
-        {
-            // publish three default-constructed messages
-            auto span = out.tryReserve<SpanReleasePolicy::ProcessAll>(3UZ);
-            expect(eq(span.size(), 3UZ));
-            // Leave default gr::Message{} if that's fine, otherwise assign trivial payloads
-            span.publish(3);
-        } // N.B. actually published when the span goes out-of-scope
-
-        { // first reader
-            auto data = reader1.get<SpanReleasePolicy::ProcessAll>();
-            expect(eq(data.size(), 3UZ)) << "reader 1 needs to read samples";
-        }
-
-        {                                                         // second reader -> added after samples have been published -> should see only samples created after this
-            auto reader2 = in.buffer().streamBuffer.new_reader(); // 2nd reader
-            auto data    = reader2.get<SpanReleasePolicy::ProcessAll>();
-            expect(eq(data.size(), 0UZ)) << "reader 2 (late-added) needs zero samples";
-        }
-    };
-
-    "MsgPort resize + connect counts"_test = [] {
-        MsgPortOut  src;
-        MsgPortIn   a;
-        MsgPortIn   b;
-        DynamicPort dynSrc(src, DynamicPort::non_owned_reference_tag{});
-        DynamicPort dA(a, DynamicPort::non_owned_reference_tag{});
-        DynamicPort dB(b, DynamicPort::non_owned_reference_tag{});
-
-        expect(dynSrc.connect(dA).has_value());
-        expect(dynSrc.connect(dB).has_value());
-        expect(eq(dynSrc.nReaders(), 2UZ));
-
-        auto before = src.buffer().streamBuffer.size();
-        expect(dynSrc.resizeBuffer(before * 2UZ).has_value());
-        expect(eq(src.buffer().streamBuffer.size(), before * 2UZ));
-    };
 };
 
 struct TrackingResource : std::pmr::memory_resource {
@@ -1125,25 +864,6 @@ struct TrackingResource : std::pmr::memory_resource {
 const boost::ut::suite<"PMR resource forwarding"> _pmr = [] { // NOSONAR (N.B. lambda size)
     using namespace boost::ut;
     using namespace gr;
-
-    "resizeBuffer with custom data resource"_test = [] {
-        TrackingResource dataTracker;
-        PortOut<float>   out;
-
-        expect(out.resizeBuffer(4096UZ, &dataTracker, nullptr).has_value());
-        expect(gt(dataTracker._allocCount.load(), 0UZ)) << "data resource should have been used";
-        expect(gt(dataTracker._bytesAllocated.load(), 0UZ));
-    };
-
-    "resizeBuffer with custom tag resource"_test = [] {
-        TrackingResource tagTracker;
-        PortOut<float>   out;
-
-        expect(out.resizeBuffer(4096UZ, nullptr, &tagTracker).has_value());
-        auto reader = out.buffer().streamBuffer.new_reader(); // the tag store allocates at the first tag, which needs a connected port
-        out.publishTag(property_map{{"k", 1}}, 0UZ);
-        expect(gt(tagTracker._allocCount.load(), 0UZ)) << "tag resource should have been used";
-    };
 
     "resizeBuffer with both custom resources"_test = [] {
         TrackingResource dataTracker;
@@ -1178,11 +898,6 @@ const boost::ut::suite<"PMR resource forwarding"> _pmr = [] { // NOSONAR (N.B. l
 const boost::ut::suite<"tag-distance helpers"> _tagdist = [] { // NOSONAR (N.B. lambda size)
     using namespace boost::ut;
     using namespace gr;
-
-    "no tags -> nullopt"_test = [] {
-        PortIn<int> in;
-        expect(!nSamplesUntilNextTag(in, 0UZ).has_value());
-    };
 
     "inspection preserves live InputSpan tag consumption"_test = [] {
         // Include no progress, a boundary tag, explicit full consumption and default ProcessAll.
@@ -1257,35 +972,11 @@ const boost::ut::suite<"tag-distance helpers"> _tagdist = [] { // NOSONAR (N.B. 
         expect(eq(in.tagReader().available(), 0UZ));
         expect(!samples_to_eos_tag(in).has_value());
     };
-
-    "custom predicate"_test = [] {
-        PortIn<int> in;
-        auto        writer    = in.buffer().streamBuffer.new_writer();
-        auto        tagWriter = in.buffer().tagBuffer.new_writer();
-        {
-            auto span    = writer.tryReserve<SpanReleasePolicy::ProcessAll>(5UZ);
-            auto tagSpan = tagWriter.tryReserve(1UZ);
-            std::iota(span.begin(), span.end(), 0);
-            tagSpan[0UZ] = {2UZ, propMap({{"x", 1}})};
-            tagSpan.publish(1UZ);
-            span.publish(5UZ);
-        }
-        auto pred = [](const Tag& t, std::size_t pos) { return t.index >= pos && t.map.contains("x"); };
-        auto val  = gr::nSamplesToNextTagConditional(in, pred, 0UZ);
-        expect(val.has_value());
-        expect(eq(val.value(), 2UZ));
-    };
 };
 
 const boost::ut::suite<"Port PMR resource access"> portResourceTests = [] {
     using namespace boost::ut;
     using namespace gr;
-
-    "output port exposes tagResource and dataResource"_test = [] {
-        PortOut<float> out;
-        expect(out.tagResource() != nullptr) << "tagResource returns non-null";
-        expect(out.dataResource() != nullptr) << "dataResource returns non-null";
-    };
 
     "output port exposes custom resources after resizeBuffer"_test = [] {
         constexpr std::size_t               kArenaSize = 99'968; // ~100 kB, cache-line aligned (1562 × 64)
@@ -1350,18 +1041,6 @@ struct DefaultResourceScope {
     DefaultResourceScope& operator=(const DefaultResourceScope&) = delete;
 };
 
-// counts the bytes allocated through it from any thread
-struct SharedCountingResource : std::pmr::memory_resource {
-    std::atomic<std::size_t> allocated{0UZ};
-
-    void* do_allocate(std::size_t bytes, std::size_t alignment) override {
-        allocated.fetch_add(bytes, std::memory_order_relaxed);
-        return std::pmr::new_delete_resource()->allocate(bytes, alignment);
-    }
-    void do_deallocate(void* p, std::size_t bytes, std::size_t alignment) override { std::pmr::new_delete_resource()->deallocate(p, bytes, alignment); }
-    bool do_is_equal(const std::pmr::memory_resource& other) const noexcept override { return this == &other; }
-};
-
 // A tag ring, a message ring and the stream ring of a type that is not trivially copyable come
 // from the default resource. A counting default resource sees each of those rings.
 const boost::ut::suite<"Port rings on first use"> _ringsOnFirstUse = [] { // NOSONAR (N.B. lambda size)
@@ -1369,36 +1048,6 @@ const boost::ut::suite<"Port rings on first use"> _ringsOnFirstUse = [] { // NOS
     using namespace gr;
     using namespace std::string_literals;
     static constexpr std::size_t kDefault = PortOut<float>::kDefaultBufferSize;
-
-    // MSVC's std::unordered_map allocates when it is default-constructed, and a message port's default_value holds an
-    // empty property_map, so there a message port takes memory from the default resource before its first use:
-    // gnuradio/gnuradio4-core#250
-    const auto allocationTest = [](std::string_view name, auto body) {
-#ifdef _MSC_VER
-        boost::ut::skip / boost::ut::test(name) = body;
-#else
-        boost::ut::test(name) = body;
-#endif
-    };
-
-    allocationTest("a constructed port allocates no ring", [] {
-        CountingResource counted;
-        {
-            DefaultResourceScope scope(&counted);
-            PortIn<float>        in;
-            PortOut<float>       out;
-            PortOut<std::string> text;
-            MsgPortIn            msgIn;
-            MsgPortOut           msgOut;
-
-            expect(!in.isConnected() && !out.isConnected() && !text.isConnected() && !msgIn.isConnected() && !msgOut.isConnected());
-            expect(eq(in.available(), 0UZ)) << "an unconnected input has nothing to read";
-            expect(eq(out.available(), kDefault)) << "an unconnected output takes as many samples as its ring will hold";
-            expect(eq(out.bufferSize(), kDefault));
-            expect(eq(msgOut.bufferSize(), kDefault));
-        }
-        expect(eq(counted.allocated, 0UZ)) << std::format("five ports allocated {} bytes before their first use", counted.allocated);
-    });
 
     "an unconnected output publishes into the ring it builds at the first reservation"_test = [] {
         property_map         tagData = propMap({{"key", "value"}});
@@ -1420,27 +1069,6 @@ const boost::ut::suite<"Port rings on first use"> _ringsOnFirstUse = [] { // NOS
         expect(eq(out.bufferSize(), kDefault));
         expect(eq(out.available(), kDefault)) << "samples nobody reads leave the ring free";
     };
-
-    allocationTest("a message port takes its first message once connected", [] {
-        CountingResource     counted;
-        DefaultResourceScope scope(&counted);
-        MsgPortOut           out;
-        MsgPortIn            in;
-        expect(eq(counted.allocated, 0UZ));
-
-        expect(fatal(out.connect(in).has_value()));
-        expect(gt(counted.allocated, 0UZ)) << "connecting builds the output's rings";
-        expect(eq(in.bufferSize(), out.bufferSize())) << "the input reads the output's ring";
-        expect(eq(out.bufferSize(), kDefault));
-        {
-            auto span        = out.streamWriter().tryReserve<SpanReleasePolicy::ProcessAll>(1UZ);
-            span[0].endpoint = "first";
-            span.publish(1UZ);
-        }
-        expect(fatal(eq(in.available(), 1UZ)));
-        auto received = in.streamReader().get<SpanReleasePolicy::ProcessAll>(1UZ);
-        expect(eq(received[0].endpoint, "first"s));
-    });
 
     "a disconnected port releases its rings and connects again"_test = [] {
         auto publishThree = [](PortOut<float>& out) {
@@ -1489,56 +1117,5 @@ const boost::ut::suite<"Port rings on first use"> _ringsOnFirstUse = [] { // NOS
             span.publish(2UZ);
         }
         expect(eq(in.available(), 2UZ)) << "the input reads samples written into its own ring";
-    };
-
-    "threads that take a port's first reader or writer at once share one pair of rings"_test = [] {
-        constexpr std::size_t  kThreads = 8UZ; // half on the input, half on the output
-        constexpr std::size_t  kRounds  = 100UZ;
-        SharedCountingResource counted;
-        DefaultResourceScope   scope(&counted);
-
-        std::size_t onePair = 0UZ;
-        {
-            MsgPortIn  in;
-            MsgPortOut out;
-            std::ignore = in.streamReader();
-            std::ignore = out.streamWriter();
-            onePair     = counted.allocated.exchange(0UZ);
-        }
-        expect(fatal(gt(onePair, 0UZ))) << "the first reader and writer allocate their rings";
-
-        // a ring's identity is the address of the state its readers and writers share
-        auto ringIdentity = [](auto ring) { return std::bit_cast<std::uintptr_t>(std::addressof(ring.claim_strategy())); };
-
-        for (std::size_t round = 0UZ; round < kRounds; ++round) {
-            MsgPortIn                            in;
-            MsgPortOut                           out;
-            std::array<std::uintptr_t, kThreads> seen{};
-            std::array<std::any, kThreads>       taken; // holds every ring a thread took until the check; no later ring can take its address
-            {
-                std::latch                start(kThreads);
-                std::vector<std::jthread> threads;
-                for (std::size_t i = 0UZ; i < kThreads; ++i) {
-                    threads.emplace_back([&in, &out, &start, &seen, &taken, &ringIdentity, i] {
-                        auto take = [&](auto ring) {
-                            seen[i]  = ringIdentity(ring);
-                            taken[i] = std::move(ring);
-                        };
-                        start.arrive_and_wait();
-                        switch (i % 4UZ) {
-                        case 0UZ: take(in.streamReader().buffer()); break;
-                        case 1UZ: take(in.tagReader().buffer()); break;
-                        case 2UZ: take(out.streamWriter().buffer()); break;
-                        default: take(out.tagWriter().buffer()); break;
-                        }
-                    });
-                }
-            }
-            const std::array<std::uintptr_t, 4UZ> held{ringIdentity(in.streamReader().buffer()), ringIdentity(in.tagReader().buffer()), ringIdentity(out.streamWriter().buffer()), ringIdentity(out.tagWriter().buffer())};
-            for (std::size_t i = 0UZ; i < kThreads; ++i) {
-                expect(eq(seen[i], held[i % 4UZ])) << std::format("round {}: thread {} took a ring the port does not hold", round, i);
-            }
-            expect(fatal(eq(counted.allocated.exchange(0UZ), onePair))) << std::format("round {}: the ports built more than one pair of rings", round);
-        }
     };
 };

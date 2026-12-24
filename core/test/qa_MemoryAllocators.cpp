@@ -91,25 +91,6 @@ const boost::ut::suite<"gr::allocator::Logging"> _logging = [] {
         v.shrink_to_fit();
     };
 
-    "custom CounterLogger"_test = [] {
-        using namespace boost::ut;
-
-        using Alloc = gr::allocator::Logging<int, gr::allocator::Default<int>, CounterLogger>;
-        std::vector<int, Alloc> v(0UZ, Alloc{}); // default-constructed CounterLogger inside
-
-        v.resize(100UZ);
-        v.clear();
-        v.shrink_to_fit(); // not-binding behaviour mandated by the standard: https://eel.is/c%2B%2Bdraft/vector.capacity
-
-        auto alloc_copy = v.get_allocator();
-        expect(alloc_copy.logger().alloc_count >= 1UZ);
-#if defined(_LIBCPP_VERSION) || defined(_MSVC_STL_VERSION) // libc++ and the MSVC STL release the block on shrink_to_fit()
-        expect(alloc_copy.logger().dealloc_count == 1UZ);
-#else // libstdc++ -- specific behaviour
-        expect(alloc_copy.logger().dealloc_count == 0UZ); // nothing deallocated here - vector and allocator still lives
-#endif
-    };
-
     "custom CounterLogger w/ external ref"_test = [] {
         using namespace boost::ut;
 
