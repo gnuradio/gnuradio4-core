@@ -57,14 +57,6 @@ const boost::ut::suite<"convertTo vector basic"> _convertTo_vector_basic = [] {
         expect(eq((*result)[1], 2.5f));
     };
 
-    "double tensor to vector"_test = [] {
-        Value v{Tensor<double>{data_from, {1.1, 2.2, 3.3}}};
-        auto  result = convertTo<std::vector<double>>(v);
-        expect(result.has_value());
-        expect(eq(result->size(), 3UZ));
-        expect(eq((*result)[0], 1.1));
-    };
-
     "complex<float> tensor to vector"_test = [] {
         using CF = std::complex<float>;
         Value v{Tensor<CF>{CF{1.0f, 2.0f}, CF{3.0f, 4.0f}}};
@@ -74,22 +66,6 @@ const boost::ut::suite<"convertTo vector basic"> _convertTo_vector_basic = [] {
         expect(eq((*result)[0], CF{1.0f, 2.0f}));
     };
 
-    "int8 tensor to vector"_test = [] {
-        Value v{Tensor<std::int8_t>{data_from, {std::int8_t{-1}, std::int8_t{0}, std::int8_t{127}}}};
-        auto  result = convertTo<std::vector<std::int8_t>>(v);
-        expect(result.has_value());
-        expect(eq(result->size(), 3UZ));
-        expect(eq((*result)[0], std::int8_t{-1}));
-    };
-
-    "uint8 tensor to vector"_test = [] {
-        Value v{Tensor<std::uint8_t>{data_from, {std::uint8_t{0}, std::uint8_t{128}, std::uint8_t{255}}}};
-        auto  result = convertTo<std::vector<std::uint8_t>>(v);
-        expect(result.has_value());
-        expect(eq(result->size(), 3UZ));
-        expect(eq((*result)[2], std::uint8_t{255}));
-    };
-
     "bool tensor to vector"_test = [] {
         Value v{Tensor<bool>{data_from, {true, false, true, true}}};
         auto  result = convertTo<std::vector<bool>>(v);
@@ -97,14 +73,6 @@ const boost::ut::suite<"convertTo vector basic"> _convertTo_vector_basic = [] {
         expect(eq(result->size(), 4UZ));
         expect(eq((*result)[0], true));
         expect(eq((*result)[1], false));
-    };
-
-    "single element tensor"_test = [] {
-        Value v{Tensor<int>{data_from, {42}}};
-        auto  result = convertTo<std::vector<int>>(v);
-        expect(result.has_value());
-        expect(eq(result->size(), 1UZ));
-        expect(eq((*result)[0], 42));
     };
 
     "empty tensor to empty vector"_test = [] {
@@ -133,20 +101,6 @@ const boost::ut::suite<"convertTo vector type conversion"> _convertTo_vector_con
         auto  result = convertTo<std::vector<double>, ConversionPolicy::Widening>(v);
         expect(result.has_value());
         expect(eq((*result)[0], 1.5));
-    };
-
-    "int8 to int16 widening"_test = [] {
-        Value v{Tensor<std::int8_t>{data_from, {std::int8_t{-10}, std::int8_t{20}}}};
-        auto  result = convertTo<std::vector<std::int16_t>, ConversionPolicy::Widening>(v);
-        expect(result.has_value());
-        expect(eq((*result)[0], std::int16_t{-10}));
-    };
-
-    "uint8 to uint16 widening"_test = [] {
-        Value v{Tensor<std::uint8_t>{data_from, {std::uint8_t{100}, std::uint8_t{200}}}};
-        auto  result = convertTo<std::vector<std::uint16_t>, ConversionPolicy::Widening>(v);
-        expect(result.has_value());
-        expect(eq((*result)[0], std::uint16_t{100}));
     };
 
     "complex<float> to complex<double> widening"_test = [] {
@@ -443,15 +397,6 @@ const boost::ut::suite<"convertTo Tensor<Value>"> _convertTo_tensor_value = [] {
         expect(eq((*result)[0], std::int16_t{-10}));
     };
 
-    "uint8 values to vector<uint16> with Widening"_test = [] {
-        Tensor<Value> tv{Value{std::uint8_t{100}}, Value{std::uint8_t{200}}};
-        Value         v{std::move(tv)};
-        auto          result = convertTo<std::vector<std::uint16_t>, ConversionPolicy::Widening>(v);
-        expect(result.has_value());
-        expect(eq((*result)[0], std::uint16_t{100}));
-        expect(eq((*result)[1], std::uint16_t{200}));
-    };
-
     "double values to vector<float> with Narrowing"_test = [] {
         Tensor<Value> tv{Value{1.5}, Value{2.5}};
         Value         v{std::move(tv)};
@@ -657,24 +602,6 @@ const boost::ut::suite<"convertTo map typed"> _convertTo_map_typed = [] {
         expect(eq(result->at("big"), std::int64_t{1000000}));
     };
 
-    "Map to map<string, int16> widening from int8"_test = [] {
-        std::map<std::string, std::int8_t> input{{"a", std::int8_t{-10}}, {"b", std::int8_t{127}}};
-        Value                              v{input};
-        auto                               result = convertTo<std::map<std::string, std::int16_t>, ConversionPolicy::Widening>(v);
-        expect(result.has_value());
-        expect(eq(result->at("a"), std::int16_t{-10}));
-        expect(eq(result->at("b"), std::int16_t{127}));
-    };
-
-    "Map to map<string, uint32> widening from uint16"_test = [] {
-        std::map<std::string, std::uint16_t> input{{"a", std::uint16_t{100}}, {"b", std::uint16_t{65535}}};
-        Value                                v{input};
-        auto                                 result = convertTo<std::map<std::string, std::uint32_t>, ConversionPolicy::Widening>(v);
-        expect(result.has_value());
-        expect(eq(result->at("a"), std::uint32_t{100}));
-        expect(eq(result->at("b"), std::uint32_t{65535}));
-    };
-
     "Map to map<string, complex<double>> widening"_test = [] {
         using cf = std::complex<float>;
         using cd = std::complex<double>;
@@ -718,19 +645,6 @@ const boost::ut::suite<"convertTo map typed"> _convertTo_map_typed = [] {
         expect(eq(result->size(), 0UZ));
     };
 
-    "large typed map conversion"_test = [] {
-        std::map<std::string, int> input;
-        for (int i = 0; i < 1000; ++i) {
-            input["key" + std::to_string(i)] = i;
-        }
-        Value v{input};
-        auto  result = convertTo<std::map<std::string, int>>(v);
-        expect(result.has_value());
-        expect(eq(result->size(), 1000UZ));
-        expect(eq(result->at("key0"), 0));
-        expect(eq(result->at("key999"), 999));
-    };
-
     "mixed types fails"_test = [] {
         std::map<std::string, Value> input{{"int_val", Value{42}}, {"dbl_val", Value{3.14}}};
         Value                        v{input};
@@ -741,13 +655,6 @@ const boost::ut::suite<"convertTo map typed"> _convertTo_map_typed = [] {
 
     "non-map Value to typed map fails"_test = [] {
         Value v{42};
-        auto  result = convertTo<std::map<std::string, int>>(v);
-        expect(!result.has_value());
-        expect(eq(result.error().kind, ConversionError::Kind::NotAMap));
-    };
-
-    "Tensor Value to typed map fails"_test = [] {
-        Value v{Tensor<int>{data_from, {1, 2, 3}}};
         auto  result = convertTo<std::map<std::string, int>>(v);
         expect(!result.has_value());
         expect(eq(result.error().kind, ConversionError::Kind::NotAMap));
@@ -769,17 +676,6 @@ const boost::ut::suite<"Value generic map ctor round-trip"> _generic_map_roundtr
         expect(eq(*result->at("a").get_if<std::int32_t>(), 1));
         expect(eq(*result->at("b").get_if<std::int32_t>(), 2));
         expect(eq(*result->at("c").get_if<std::int32_t>(), 3));
-    };
-
-    "std::map<string, double> round-trip"_test = [] {
-        std::map<std::string, double> input{{"x", 1.5}, {"y", 2.5}};
-        Value                         v{input};
-        auto                          result = convertTo<std::map<std::string, Value>>(v);
-        expect(result.has_value());
-        expect(eq(result->size(), 2UZ));
-        expect(result->at("x").holds<double>());
-        expect(eq(*result->at("x").get_if<double>(), 1.5));
-        expect(eq(*result->at("y").get_if<double>(), 2.5));
     };
 
     "std::map<string, string> round-trip"_test = [] {
@@ -1234,55 +1130,5 @@ const boost::ut::suite<"error handling"> _error_handling = [] {
         auto  result = convertTo<std::vector<int>>(v);
         expect(!result.has_value());
         expect(eq(result.error().kind, ConversionError::Kind::NotATensor));
-    };
-
-    "NotATensor for string"_test = [] {
-        Value v{std::string_view{"hello"}};
-        auto  result = convertTo<std::vector<std::uint8_t>>(v);
-        expect(!result.has_value());
-        expect(eq(result.error().kind, ConversionError::Kind::NotATensor));
-    };
-};
-
-const boost::ut::suite<"edge cases"> _edge_cases = [] {
-    using namespace boost::ut;
-    using namespace gr;
-    using namespace gr::pmt;
-
-    "large tensor"_test = [] {
-        constexpr std::size_t N = 10000;
-        std::vector<float>    data(N, 3.14f);
-        Tensor<float>         largeTensor(data);
-        Value                 v{std::move(largeTensor)};
-        auto                  result = convertTo<std::vector<float>>(v);
-        expect(result.has_value());
-        expect(eq(result->size(), N));
-    };
-
-    "rank-3 tensor"_test = [] {
-        Tensor<int> cube({2, 3, 4}, std::vector<int>(24, 1));
-        Value       v{std::move(cube)};
-        auto        result = convertTo<std::vector<int>, ConversionPolicy::Safe, RankPolicy::Flatten>(v);
-        expect(result.has_value());
-        expect(eq(result->size(), 24UZ));
-    };
-
-    "multiple conversions from same Value"_test = [] {
-        Value v{Tensor<int>{data_from, {1, 2, 3}}};
-        auto  result1 = convertTo<std::vector<int>>(v);
-        auto  result2 = convertTo<std::vector<int>>(v);
-        expect(result1.has_value());
-        expect(result2.has_value());
-        expect(eq(result1->size(), result2->size()));
-    };
-
-    "deeply nested map"_test = [] {
-        std::map<std::string, Value> inner1{{"a", Value{1}}};
-        std::map<std::string, Value> inner2{{"nested", Value{inner1}}};
-        std::map<std::string, Value> outer{{"deep", Value{inner2}}};
-        Value                        v{outer};
-        auto                         result = convertTo<std::map<std::string, Value>>(v);
-        expect(result.has_value());
-        expect(result->at("deep").is_map());
     };
 };

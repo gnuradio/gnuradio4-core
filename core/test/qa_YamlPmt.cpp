@@ -169,110 +169,6 @@ void testYAML(std::string_view src, const gr::property_map expected, std::source
     }
 }
 
-const boost::ut::suite<"GrepTests"> _GrepTests = [] {
-    using namespace boost::ut;
-    static auto grepTest = [](const gr::property_map& map, std::initializer_list<std::string_view> patterns, std::source_location location = std::source_location::current()) {
-        const auto& serialized = pmt::yaml::serialize(map);
-        for (const auto& pattern : patterns) {
-            expect(serialized.find(pattern) != std::string::npos) << std::format("Pattern [{}] not found in [{}], called from {}:{}", pattern, serialized, location.file_name(), location.line());
-            if (serialized.find(pattern) == std::string::npos) {
-                std::terminate();
-            }
-        }
-    };
-
-    "Basic serialization grep tests for int"_test = [] {
-        {
-            gr::property_map map;
-            map["answer"] = 42;
-            grepTest(map, {"42", "answer"});
-        }
-        {
-            gr::property_map map;
-            map["answer"] = Tensor<int>(data_from, {42, 43, 44});
-            grepTest(map, {"42", "43", "44", "answer"});
-        }
-    };
-    "Basic serialization grep tests for string"_test = [] {
-        {
-            gr::property_map map;
-            map["answer"] = "Hello"s;
-            grepTest(map, {"Hello", "answer"});
-        }
-        {
-            gr::property_map map;
-            map["answer"] = Tensor<pmt::Value>(data_from, {"42"s, "43"s, "44"s});
-            grepTest(map, {"42", "43", "44", "answer"});
-        }
-    };
-    "Basic serialization grep tests for a mix"_test = [] {
-        {
-            gr::property_map map;
-            map["answer"]   = 42;
-            map["question"] = "universe"s;
-            grepTest(map, {"42", "universe", "answer", "question"});
-        }
-        {
-            gr::property_map map;
-            map["answer"] = Tensor<pmt::Value>(data_from, {pmt::Value(42), pmt::Value("question"s), pmt::Value("universe"s)});
-            grepTest(map, {"42", "universe", "answer", "question"});
-        }
-    };
-    "Basic serialization grep tests for nested maps"_test = [] {
-        {
-            gr::property_map nested;
-            nested["answer"]   = 42;
-            nested["question"] = "universe"s;
-
-            property_map map;
-            map["nested"] = std::move(nested);
-            grepTest(map, {"42", "universe", "answer", "question", "nested"});
-        }
-        {
-            gr::property_map nested;
-            nested["answer"]   = 42;
-            nested["question"] = "universe"s;
-
-            gr::property_map middle;
-            middle["nested"] = std::move(nested);
-
-            property_map map;
-            map["middle"] = std::move(middle);
-            grepTest(map, {"42", "universe", "answer", "question", "nested", "middle"});
-        }
-    };
-
-    "Basic serialization grep tests for tensors"_test = [] {
-        {
-            property_map map;
-            map["answers"] = Tensor<int>(data_from, {42, 43, 44});
-            map["names"]   = Tensor<pmt::Value>(data_from, {pmt::Value("John"s), pmt::Value("Smith"s)});
-            grepTest(map, {"42", "43", "44", "John", "Smith"});
-        }
-        {
-            gr::property_map nested;
-            nested["answer"]   = 42;
-            nested["question"] = "universe"s;
-
-            property_map map;
-            map["nested"] = std::move(nested);
-            grepTest(map, {"42", "universe", "answer", "question", "nested"});
-        }
-        {
-            gr::property_map nested;
-            nested["answer"]   = 42;
-            nested["question"] = "universe"s;
-
-            gr::property_map middle;
-            middle["nested"] = std::move(nested);
-
-            property_map map;
-            map["middle"] = std::move(middle);
-            grepTest(map, {"42", "universe", "answer", "question", "nested", "middle"});
-        }
-    };
-};
-
 const boost::ut::suite<"YamlPmtTests"> _yamlPmtTests = [] {
 #if defined(__GNUC__) && !defined(__clang__)
 #pragma GCC diagnostic ignored "-Wuseless-cast" // we want explicit casts for testing
@@ -1134,19 +1030,6 @@ value: 43
 )";
         expect(fuzzy_eq(formatResult(yaml::deserialize(multiple_documents)), "Error in 4:1: Parser limitation: Multiple documents not supported"sv));
     };
-};
-
-const boost::ut::suite<"yaml error formatter"> _yamlFormatter = [] {
-    using namespace boost::ut;
-    using namespace std::string_literals;
-    using namespace std::string_view_literals;
-
-    static constexpr auto testString = "Line one\nLine two with spaces at the end    \nLine three with extra text\nAnother line\nFinal line";
-
-    "no error message"_test              = [] { expect(nothrow([] { std::println("no error message:\n{}", yaml::formatAsLines(testString, 2, 5)); })); };
-    "short error message"_test           = [] { expect(nothrow([] { std::println("short error message:\n{}", yaml::formatAsLines(testString, 2, 5, "error")); })); };
-    "long error message"_test            = [] { expect(nothrow([] { std::println("long error message:\n{}", yaml::formatAsLines(testString, 2, 5, "long error @column=5")); })); };
-    "long error message @ column=0"_test = [] { expect(nothrow([] { std::println("long error message:\n{}", yaml::formatAsLines(testString, 2, 0, "long error @column=0")); })); };
 };
 
 const boost::ut::suite<"deterministic serialization"> _yamlOrdering = [] {

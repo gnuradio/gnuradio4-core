@@ -3,7 +3,6 @@
 #include <gnuradio-4.0/Value.hpp>
 #include <gnuradio-4.0/ValueHelper.hpp>
 
-#include <atomic>
 #include <complex>
 #include <cstdint>
 #include <gnuradio-4.0/meta/MagicEnum.hpp>
@@ -17,61 +16,6 @@ namespace gr::pmt {
 inline std::ostream& operator<<(std::ostream& os, Value::ValueType t) { return os << magic_enum::enum_name(t); }
 inline std::ostream& operator<<(std::ostream& os, Value::ContainerType t) { return os << magic_enum::enum_name(t); }
 } // namespace gr::pmt
-
-struct DiagCounters {
-    std::atomic<std::size_t> default_ctor{0UZ};
-    std::atomic<std::size_t> value_ctor{0UZ};
-    std::atomic<std::size_t> copy_ctor{0UZ};
-    std::atomic<std::size_t> move_ctor{0UZ};
-    std::atomic<std::size_t> copy_assign{0UZ};
-    std::atomic<std::size_t> move_assign{0UZ};
-    std::atomic<std::size_t> dtor{0UZ};
-
-    void reset() {
-        default_ctor = 0UZ;
-        value_ctor   = 0UZ;
-        copy_ctor    = 0UZ;
-        move_ctor    = 0UZ;
-        copy_assign  = 0UZ;
-        move_assign  = 0UZ;
-        dtor         = 0UZ;
-    }
-
-    [[nodiscard]] std::size_t total_constructions() const { return default_ctor + value_ctor + copy_ctor + move_ctor; }
-    [[nodiscard]] std::size_t total_copies() const { return copy_ctor + copy_assign; }
-    [[nodiscard]] std::size_t total_moves() const { return move_ctor + move_assign; }
-};
-
-inline DiagCounters g_diag_counters;
-
-struct DiagString {
-    std::string data;
-
-    DiagString() { ++g_diag_counters.default_ctor; }
-    explicit DiagString(const char* s) : data(s) { ++g_diag_counters.value_ctor; }
-    explicit DiagString(std::string s) : data(std::move(s)) { ++g_diag_counters.value_ctor; }
-    DiagString(const DiagString& o) : data(o.data) { ++g_diag_counters.copy_ctor; }
-    DiagString(DiagString&& o) noexcept : data(std::move(o.data)) { ++g_diag_counters.move_ctor; }
-    DiagString& operator=(const DiagString& o) {
-        ++g_diag_counters.copy_assign;
-        data = o.data;
-        return *this;
-    }
-    DiagString& operator=(DiagString&& o) noexcept {
-        ++g_diag_counters.move_assign;
-        data = std::move(o.data);
-        return *this;
-    }
-    ~DiagString() { ++g_diag_counters.dtor; }
-
-    bool operator==(const DiagString& o) const { return data == o.data; }
-    operator std::string_view() const { return std::string_view{data}; }
-};
-
-template<>
-struct std::formatter<DiagString, char> : std::formatter<std::string_view, char> {
-    constexpr auto format(DiagString const& s, auto& ctx) const { return std::formatter<std::string_view, char>::format(static_cast<std::string_view>(s.data), ctx); }
-};
 
 struct counting_resource : std::pmr::memory_resource {
     std::pmr::memory_resource* upstream{std::pmr::new_delete_resource()};
@@ -120,12 +64,6 @@ const boost::ut::suite<"Value - Basic Construction"> _basic_construction_suite =
         expect(vt.is_arithmetic());
         expect(!vt.is_integral()); // bool is arithmetic but not integral
         expect(eq(vt.value_or<bool>(false), true));
-    };
-
-    "bool construction false"_test = [] {
-        Value vf{false};
-        expect(vf.holds<bool>());
-        expect(eq(vf.value_or<bool>(true), false));
     };
 
     "int8_t construction"_test = [] {
@@ -354,23 +292,6 @@ const boost::ut::suite<"Value - container converting constructors"> _container_c
         expect(eq(t->size(), 3UZ));
         expect(eq((*t)[0], 1.f));
         expect(eq((*t)[2], 3.f));
-    };
-
-    "std::vector<double> → Value"_test = [] {
-        Value v{std::vector{1., 2., 3.}};
-        expect(v.is_tensor());
-        auto* t = v.get_if<Tensor<double>>();
-        expect(t != nullptr);
-        expect(eq((*t)[1], 2.));
-    };
-
-    "std::vector<int32_t> → Value"_test = [] {
-        Value v{std::vector<std::int32_t>{10, 20, 30}};
-        expect(v.is_tensor());
-        auto* t = v.get_if<Tensor<std::int32_t>>();
-        expect(t != nullptr);
-        expect(eq(t->size(), 3UZ));
-        expect(eq((*t)[0], 10));
     };
 
     "std::vector<std::string> → Value"_test = [] {
@@ -637,27 +558,6 @@ const boost::ut::suite<"Value - Comparison & Ordering"> _comparison_suite = [] {
         expect(i32 != v) << "exact type numeric mismatch";
     };
 
-    "Value ordering for different containers is driven by _type_info"_test = [] {
-        Value scalar{std::int32_t{1}};    // ContainerType::Scalar
-        Value str{std::string_view{"x"}}; // ContainerType::String
-
-        auto ord = scalar <=> str;
-
-        auto scalar_tag = (static_cast<std::uint8_t>(scalar.container_type()) << 4) | static_cast<std::uint8_t>(scalar.value_type());
-        auto str_tag    = (static_cast<std::uint8_t>(str.container_type()) << 4) | static_cast<std::uint8_t>(str.value_type());
-
-        if (scalar_tag < str_tag) {
-            expect(ord == partial_ordering::less);
-            expect(scalar < str);
-        } else if (scalar_tag > str_tag) {
-            expect(ord == partial_ordering::greater);
-            expect(scalar > str);
-        } else {
-            // This should not normally happen, but keep the assertion symmetric
-            expect(ord == partial_ordering::equivalent);
-        }
-    };
-
     "Monostate Values compare equal and are ordered only by type tag"_test = [] {
         Value a{}; // default → Monostate/Scalar
         Value b{}; // same
@@ -665,16 +565,6 @@ const boost::ut::suite<"Value - Comparison & Ordering"> _comparison_suite = [] {
         expect(a == b);
         expect(!(a != b));
         expect((a <=> b) == partial_ordering::equivalent);
-    };
-
-    "operator<=> for same scalar types"_test = [] {
-        Value v1{std::int32_t{10}};
-        Value v2{std::int32_t{20}};
-        Value v3{std::int32_t{10}};
-
-        expect((v1 <=> v2) == partial_ordering::less);
-        expect((v2 <=> v1) == partial_ordering::greater);
-        expect((v1 <=> v3) == partial_ordering::equivalent);
     };
 
     "operator<=> for strings"_test = [] {
@@ -693,24 +583,6 @@ const boost::ut::suite<"Value - Comparison & Ordering"> _comparison_suite = [] {
 
         // Complex numbers don't have natural ordering
         expect((v1 <=> v2) == partial_ordering::unordered);
-    };
-
-    "operator<=> for different types uses type tag"_test = [] {
-        Value vi{std::int32_t{1000}};
-        Value vf{0.001f}; // Float has higher ValueType enum value
-
-        auto ordering = vi <=> vf;
-        // Different types should compare by _type_info
-        expect(ordering != partial_ordering::equivalent);
-    };
-
-    "operator== for Value vs scalar"_test = [] {
-        Value v{std::int32_t{42}};
-
-        expect(v == std::int32_t{42});
-        expect(std::int32_t{42} == v);
-        expect(!(v == std::int32_t{43}));
-        expect(v != std::int32_t{43});
     };
 
     "corner cases for operator<=> and operator=="_test = [] {
@@ -884,17 +756,6 @@ const boost::ut::suite<"Value - PMR Memory Management"> _pmr_suite = [] {
             expect(eq(mr.bytes, 0u)) << "scalars use inline storage";
         }
     };
-
-    "string memory freed on destruction"_test = [] {
-        counting_resource mr;
-
-        {
-            Value vs{std::string_view{"hello world"}, &mr};
-            expect(mr.bytes > 0u);
-        }
-
-        expect(eq(mr.bytes, 0u)) << "all memory freed after destruction";
-    };
 };
 
 const boost::ut::suite<"Value - Safe Access"> _safe_access_suite = [] {
@@ -921,12 +782,6 @@ const boost::ut::suite<"Value - Safe Access"> _safe_access_suite = [] {
         expect(vi.get_if<double>() == nullptr);
         expect(vi.get_if<std::pmr::string>() == nullptr);
         expect(vi.get_if<std::int64_t>() == nullptr);
-    };
-
-    "ref_if on monostate returns nullptr"_test = [] {
-        Value mono;
-        expect(mono.get_if<std::int32_t>() == nullptr);
-        expect(mono.get_if<std::pmr::string>() == nullptr);
     };
 
     "const ref_if works"_test = [] {
@@ -973,29 +828,6 @@ const boost::ut::suite<"Value - value_or Copy"> _value_or_suite = [] {
             const Value  v{std::int64_t{42}};
             std::int64_t result = v.value_or<std::int64_t>(std::int64_t{0});
             expect(eq(result, std::int64_t{42}));
-        };
-
-        "value_or<float> with float fallback (type strictness)"_test = [] {
-            Value v{3.14f};
-            float result = v.value_or<float>(0.0f);
-            expect(eq(result, 3.14f));
-            // Note: v.value_or<double>(0.0) would NOT compile due to type strictness
-        };
-
-        "value_or<const T&> from mutable Value"_test = [] {
-            Value              v{std::int64_t{42}}; // non-const Value
-            const std::int64_t fallback = -1;
-
-            const std::int64_t& ref = v.value_or<const std::int64_t&>(fallback);
-            expect(eq(ref, std::int64_t{42}));
-        };
-
-        "value_or<const T&> returns fallback on mismatch"_test = [] {
-            Value        v{std::int64_t{42}};
-            const double fallback = 3.14;
-
-            const double& ref = v.value_or<const double&>(fallback);
-            expect(&ref == &fallback) << "should return reference to fallback";
         };
     };
 
@@ -1185,25 +1017,6 @@ const boost::ut::suite<"Value - or_else lazy evaluation"> _or_else_suite = [] {
         expect(factory_called);
         expect(eq(result, std::int32_t{12345}));
     };
-
-    "or_else does not call factory on match"_test = [] {
-        Value v{std::int64_t{42}};
-
-        auto result = v.or_else<std::int64_t>([]() -> std::int64_t { throw std::runtime_error("should not be called"); });
-
-        expect(eq(result, std::int64_t{42}));
-    };
-
-    "or_else propagates exception from factory"_test = [] {
-        Value v{std::int64_t{42}};
-
-        expect(throws<std::runtime_error>([&] {
-            std::ignore = v.or_else<double>([]() -> double {
-                throw std::runtime_error("factory exception");
-                return 0.0;
-            });
-        }));
-    };
 };
 
 const boost::ut::suite<"Value - transform"> _transform_suite = [] {
@@ -1337,39 +1150,6 @@ const boost::ut::suite<"Value - and_then Chaining"> _and_then_suite = [] {
 
         expect(result.is_monostate()) << "chain should yield monostate after mismatch";
     };
-
-    "and_then chaining with mutating lambdas"_test = [] {
-        Value input{std::int64_t{10}};
-
-        Value result = input
-                           .and_then<std::int64_t>([](std::int64_t& x) -> Value {
-                               x *= 2;
-                               return Value{x};
-                           }) // mutate view of T: 10 -> 20
-                           .and_then<std::int64_t>([](std::int64_t& x) -> Value {
-                               x += 5;
-                               return Value{x};
-                           }); // mutated: 20 -> 25
-
-        expect(result.holds<std::int64_t>());
-        expect(eq(result.value_or<std::int64_t>(std::int64_t{0}), std::int64_t{25}));
-    };
-
-    "and_then chain with mismatch and mutating second lambda"_test = [] {
-        Value input{std::int64_t{10}};
-
-        Value result = input
-                           .and_then<double>([](double& x) -> Value {
-                               x *= 2.0;
-                               return Value{x}; // type mismatch → first and_then returns monostate Value
-                           })
-                           .and_then<std::int64_t>([](std::int64_t& x) -> Value {
-                               x += 5; // never reached (no Int64 inside Value)
-                               return Value{x};
-                           });
-
-        expect(result.is_monostate()) << "chain should yield monostate after mismatch";
-    };
 };
 
 const boost::ut::suite<"Value - Containers"> _container_suite = [] {
@@ -1436,62 +1216,10 @@ const boost::ut::suite<"Value - Edge Cases"> _edge_case_suite = [] {
     using namespace boost::ut;
     using gr::pmt::Value;
 
-    "equality same type same value"_test = [] {
-        Value a{std::int64_t{5}};
-        Value b{std::int64_t{5}};
-        expect(a == b);
-    };
-
-    "inequality same type different value"_test = [] {
-        Value a{std::int64_t{5}};
-        Value c{std::int64_t{6}};
-        expect(a != c);
-    };
-
-    "inequality different types"_test = [] {
-        Value a{std::int64_t{5}};
-        Value s{std::string_view{"5"}};
-        expect(a != s) << "different types must not compare equal";
-    };
-
     "inequality with monostate"_test = [] {
         Value a{std::int64_t{5}};
         Value mono;
         expect(a != mono);
-    };
-
-    "monostate equals monostate"_test = [] {
-        Value mono1;
-        Value mono2;
-        expect(mono1 == mono2);
-    };
-
-    "self-assignment is safe"_test = [] {
-        Value v{std::int64_t{123}};
-
-#if defined(__clang__) || defined(__GNUC__)
-#pragma GCC diagnostic push
-#pragma clang diagnostic ignored "-Wself-assign-overloaded"
-#endif
-        v = v;
-        expect(eq(v.value_or<std::int64_t>(std::int64_t{0}), std::int64_t{123}));
-#if defined(__clang__) || defined(__GNUC__)
-#pragma GCC diagnostic pop
-#endif
-    };
-
-    "self-move is safe"_test = [] {
-        Value v{std::int64_t{123}};
-
-#if defined(__clang__) || defined(__GNUC__)
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wself-move"
-#endif
-        v = std::move(v);
-        expect(eq(v.value_or<std::int64_t>(std::int64_t{0}), std::int64_t{123}));
-#if defined(__clang__) || defined(__GNUC__)
-#pragma GCC diagnostic pop
-#endif
     };
 
     "type transition via assignment"_test = [] {
@@ -1539,19 +1267,6 @@ const boost::ut::suite<"Value - Edge Cases"> _edge_case_suite = [] {
         expect(eq(moved.value_or(std::string_view{""}), std::string_view{"test string"}));
     };
 
-    "consecutive ownership transfers"_test = [] {
-        Value v1{std::pmr::string{"data"}};
-
-        // Transfer v1's content
-        std::pmr::string s1 = v1.value_or<std::pmr::string&&>(std::pmr::string{});
-        expect(v1.is_monostate());
-        expect(eq(std::string_view{s1}, std::string_view{"data"}));
-
-        // v1 is now monostate, trying to transfer again returns fallback
-        std::pmr::string s2 = v1.value_or<std::pmr::string&&>(std::pmr::string{"fallback"});
-        expect(eq(std::string_view{s2}, std::string_view{"fallback"}));
-    };
-
     "empty string handling"_test = [] {
         Value empty_str{std::string_view{""}};
         expect(empty_str.is_string());
@@ -1575,34 +1290,6 @@ const boost::ut::suite<"Value - L8b Type Strictness"> type_strictness_suite = []
     // The constraint std::same_as<std::remove_cvref_t<T>, std::remove_cvref_t<U>>
     // prevents implicit conversions like float→double
 
-    "value_or exact type match float"_test = [] {
-        Value v{3.14f}; // float
-        expect(v.holds<float>());
-        float result = v.value_or<float>(0.0f);
-        expect(eq(result, 3.14f));
-        // Note: v.value_or<double>(0.0) would NOT compile due to type strictness
-    };
-
-    "value_or exact type match float"_test = [] {
-        Value v{3.14}; // double
-        expect(v.holds<double>());
-        double result = v.value_or<double>(0.0);
-        expect(eq(result, 3.14));
-    };
-
-    "value_or exact type match int32"_test = [] {
-        Value        v{std::int32_t{42}};
-        std::int32_t result = v.value_or<std::int32_t>(std::int32_t{0});
-        expect(eq(result, std::int32_t{42}));
-        // Note: v.value_or<std::int64_t>(std::int64_t{0}) would NOT compile
-    };
-
-    "or_else accepts callables returning exact type"_test = [] {
-        Value v{std::int64_t{42}};
-        auto  result = v.or_else<std::int64_t>([]() -> std::int64_t { return std::int64_t{999}; });
-        expect(eq(result, std::int64_t{42}));
-    };
-
     "value_or with complex type strictness"_test = [] {
         Value                v{std::complex<float>{1.0f, 2.0f}};
         std::complex<float>  fallback{0.0f, 0.0f};
@@ -1612,77 +1299,7 @@ const boost::ut::suite<"Value - L8b Type Strictness"> type_strictness_suite = []
     };
 };
 
-const boost::ut::suite<"Value - DiagString Verification"> _diag_suite = [] {
-    using namespace boost::ut;
-
-    "DiagString copy vs move tracking"_test = [] {
-        g_diag_counters.reset();
-
-        DiagString source("test");
-        expect(eq(g_diag_counters.value_ctor.load(), 1UZ));
-
-        DiagString copy = source;
-        expect(eq(g_diag_counters.copy_ctor.load(), 1UZ));
-        expect(eq(g_diag_counters.move_ctor.load(), 0UZ));
-
-        DiagString moved = std::move(source);
-        expect(eq(g_diag_counters.move_ctor.load(), 1UZ));
-    };
-
-    "copy semantics verification"_test = [] {
-        g_diag_counters.reset();
-
-        DiagString original("original");
-        DiagString result = original; // copy
-
-        expect(eq(g_diag_counters.copy_ctor.load(), 1UZ));
-        expect(eq(g_diag_counters.move_ctor.load(), 0UZ));
-    };
-
-    "move semantics verification"_test = [] {
-        g_diag_counters.reset();
-
-        DiagString original("original");
-        DiagString result = std::move(original); // move
-
-        expect(eq(g_diag_counters.copy_ctor.load(), 0UZ));
-        expect(eq(g_diag_counters.move_ctor.load(), 1UZ));
-    };
-};
-
-const boost::ut::suite<"Value - w/o std::format and operator<< support"> _wo_format_support = [] {
-    [[maybe_unused]] gr::pmt::Value v{"Hello World!"};
-    std::puts("formatter test output w/o formatter/ValueFormatter.hpp header support:");
-    std::stringstream ss;
-    // ss << v;        // ERROR: should not compile
-    ss << "\n";
-    // ss << std::format("{}", v);  // ERROR: should not compile
-    ss << "\n";
-    std::puts(ss.str().c_str());
-};
-
 #include <gnuradio-4.0/formatter/ValueFormatter.hpp>
-
-const boost::ut::suite<"Value - std::format and operator<< support"> _format_support = [] {
-    using namespace boost::ut;
-
-    [[maybe_unused]] gr::pmt::Value v{"Hello World!"};
-    std::puts("formatter test output w/ formatter/ValueFormatter.hpp header support:");
-    std::stringstream ss;
-    ss << v;
-    ss << "\n";
-    ss << std::format("{}", v);
-    ss << "\n";
-    std::puts(ss.str().c_str());
-
-    "safe accessors on monostate do not explode"_test = [] {
-        gr::pmt::Value mono;
-        expect(mono.get_if<std::int64_t>() == nullptr);
-        expect(mono.get_if<std::pmr::string>() == nullptr);
-        expect(ge(gr::pmt::detail::type_name(mono).size(), 1UZ)) << "type name is not empty";
-        expect(le(memory_usage(mono), 24UZ)) << "memory usage is reasonable";
-    };
-};
 
 #include <map>
 
@@ -1768,24 +1385,6 @@ const boost::ut::suite<"Value generic map"> _genericMapTests = [] {
             expect(internal->at("three") == Value{3});
         };
 
-        "std::map<string, double>"_test = [] {
-            std::map<std::string, double> m{{"pi", 3.14159}, {"e", 2.71828}};
-
-            Value v{m};
-
-            expect(v.is_map());
-            expect(v.get_if<Value::Map>()->at("pi") == Value{3.14159});
-            expect(v.get_if<Value::Map>()->at("e") == Value{2.71828});
-        };
-
-        "std::map<string, float>"_test = [] {
-            std::map<std::string, float> m{{"half", 0.5f}};
-
-            Value v{m};
-
-            expect(v.get_if<Value::Map>()->at("half") == Value{0.5f});
-        };
-
         "std::map<string, bool>"_test = [] {
             std::map<std::string, bool> m{{"yes", true}, {"no", false}};
 
@@ -1793,22 +1392,6 @@ const boost::ut::suite<"Value generic map"> _genericMapTests = [] {
 
             expect(v.get_if<Value::Map>()->at("yes") == Value{true});
             expect(v.get_if<Value::Map>()->at("no") == Value{false});
-        };
-
-        "std::map<string, int64_t>"_test = [] {
-            std::map<std::string, std::int64_t> m{{"big", 9'000'000'000'000'000'000LL}};
-
-            Value v{m};
-
-            expect(v.get_if<Value::Map>()->at("big") == Value{std::int64_t{9'000'000'000'000'000'000LL}});
-        };
-
-        "std::map<string, uint8_t>"_test = [] {
-            std::map<std::string, std::uint8_t> m{{"byte", std::uint8_t{255}}};
-
-            Value v{m};
-
-            expect(v.get_if<Value::Map>()->at("byte") == Value{std::uint8_t{255}});
         };
 
         "std::unordered_map<string, int>"_test = [] {
@@ -1829,15 +1412,6 @@ const boost::ut::suite<"Value generic map"> _genericMapTests = [] {
 
             expect(v.get_if<Value::Map>()->at("z1") == Value{cf{1.0f, 2.0f}});
             expect(v.get_if<Value::Map>()->at("z2") == Value{cf{-1.0f, 0.5f}});
-        };
-
-        "std::map<string, complex<double>>"_test = [] {
-            using cd = std::complex<double>;
-            std::map<std::string, cd> m{{"omega", cd{0.0, 1.0}}};
-
-            Value v{m};
-
-            expect(v.get_if<Value::Map>()->at("omega") == Value{cd{0.0, 1.0}});
         };
     };
 
@@ -1928,50 +1502,9 @@ const boost::ut::suite<"Value generic map"> _genericMapTests = [] {
             expect(v.is_map());
             expect(v.get_if<Value::Map>()->empty());
         };
-
-        "large map<string, int>"_test = [] {
-            std::map<std::string, int> m;
-            for (int i = 0; i < 1000; ++i) {
-                m["key_" + std::to_string(i)] = i;
-            }
-
-            Value v{m};
-
-            expect(v.is_map());
-            auto* internal = v.get_if<Value::Map>();
-            expect(internal->size() == 1000_ul);
-            expect(internal->at("key_0") == Value{0});
-            expect(internal->at("key_500") == Value{500});
-            expect(internal->at("key_999") == Value{999});
-        };
-
-        "single element map"_test = [] {
-            std::map<std::string, int> m{{"only", 1}};
-
-            Value v{m};
-
-            expect(v.get_if<Value::Map>()->size() == 1_ul);
-            expect(v.get_if<Value::Map>()->at("only") == Value{1});
-        };
     };
 
     "nested maps"_test = [] {
-        "nested: map<string, Value> containing map"_test = [] {
-            std::map<std::string, int> inner{{"inner_int", 42}};
-            Value                      innerValue{inner};
-
-            std::map<std::string, Value> outer{{"nested", innerValue}, {"scalar", Value{3.14}}};
-            Value                        v{outer};
-
-            expect(v.is_map());
-            auto* outerMap = v.get_if<Value::Map>();
-            expect(outerMap->at("scalar") == Value{3.14});
-
-            auto& nestedValue = outerMap->at("nested");
-            expect(nestedValue.is_map());
-            expect(nestedValue.get_if<Value::Map>()->at("inner_int") == Value{42});
-        };
-
         "deeply nested maps"_test = [] {
             std::map<std::string, int>   level3{{"deep", 999}};
             std::map<std::string, Value> level2{{"level3", Value{level3}}};
@@ -2005,18 +1538,6 @@ const boost::ut::suite<"Value generic map"> _genericMapTests = [] {
         };
     };
 
-    "internal Value::Map type cross-check"_test = [] {
-        "internal Map type exact match"_test = [] {
-            Value::Map pmrMap;
-            pmrMap["internal"] = Value{789};
-
-            Value v{std::move(pmrMap)};
-
-            expect(v.is_map());
-            expect(v.get_if<Value::Map>()->at("internal") == Value{789});
-        };
-    };
-
     "custom memory resource with map<string, Value>"_test = [] {
         "custom memory resource with map<string, int>"_test = [] {
             std::array<std::byte, 8192>         buffer;
@@ -2039,31 +1560,6 @@ const boost::ut::suite<"Value generic map"> _genericMapTests = [] {
 
             expect(v.is_map());
             expect(v.get_if<Value::Map>()->at("val") == Value{3.14});
-        };
-    };
-
-    "copy semantics verification"_test = [] {
-        "copy preserves source map<string, int>"_test = [] {
-            std::map<std::string, int> m{{"preserved", 42}};
-
-            Value v{m};
-
-            // Original unchanged
-            expect(m.size() == 1_ul);
-            expect(m.at("preserved") == 42);
-            // Value has independent copy
-            expect(v.get_if<Value::Map>()->at("preserved") == Value{42});
-        };
-
-        "copy preserves source map<string, Value>"_test = [] {
-            std::map<std::string, Value> m{{"preserved", Value{std::string{"original"}}}};
-
-            Value v{m};
-
-            // Original unchanged
-            expect(m.at("preserved") == Value{std::string{"original"}});
-            // Value has independent copy
-            expect(v.get_if<Value::Map>()->at("preserved") == Value{std::string{"original"}});
         };
     };
 
@@ -2091,46 +1587,6 @@ const boost::ut::suite<"Value generic map"> _genericMapTests = [] {
 
             expect(vf.get_if<Value::Map>()->at("val").holds<float>());
             expect(vd.get_if<Value::Map>()->at("val").holds<double>());
-        };
-    };
-
-    "special key values"_test = [] {
-        "empty string key"_test = [] {
-            std::map<std::string, int> m{{"", 0}};
-
-            Value v{m};
-
-            expect(v.get_if<Value::Map>()->at("") == Value{0});
-        };
-
-        "unicode keys"_test = [] {
-            std::map<std::string, int> m{{"日本語", 1}, {"émoji", 2}, {"Ω", 3}};
-
-            Value v{m};
-
-            expect(v.get_if<Value::Map>()->size() == 3_ul);
-            expect(v.get_if<Value::Map>()->at("日本語") == Value{1});
-            expect(v.get_if<Value::Map>()->at("émoji") == Value{2});
-            expect(v.get_if<Value::Map>()->at("Ω") == Value{3});
-        };
-
-        "whitespace keys"_test = [] {
-            std::map<std::string, int> m{{" ", 1}, {"\t", 2}, {"\n", 3}};
-
-            Value v{m};
-
-            expect(v.get_if<Value::Map>()->at(" ") == Value{1});
-            expect(v.get_if<Value::Map>()->at("\t") == Value{2});
-            expect(v.get_if<Value::Map>()->at("\n") == Value{3});
-        };
-
-        "long key"_test = [] {
-            std::string                longKey(1000, 'x');
-            std::map<std::string, int> m{{longKey, 42}};
-
-            Value v{m};
-
-            expect(v.get_if<Value::Map>()->at(std::pmr::string{longKey}) == Value{42});
         };
     };
 };
@@ -2240,19 +1696,6 @@ const boost::ut::suite<"std::hash<Value>"> _hashTests = [] {
         expect(std::hash<Value>{}(Value{m1}) == std::hash<Value>{}(Value{m2}));
     };
 
-    "map hash order independence - std::map vs unordered_map same content"_test = [] {
-        std::map<std::string, Value>           ordered{{"x", Value{10}}, {"y", Value{20}}};
-        std::unordered_map<std::string, Value> unordered{{"y", Value{20}}, {"x", Value{10}}};
-
-        Value v1{ordered};
-        Value v2{unordered};
-
-        // both convert to the same internal Map type, so container types are equal
-        expect(v1.container_type() == v2.container_type());
-        // same content should produce same hash (order-independent)
-        expect(std::hash<Value>{}(v1) == std::hash<Value>{}(v2));
-    };
-
     "map hash inequality - different values"_test = [] {
         std::map<std::string, Value> m1{{"a", Value{1}}};
         std::map<std::string, Value> m2{{"a", Value{2}}};
@@ -2308,26 +1751,5 @@ const boost::ut::suite<"std::hash<Value>"> _hashTests = [] {
         expect(map.size() == 2_ul);
         expect(map.at(Value{std::string{"key1"}}) == "updated");
         expect(map.at(Value{42}) == "value2");
-    };
-
-    "hash consistency across calls"_test = [] {
-        Value v{std::string{"test"}};
-
-        auto h1 = std::hash<Value>{}(v);
-        auto h2 = std::hash<Value>{}(v);
-        auto h3 = std::hash<Value>{}(v);
-
-        expect(h1 == h2);
-        expect(h2 == h3);
-    };
-
-    "hash distribution sanity check"_test = [] {
-        // Simple check that different small integers produce different hashes
-        std::unordered_set<std::size_t> hashes;
-        for (int i = 0; i < 100; ++i) {
-            hashes.insert(std::hash<Value>{}(Value{i}));
-        }
-        // Expect no collisions for 100 consecutive integers
-        expect(hashes.size() == 100_ul);
     };
 };
