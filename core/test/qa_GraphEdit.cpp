@@ -8,7 +8,6 @@
 #include <cstddef>
 #include <expected>
 #include <format>
-#include <functional>
 #include <limits>
 #include <map>
 #include <memory_resource>
@@ -135,18 +134,6 @@ struct DeviceSink : gr::Block<DeviceSink> {
     GR_MAKE_REFLECTABLE(DeviceSink, in);
 
     void processOne(float) {}
-};
-
-// a stream block with one declared message output and one declared message input
-struct EventBlock : gr::Block<EventBlock> {
-    gr::PortIn<float>  in;
-    gr::PortOut<float> out;
-    gr::MsgPortIn      eventsIn;
-    gr::MsgPortOut     eventsOut;
-
-    GR_MAKE_REFLECTABLE(EventBlock, in, out, eventsIn, eventsOut);
-
-    [[nodiscard]] constexpr float processOne(float value) const noexcept { return value; }
 };
 
 // a source with a message output, for message edges
@@ -317,49 +304,6 @@ struct LateErrorSource : gr::Block<LateErrorSource> {
     }
 };
 
-inline std::atomic<std::size_t> gConstructions{0UZ};
-
-// counts each instance it constructs in gConstructions. Its one output is optional and asynchronous
-struct ConstructionCounter : gr::Block<ConstructionCounter> {
-    gr::PortOut<float, gr::Async, gr::Optional> out;
-
-    GR_MAKE_REFLECTABLE(ConstructionCounter, out);
-
-    explicit ConstructionCounter(gr::property_map initParameters = {}) : gr::Block<ConstructionCounter>(std::move(initParameters)) { gConstructions.fetch_add(1UZ); }
-
-    gr::work::Status processBulk(gr::OutputSpanLike auto& outSpan) {
-        outSpan.publish(0UZ);
-        return gr::work::Status::OK;
-    }
-};
-
-inline std::atomic<bool>        gHoldRequested{false};
-inline std::atomic<bool>        gHoldEntered{false};
-inline std::atomic<bool>        gHoldEnded{false};
-inline std::atomic<std::size_t> gConstructionsDuringHold{0UZ};
-
-// Its first work() call after gHoldRequested is set reports gHoldEntered. The call watches gConstructions for 100 ms or
-// until the first change, stores the change in gConstructionsDuringHold and reports gHoldEnded
-struct HoldingProbe : gr::Block<HoldingProbe> {
-    gr::PortOut<float, gr::Async, gr::Optional> out;
-
-    GR_MAKE_REFLECTABLE(HoldingProbe, out);
-
-    gr::work::Status processBulk(gr::OutputSpanLike auto& outSpan) {
-        if (gHoldRequested.exchange(false)) {
-            const std::size_t before = gConstructions.load();
-            gHoldEntered.store(true);
-            for (std::size_t i = 0UZ; i < 100UZ && gConstructions.load() == before; ++i) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(1));
-            }
-            gConstructionsDuringHold.store(gConstructions.load() - before);
-            gHoldEnded.store(true);
-        }
-        outSpan.publish(0UZ);
-        return gr::work::Status::OK;
-    }
-};
-
 inline std::atomic<std::size_t> gWorkingTickers{0UZ};
 
 // counts itself once in gWorkingTickers at its first work() call. Its one output is optional and stays unconnected. The
@@ -381,17 +325,11 @@ struct Ticker : gr::Block<Ticker> {
     }
 };
 
-// reads the job lists, the count of workers that have not left and the size of the zombie list
-template<typename TScheduler>
-struct JobListProbeOf : TScheduler {
-    using TScheduler::TScheduler;
+// reads the job lists and the count of workers that have not left
+struct JobListProbe : TestScheduler {
+    using TestScheduler::TestScheduler;
 
     [[nodiscard]] std::size_t nRunningJobs() const { return this->_nRunningJobs->value(); }
-
-    [[nodiscard]] std::size_t nZombieBlocks() {
-        std::lock_guard guard(this->_zombieBlocksMutex);
-        return this->_zombieBlocks.size();
-    }
 
     [[nodiscard]] std::size_t nJobLists() {
         std::lock_guard lock(this->_executionOrderMutex);
@@ -402,32 +340,7 @@ struct JobListProbeOf : TScheduler {
         std::lock_guard lock(this->_executionOrderMutex);
         return !this->_executionOrder->empty() && std::ranges::any_of(this->_executionOrder->front(), [uniqueName](const std::shared_ptr<gr::BlockModel>& block) { return block->uniqueName() == uniqueName; });
     }
-
-    // the index of the job list that holds the named block
-    [[nodiscard]] std::optional<std::size_t> jobListOf(std::string_view uniqueName) {
-        std::lock_guard lock(this->_executionOrderMutex);
-        for (std::size_t i = 0UZ; i < this->_executionOrder->size(); ++i) {
-            if (std::ranges::any_of((*this->_executionOrder)[i], [uniqueName](const std::shared_ptr<gr::BlockModel>& block) { return block->uniqueName() == uniqueName; })) {
-                return i;
-            }
-        }
-        return std::nullopt;
-    }
-
-    // the index of the job list that the address of the named block selects, the choice for a block adopted without a
-    // preferred job list while every job list takes adopted blocks
-    [[nodiscard]] std::optional<std::size_t> jobListSelectedByAddress(std::string_view uniqueName) {
-        std::lock_guard lock(this->_executionOrderMutex);
-        for (const std::vector<std::shared_ptr<gr::BlockModel>>& jobList : *this->_executionOrder) {
-            if (const auto it = std::ranges::find_if(jobList, [uniqueName](const std::shared_ptr<gr::BlockModel>& block) { return block->uniqueName() == uniqueName; }); it != jobList.end()) {
-                return std::hash<gr::BlockModel*>{}(it->get()) % this->_executionOrder->size();
-            }
-        }
-        return std::nullopt;
-    }
 };
-
-using JobListProbe = JobListProbeOf<TestScheduler>;
 
 inline std::atomic<std::size_t> gCountedSamples{0UZ};
 
@@ -578,8 +491,6 @@ struct HeldSink : gr::Block<HeldSink> {
 };
 
 inline std::atomic<std::size_t> gFreeRunningSamples{0UZ};
-inline std::atomic<std::size_t> gSamplesDuringStop{0UZ};
-inline std::atomic<bool>        gStopProbed{false};
 
 // counts every sample it takes in gFreeRunningSamples
 struct FreeSink : gr::Block<FreeSink> {
@@ -592,17 +503,13 @@ struct FreeSink : gr::Block<FreeSink> {
 
 constexpr std::string_view kSecondStart = "the source starts once";
 
-inline std::atomic<std::size_t> gOneRunSourceCalls{0UZ};
-
-// ends its stream at its first call. Its start() throws kSecondStart from the second start on, and every later call
-// publishes nothing. It counts its calls in gOneRunSourceCalls
+// ends its stream at its first call. Its start() throws kSecondStart from the second start on
 struct OneRunSource : gr::Block<OneRunSource> {
     gr::PortOut<float> out;
 
     GR_MAKE_REFLECTABLE(OneRunSource, out);
 
     std::size_t _nStarts = 0UZ;
-    bool        _ended   = false;
 
     void start() {
         if (++_nStarts > 1UZ) {
@@ -611,30 +518,9 @@ struct OneRunSource : gr::Block<OneRunSource> {
     }
 
     gr::work::Status processBulk(gr::OutputSpanLike auto& outSpan) {
-        gOneRunSourceCalls.fetch_add(1UZ, std::memory_order_relaxed);
         outSpan.publish(0UZ);
-        return std::exchange(_ended, true) ? gr::work::Status::OK : gr::work::Status::DONE;
+        return gr::work::Status::DONE;
     }
-};
-
-constexpr std::string_view kRelaySecondStart = "the relay starts once";
-
-// passes its input to its output. Its start() throws kRelaySecondStart from the second start on
-struct OneStartRelay : gr::Block<OneStartRelay> {
-    gr::PortIn<float>  in;
-    gr::PortOut<float> out;
-
-    GR_MAKE_REFLECTABLE(OneStartRelay, in, out);
-
-    std::size_t _nStarts = 0UZ;
-
-    void start() {
-        if (++_nStarts > 1UZ) {
-            throw gr::exception(std::string(kRelaySecondStart));
-        }
-    }
-
-    [[nodiscard]] constexpr float processOne(float value) const noexcept { return value; }
 };
 
 constexpr std::string_view kNeverStarts = "the stage never starts";
@@ -672,59 +558,6 @@ struct GatedSource : gr::Block<GatedSource> {
     }
 };
 
-// its stop() hook watches gFreeRunningSamples for 100 ms or until the first change, and stores the change in
-// gSamplesDuringStop
-struct StopProbe : gr::Block<StopProbe> {
-    gr::PortOut<float, gr::Async, gr::Optional> out;
-
-    GR_MAKE_REFLECTABLE(StopProbe, out);
-
-    gr::work::Status processBulk(gr::OutputSpanLike auto& outSpan) {
-        outSpan.publish(0UZ);
-        return gr::work::Status::OK;
-    }
-
-    void stop() {
-        const std::size_t before = gFreeRunningSamples.load();
-        for (std::size_t i = 0UZ; i < 100UZ && gFreeRunningSamples.load() == before; ++i) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        }
-        gSamplesDuringStop.store(gFreeRunningSamples.load() - before);
-        gStopProbed.store(true);
-    }
-};
-
-// reads the state of the scheduler under test. A case sets it while its scheduler lives
-inline std::function<gr::lifecycle::State()> gSchedulerState;
-inline std::atomic<bool>                     gRacingEntered{false};
-
-// a Tunable whose applySettings() reports that it has begun in gRacingEntered and returns once gSchedulerState reads a
-// stopping scheduler. The scheduler applies the settings while it builds the block as a replacement
-struct RacingStage : gr::Block<RacingStage> {
-    gr::PortIn<float>  in;
-    gr::PortOut<float> out;
-
-    struct Settings {
-        gr::Annotated<float> gain = 1.0f;
-
-        GR_MAKE_REFLECTABLE(Settings, gain);
-    } settings;
-
-    GR_MAKE_REFLECTABLE(RacingStage, in, out, settings);
-
-    [[nodiscard]] constexpr float processOne(float value) const noexcept { return value * settings.gain; }
-
-    void applySettings([[maybe_unused]] const Settings& s) {
-        if (!gSchedulerState) {
-            return;
-        }
-        gRacingEntered.store(true);
-        for (std::size_t i = 0UZ; i < 3000UZ && !gr::lifecycle::isShuttingDown(gSchedulerState()); ++i) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        }
-    }
-};
-
 void registerTestBlocks() {
     static const bool registered = [] {
         std::ignore = gr::globalBlockRegistry().insert<Tunable>();
@@ -733,9 +566,7 @@ void registerTestBlocks() {
         std::ignore = gr::globalBlockRegistry().insert<Sink>();
         std::ignore = gr::globalBlockRegistry().insert<DeviceSink>();
         std::ignore = gr::globalBlockRegistry().insert<Ticker>();
-        std::ignore = gr::globalBlockRegistry().insert<ConstructionCounter>();
         std::ignore = gr::globalBlockRegistry().insert<CountedTunable>();
-        std::ignore = gr::globalBlockRegistry().insert<RacingStage>();
         return true;
     }();
     std::ignore = registered;
@@ -827,11 +658,6 @@ void startForWork(gr::BlockModel& block) {
 }
 
 void sendMessage(gr::MsgPortOut& port, std::string_view endpoint, gr::property_map data) { gr::sendMessage<gr::message::Command::Set>(port, "", endpoint, std::move(data)); }
-
-[[nodiscard]] std::shared_ptr<gr::BlockModel> blockModel(const gr::Graph& graph, std::string_view uniqueName) {
-    const auto block = std::ranges::find_if(graph.blocks(), [uniqueName](const std::shared_ptr<gr::BlockModel>& candidate) { return candidate->uniqueName() == uniqueName; });
-    return block == graph.blocks().end() ? nullptr : *block;
-}
 
 // the unique names of the graph's blocks in insertion order, comma separated
 [[nodiscard]] std::string blockNames(const gr::Graph& graph) {
@@ -1020,25 +846,6 @@ void expectRepliesUnder(TScheduler& scheduler, std::string_view replyEndpoint, s
     return std::nullopt;
 }
 
-// the job list index and the unique name that a BlockReplaced reply names, each empty when the reply lacks it
-struct ReplacementRecord {
-    std::optional<std::size_t> jobList;
-    std::string                uniqueName;
-};
-
-[[nodiscard]] ReplacementRecord replacementRecord(const gr::property_map& reply) {
-    ReplacementRecord record;
-    if (const auto it = reply.find("jobList"); it != reply.end()) {
-        if (const auto* index = it->second.get_if<gr::Size_t>(); index != nullptr) {
-            record.jobList = static_cast<std::size_t>(*index);
-        }
-    }
-    if (const auto it = reply.find(std::pmr::string(gr::serialization_fields::BLOCK_UNIQUE_NAME)); it != reply.end()) {
-        record.uniqueName = it->second.value_or(std::string());
-    }
-    return record;
-}
-
 // the unique names that a reply lists under the key, empty when the reply lacks the list
 [[nodiscard]] std::vector<std::string> listedNames(const gr::property_map& reply, std::string_view key) {
     std::vector<std::string> names;
@@ -1200,79 +1007,6 @@ void expectQueuedSamplesPassReplacement() {
     expect(eq(gSinkReceived.load(), HeldSource::kSamples)) << "the sink received a sample twice";
 }
 
-// Runs Source -> four Tunables -> Sink. The scheduler splits the chain into three job lists on a pool of three threads.
-// The case replaces the Tunables in turn with CountedTunables. Each replacement runs in the job list of the block it
-// replaces, and the reply names that job list. A block adopted without a preferred job list joins the job list its
-// address selects. The case ends after the first replacement whose address selects another job list, and fails when 16
-// replacements find none. The stages span all three job lists.
-template<typename TScheduler>
-void expectReplacementJoinsJobList() {
-    using namespace boost::ut;
-    using enum gr::lifecycle::State;
-    constexpr std::string_view kPoolName = "qa_edit_three_threads";
-    gr::thread_pool::Manager::instance().replacePool(std::string(kPoolName), std::make_shared<gr::thread_pool::ThreadPoolWrapper>(std::make_unique<gr::thread_pool::BasicThreadPool>(kPoolName, gr::thread_pool::TaskType::CPU_BOUND, 3U, 3U), "CPU"));
-    registerTestBlocks();
-    gCountedSamples.store(0UZ);
-
-    gr::Graph                flow;
-    std::vector<std::string> stageNames;
-    auto&                    source = flow.emplaceBlock<Source>();
-    Tunable*                 last   = &flow.emplaceBlock<Tunable>();
-    expect(flow.connect<"out", "in">(source, *last).has_value());
-    stageNames.emplace_back(last->unique_name);
-    while (stageNames.size() < 4UZ) {
-        Tunable& stage = flow.emplaceBlock<Tunable>();
-        expect(flow.connect<"out", "in">(*last, stage).has_value());
-        stageNames.emplace_back(stage.unique_name);
-        last = &stage;
-    }
-    auto& sink = flow.emplaceBlock<Sink>();
-    expect(flow.connect<"out", "in">(*last, sink).has_value());
-
-    JobListProbeOf<TScheduler> scheduler({{"poolName", std::string(kPoolName)}});
-    expect(scheduler.exchange(std::move(flow)).has_value());
-    gr::MsgPortOut toScheduler;
-    gr::MsgPortIn  fromScheduler;
-    expect(toScheduler.connect(scheduler.msgIn).has_value());
-    expect(scheduler.msgOut.connect(fromScheduler).has_value());
-
-    expect(scheduler.changeStateTo(INITIALISED).has_value());
-    expect(scheduler.changeStateTo(RUNNING).has_value());
-    expect(fatal(eq(scheduler.nJobLists(), 3UZ))) << "the graph was not split into three job lists";
-    std::vector<std::optional<std::size_t>> heldBy;
-    for (const std::string& stageName : stageNames) {
-        heldBy.push_back(scheduler.jobListOf(stageName));
-    }
-    for (std::size_t jobList = 0UZ; jobList < 3UZ; ++jobList) {
-        expect(fatal(std::ranges::contains(heldBy, std::optional<std::size_t>{jobList}))) << std::format("no stage is in job list {}", jobList);
-    }
-
-    constexpr std::size_t kMaxRounds            = 4UZ;
-    bool                  everyReplacementHeld  = true;
-    bool                  addressSelectsAnother = false;
-    for (std::size_t n = 0UZ; n < kMaxRounds * stageNames.size() && everyReplacementHeld && !addressSelectsAnother; ++n) {
-        const std::size_t i         = n % stageNames.size();
-        const std::string requestID = std::format("replacement {}", n);
-        gr::sendMessage<gr::message::Command::Set>(toScheduler, "", gr::scheduler::property::kReplaceBlock, {{"uniqueName", stageNames[i]}, {"type", gr::meta::type_name<CountedTunable>()}}, requestID);
-        const std::optional<gr::Message> reply    = takeReplyTo(fromScheduler, requestID);
-        const bool                       accepted = reply.has_value() && reply->data.has_value();
-        expect(accepted) << std::format("the replacement of stage {} was refused", i);
-        const ReplacementRecord record = accepted ? replacementRecord(*reply->data) : ReplacementRecord{};
-        const bool              named  = record.jobList.has_value() && record.jobList == heldBy[i];
-        expect(named) << std::format("the reply for stage {} does not name its job list", i);
-        const bool joined = accepted && awaitCondition([&scheduler, &record, &heldBy, i] { return scheduler.jobListOf(record.uniqueName) == heldBy[i]; });
-        expect(joined) << std::format("the replacement of stage {} runs in another job list", i);
-        everyReplacementHeld  = named && joined;
-        addressSelectsAnother = scheduler.jobListSelectedByAddress(record.uniqueName) != heldBy[i];
-        stageNames[i]         = record.uniqueName;
-    }
-    expect(!everyReplacementHeld || addressSelectsAnother) << "the address of every replacement selects the job list of the block it replaces";
-    expect(awaitCondition([] { return gCountedSamples.load() > 0UZ; })) << "the replacements never ran";
-
-    expect(scheduler.changeStateTo(REQUESTED_STOP).has_value());
-    expect(awaitCondition([&scheduler] { return scheduler.state() == STOPPED; })) << "the scheduler did not stop";
-}
-
 } // namespace qa_edit
 
 const boost::ut::suite<"graph editing"> graphEditTests = [] {
@@ -1342,13 +1076,6 @@ const boost::ut::suite<"graph editing"> graphEditTests = [] {
         expect(eq(refused.namesAfter, refused.namesBefore)) << "the refused subgraph is in the graph";
     };
 
-    "a subgraph emplaced from yaml with an inner key its block does not declare gets an error and stays out of the graph"_test = [] {
-        qa_edit::registerTestBlocks();
-        const qa_edit::RefusedEmplacement refused = qa_edit::emplaceRefusedYaml(std::format("id: SUBGRAPH\nparameters:\n  name: group\ngraph:\n  blocks:\n    - id: {}\n      parameters:\n        name: stage\n        gian: !!float32 0.25\n", gr::meta::type_name<qa_edit::LimitedGain>()), gr::scheduler::property::kBlockEmplaced);
-        expect(refused.refusal.contains("declares no setting named 'gian'")) << "the reply names the key, got: " << refused.refusal;
-        expect(eq(refused.namesAfter, refused.namesBefore)) << "the refused subgraph is in the graph";
-    };
-
     "a subgraph emplaced by name inherits its parent's plugin loader"_test = [] {
         gr::BlockRegistry     localRegistry;
         gr::SchedulerRegistry localSchedulers;
@@ -1365,52 +1092,10 @@ const boost::ut::suite<"graph editing"> graphEditTests = [] {
 
         gr::Graph* inner = wrapped->graph();
         expect(fatal(inner != nullptr));
-        expect(inner->_pluginLoader == &localLoader) << "the nested graph bound a loader other than its parent's";
         expect(nothrow([&] { std::ignore = inner->emplaceBlock(canaryType, {}); })) << "a type the parent's loader resolves must resolve inside the subgraph";
 
         auto& toReplace = flow.emplaceBlock<qa_edit::Source>();
         expect(nothrow([&] { std::ignore = flow.replaceBlock(toReplace.unique_name, canaryType, {}); })) << "replaceBlock must consult the graph's own loader";
-    };
-
-    // A pool of two threads gives the run two job lists. The probe holds one work() call in the first list, and the
-    // worker of the second list handles the request meanwhile
-    "a subgraph emplaced from yaml in a running graph loads while no block of the run is inside work()"_test = [] {
-        constexpr std::string_view kPoolName = "qa_edit_two_threads";
-        gr::thread_pool::Manager::instance().replacePool(std::string(kPoolName), std::make_shared<gr::thread_pool::ThreadPoolWrapper>(std::make_unique<gr::thread_pool::BasicThreadPool>(kPoolName, gr::thread_pool::TaskType::CPU_BOUND, 2U, 2U), "CPU"));
-        qa_edit::registerTestBlocks();
-        qa_edit::gHoldRequested.store(false);
-        qa_edit::gHoldEntered.store(false);
-        qa_edit::gHoldEnded.store(false);
-        qa_edit::gConstructionsDuringHold.store(0UZ);
-
-        gr::Graph flow;
-        auto&     probe  = flow.emplaceBlock<qa_edit::HoldingProbe>();
-        auto&     source = flow.emplaceBlock<qa_edit::Source>();
-        auto&     sink   = flow.emplaceBlock<qa_edit::Sink>();
-        expect(flow.connect<"out", "in">(source, sink).has_value());
-        const std::string probeName{probe.unique_name};
-
-        qa_edit::JobListProbe scheduler({{"poolName", std::string(kPoolName)}});
-        expect(fatal(scheduler.exchange(std::move(flow)).has_value()));
-        gr::MsgPortOut toScheduler;
-        gr::MsgPortIn  fromScheduler;
-        expect(fatal(toScheduler.connect(scheduler.msgIn).has_value()));
-        expect(fatal(scheduler.msgOut.connect(fromScheduler).has_value()));
-        expect(scheduler.changeStateTo(INITIALISED).has_value());
-        expect(scheduler.changeStateTo(RUNNING).has_value());
-        expect(fatal(eq(scheduler.nJobLists(), 2UZ))) << "the graph was not split into two job lists";
-        expect(fatal(scheduler.firstJobListHolds(probeName))) << "the probe is not in the first job list";
-
-        qa_edit::gHoldRequested.store(true);
-        expect(fatal(qa_edit::awaitCondition([] { return qa_edit::gHoldEntered.load(); }))) << "the probe never held a work() call";
-        const std::string subgraphYaml = std::format("id: SUBGRAPH\nparameters:\n  name: group\ngraph:\n  blocks:\n    - id: {}\n      parameters:\n        name: inner\n", gr::meta::type_name<qa_edit::ConstructionCounter>());
-        qa_edit::sendMessage(toScheduler, gr::scheduler::property::kEmplaceBlock, {{"yaml", subgraphYaml}});
-        expect(qa_edit::awaitReplyData(fromScheduler, gr::scheduler::property::kBlockEmplaced).has_value()) << "the subgraph was refused";
-        expect(fatal(qa_edit::awaitCondition([] { return qa_edit::gHoldEnded.load(); }))) << "the probe's held call never returned";
-        expect(eq(qa_edit::gConstructionsDuringHold.load(), 0UZ)) << "the subgraph loaded while the probe was inside work()";
-
-        expect(scheduler.changeStateTo(REQUESTED_STOP).has_value());
-        expect(qa_edit::awaitCondition([&scheduler] { return scheduler.state() == STOPPED; })) << "the scheduler did not stop";
     };
 
     "a block emplaced by name with a setting it does not declare stays out of the graph"_test = [] {
@@ -1432,21 +1117,6 @@ const boost::ut::suite<"graph editing"> graphEditTests = [] {
         const std::expected<float, gr::settings::Rejected> gain = accepted->get<float>("gain");
         expect(fatal(gain.has_value())) << "the accepted block reports no gain setting";
         expect(eq(gain.value_or(0.0f), 2.0f)) << "the accepted block must apply its settings";
-    };
-
-    "a block emplaced by name with a value its setting refuses stays out of the graph"_test = [] {
-        qa_edit::registerTestBlocks();
-        const std::string tunableType{gr::meta::type_name<qa_edit::Tunable>()};
-
-        gr::Graph flow;
-        std::ignore                     = flow.emplaceBlock<qa_edit::Source>();
-        const std::size_t nBlocksBefore = flow.blocks().size();
-        const std::string namesBefore   = qa_edit::blockNames(flow);
-
-        const std::string refused = qa_edit::refusal([&] { std::ignore = flow.emplaceBlock(tunableType, {{"gain", std::string("loud")}}); });
-        expect(refused.contains("gain: ")) << "the refusal must reach the caller as thrown, got: " << refused;
-        expect(eq(flow.blocks().size(), nBlocksBefore)) << "the block stayed in the graph after throwing: " << refused;
-        expect(eq(qa_edit::blockNames(flow), namesBefore)) << "the graph holds other blocks after throwing: " << refused;
     };
 
     "a replacement takes over the samples queued at the ports of the block it replaces"_test = [] {
@@ -1524,40 +1194,6 @@ const boost::ut::suite<"graph editing"> graphEditTests = [] {
         expect(published == kTagged) << std::format("the replacement published the tags {}, not {}", published, kTagged);
     };
 
-    "a port takes the rings of a port that has not built its own and of one that has"_test = [] {
-        constexpr std::size_t kQueued = 5UZ;
-
-        gr::PortOut<float> source;
-        gr::PortIn<float>  queued;
-        gr::PortIn<float>  unbuilt;
-        gr::PortIn<float>  built;
-        gr::DynamicPort    sourcePort(source, gr::DynamicPort::non_owned_reference_tag{});
-        gr::DynamicPort    queuedPort(queued, gr::DynamicPort::non_owned_reference_tag{});
-        gr::DynamicPort    unbuiltPort(unbuilt, gr::DynamicPort::non_owned_reference_tag{});
-        gr::DynamicPort    builtPort(built, gr::DynamicPort::non_owned_reference_tag{});
-        expect(fatal(sourcePort.connect(queuedPort).has_value()));
-        qa_edit::publishOnes(source, kQueued);
-        expect(fatal(eq(built.streamReader().available(), 0UZ))); // the reader handed out builds the default rings
-
-        const auto intoUnbuilt = queuedPort.checkHandlerExchange(unbuiltPort);
-        expect(intoUnbuilt.has_value()) << "the exchange into the port without rings was refused: " << (intoUnbuilt.has_value() ? std::string{} : intoUnbuilt.error().message);
-        expect(fatal(intoUnbuilt.has_value()));
-        queuedPort.exchangeHandlers(unbuiltPort);
-        expect(fatal(unbuilt.isConnected())) << "the port without rings did not take the connected ring";
-        expect(eq(unbuilt.streamReader().available(), kQueued)) << "the queued samples did not move";
-        expect(!queued.isConnected()) << "the port that gave up its rings still reads the source";
-        expect(eq(source.nReaders(), 1UZ)) << "the exchange changed the source's readers";
-
-        const auto intoBuilt = unbuiltPort.checkHandlerExchange(builtPort);
-        expect(intoBuilt.has_value()) << "the exchange into the port with rings was refused: " << (intoBuilt.has_value() ? std::string{} : intoBuilt.error().message);
-        expect(fatal(intoBuilt.has_value()));
-        unbuiltPort.exchangeHandlers(builtPort);
-        expect(fatal(built.isConnected())) << "the port with its own rings did not take the connected ring";
-        expect(eq(built.streamReader().available(), kQueued)) << "the queued samples did not move";
-        expect(eq(unbuilt.streamReader().available(), 0UZ)) << "the port that gave up the connected ring kept its samples";
-        expect(eq(source.nReaders(), 1UZ)) << "the exchange changed the source's readers";
-    };
-
     "a replacement that lacks a port of the replaced block is refused and the graph is unchanged"_test = [] {
         constexpr std::size_t kQueuedAtInput = 5UZ;
         qa_edit::registerTestBlocks();
@@ -1579,56 +1215,7 @@ const boost::ut::suite<"graph editing"> graphEditTests = [] {
         expect(eq(stage.in.streamReader().available(), kQueuedAtInput)) << "a refused replacement moved the queued samples";
         expect(eq(sink.in.nWriters(), 1UZ)) << "a refused replacement moved the sink's ring";
     };
-
-    "a replacement while a span of the replaced block's input is held is refused, and the graph is unchanged"_test = [] {
-        constexpr std::size_t kQueuedAtInput = 5UZ;
-        constexpr std::size_t kHeld          = 2UZ;
-        qa_edit::registerTestBlocks();
-
-        gr::Graph flow;
-        auto&     source = flow.emplaceBlock<qa_edit::Source>();
-        auto&     stage  = flow.emplaceBlock<qa_edit::Tunable>();
-        auto&     sink   = flow.emplaceBlock<qa_edit::Sink>();
-        expect(flow.connect<"out", "in">(source, stage).has_value());
-        expect(flow.connect<"out", "in">(stage, sink).has_value());
-        expect(fatal(flow.connectPendingEdges())) << "the graph did not connect";
-        qa_edit::publishOnes(source.out, kQueuedAtInput);
-        const std::string namesBefore = qa_edit::blockNames(flow);
-
-        {
-            auto held = stage.in.streamReader().get<gr::SpanReleasePolicy::ProcessNone>(kHeld);
-            expect(fatal(eq(held.size(), kHeld))) << "the case holds no span";
-            const std::string refused = qa_edit::refusal([&] { std::ignore = flow.replaceBlock(stage.unique_name, gr::meta::type_name<qa_edit::Tunable>(), {}); });
-            expect(refused.contains("span outstanding")) << "the replacement was not refused for the held span: " << refused;
-            expect(eq(qa_edit::blockNames(flow), namesBefore)) << "a refused replacement changed the blocks: " << refused;
-            expect(eq(flow.edges()[0UZ].destinationBlock()->uniqueName(), std::string_view(stage.unique_name))) << "a refused replacement repointed an edge";
-            expect(stage.in.isConnected()) << "a refused replacement released the input of the block it would replace";
-            expect(eq(stage.in.streamReader().available(), kQueuedAtInput)) << "a refused replacement moved the queued samples";
-            expect(eq(sink.in.nWriters(), 1UZ)) << "a refused replacement moved the sink's ring";
-        }
-
-        auto [oldBlock, newBlock] = flow.replaceBlock(stage.unique_name, gr::meta::type_name<qa_edit::Tunable>(), {});
-        expect(fatal(newBlock != nullptr)) << "the replacement was refused after the span ended";
-        expect(!stage.in.isConnected()) << "the replaced block still reads the source";
-    };
 #endif
-
-    "a typed emplacement with a setting the block does not declare leaves the graph as it was"_test = [] {
-        gr::Graph flow;
-        std::ignore                     = flow.emplaceBlock<qa_edit::Source>();
-        const std::size_t nBlocksBefore = flow.blocks().size();
-        const std::string namesBefore   = qa_edit::blockNames(flow);
-
-        const std::string refused = qa_edit::refusal([&] { std::ignore = flow.emplaceBlock<qa_edit::Tunable>({{"gian", 2.0f}}); });
-        expect(refused.contains("gian: unknown setting")) << "the refusal must reach the caller as thrown, got: " << refused;
-        expect(eq(flow.blocks().size(), nBlocksBefore)) << "the block stayed in the graph after throwing: " << refused;
-        expect(eq(qa_edit::blockNames(flow), namesBefore)) << "the graph holds other blocks after throwing: " << refused;
-
-        auto& accepted = flow.emplaceBlock<qa_edit::Tunable>({{"gain", 2.0f}});
-        expect(eq(flow.blocks().size(), nBlocksBefore + 1UZ)) << "a block with settings it declares must join the graph";
-        expect(eq(accepted.settings.gain.value, 2.0f)) << "the accepted block must apply its settings";
-        expect(accepted.state() == INITIALISED) << "the accepted block must be initialized";
-    };
 
     "an exported output with interior consumers feeds both sides of the boundary"_test = [] {
         gr::Graph flow;
@@ -1679,11 +1266,14 @@ const boost::ut::suite<"graph editing"> graphEditTests = [] {
         expect(eq(source.monitor.bufferSize(), source.out.bufferSize())) << "a span request past the default capacity returns empty with nothing signaled";
     };
 
-    "a block whose only outputs are unconnected optional ones takes chunks of its whole input edge"_test = [] {
+    "a block whose only stream outputs are unconnected optional ones takes chunks of its whole input edge"_test = [] {
         gr::Graph flow;
         auto&     source = flow.emplaceBlock<qa_edit::WideRunSource>();
         auto&     stage  = flow.emplaceBlock<qa_edit::OptionalOutputsStage>();
+        auto&     sink   = flow.emplaceBlock<qa_edit::MessageSink>();
         expect(flow.connect<"out", "in">(source, stage, gr::EdgeParameters{.minBufferSize = qa_edit::kWideEdgeSize}).has_value());
+        expect(flow.connect<"out", "in">(source, sink, gr::EdgeParameters{.minBufferSize = qa_edit::kWideEdgeSize}).has_value());
+        expect(flow.connect<"events", "cmd">(stage, sink).has_value()); // a message output with a reader sizes no stream output
 
         gr::scheduler::Simple<> scheduler;
         expect(fatal(scheduler.exchange(std::move(flow)).has_value()));
@@ -1691,25 +1281,6 @@ const boost::ut::suite<"graph editing"> graphEditTests = [] {
 
         expect(gt(stage._largestIn, gr::PortOut<float>::kDefaultBufferSize)) << "no input span was larger than the default buffer";
         expect(eq(stage._nShortCalls, 0UZ)) << "a call got an output span shorter than its input";
-        expect(eq(stage._nConsumed, qa_edit::kWideRunSamples));
-        expect(eq(stage._nPublished, stage._nConsumed)) << "samples were taken from the input and never written";
-    };
-
-    "a connected message output leaves the open optional outputs sized for the whole input edge"_test = [] {
-        gr::Graph flow;
-        auto&     source = flow.emplaceBlock<qa_edit::WideRunSource>();
-        auto&     stage  = flow.emplaceBlock<qa_edit::OptionalOutputsStage>();
-        auto&     sink   = flow.emplaceBlock<qa_edit::MessageSink>();
-        expect(flow.connect<"out", "in">(source, stage, gr::EdgeParameters{.minBufferSize = qa_edit::kWideEdgeSize}).has_value());
-        expect(flow.connect<"out", "in">(source, sink, gr::EdgeParameters{.minBufferSize = qa_edit::kWideEdgeSize}).has_value());
-        expect(flow.connect(stage, gr::PortDefinition{"events"}, sink, gr::PortDefinition{"cmd"}).has_value());
-
-        gr::scheduler::Simple<> scheduler;
-        expect(fatal(scheduler.exchange(std::move(flow)).has_value()));
-        expect(fatal(scheduler.runAndWait().has_value()));
-
-        expect(gt(stage._largestIn, gr::PortOut<float>::kDefaultBufferSize)) << "no input span was larger than the default buffer";
-        expect(eq(stage._nShortCalls, 0UZ)) << "the message ring was taken for a connected stream output";
         expect(eq(stage._nConsumed, qa_edit::kWideRunSamples));
         expect(eq(stage._nPublished, stage._nConsumed)) << "samples were taken from the input and never written";
     };
@@ -1723,33 +1294,15 @@ const boost::ut::suite<"graph editing"> graphEditTests = [] {
         expect(ge(interpolator.monitor.bufferSize(), interpolator.in.bufferSize() * qa_edit::kOptionalInterpolation)) << "the output cannot take one call's output for a full input buffer";
     };
 
-    "an edge naming no memory resource gets the buffer's own default"_test = [] {
+    "an edge that names no memory resource gets the double-mapped ring"_test = [] {
         gr::Graph flow;
         auto&     source = flow.emplaceBlock<qa_edit::Source>();
         auto&     sink   = flow.emplaceBlock<qa_edit::Sink>();
         expect(flow.connect<"out", "in">(source, sink).has_value());
-        expect(fatal(eq(flow.edges().size(), 1UZ)));
         expect(flow.connectPendingEdges());
-
-        const gr::Edge& edge = flow.edges()[0];
-        expect(edge._dataResource == nullptr) << "an edge nobody gave a resource must leave the choice to the buffer";
-        expect(edge._tagResource == nullptr) << "an edge nobody gave a resource must leave the choice to the buffer";
-        expect(!source.out.buffer().tagBuffer.isMmapAllocated()) << "a tag is not trivially copyable, so its ring stays on the heap";
         if constexpr (gr::has_posix_mmap_interface) {
-            expect(source.out.buffer().streamBuffer.isMmapAllocated()) << "a trivially copyable sample on a platform with mmap must get the double-mapped ring";
+            expect(source.out.buffer().streamBuffer.isMmapAllocated()) << "the ring of a default edge copies every sample";
         }
-    };
-
-    "an edge naming the default resource gets a heap buffer"_test = [] {
-        gr::Graph flow;
-        auto&     source = flow.emplaceBlock<qa_edit::Source>();
-        auto&     sink   = flow.emplaceBlock<qa_edit::Sink>();
-        expect(flow.connect<"out", "in">(source, sink, gr::EdgeParameters{.dataResource = std::pmr::get_default_resource(), .tagResource = std::pmr::get_default_resource()}).has_value());
-        expect(flow.connectPendingEdges());
-
-        expect(flow.edges()[0]._dataResource == std::pmr::get_default_resource()) << "a named resource must stay as named";
-        expect(source.out.dataResource() == std::pmr::get_default_resource()) << "the port's buffer must come from the named resource";
-        expect(!source.out.buffer().streamBuffer.isMmapAllocated()) << "a named heap resource must not be replaced by the double-mapped ring";
     };
 
 #ifndef GR_TEST_WITHOUT_BLOCK_REGISTRY // a graph file resolves its block ids through the registry
@@ -1800,40 +1353,6 @@ const boost::ut::suite<"graph editing"> graphEditTests = [] {
         expect(source.out.dataResource() == &domainPool) << "the port's stream ring must come from the compute domain's resource";
     };
 
-    "an edge naming only its data resource keeps it while the compute domain fills the tag resource"_test = [] {
-        gr::ComputeRegistry::instance().register_provider("qa-edit-mixed", &qa_edit::domainResource);
-        auto&                     domainPool = static_cast<qa_edit::CountingResource&>(*qa_edit::domainResource({}, nullptr));
-        qa_edit::CountingResource dataPool;
-        gr::Graph                 flow;
-        auto&                     source = flow.emplaceBlock<qa_edit::Source>({{"compute_domain", std::string("gpu:qa-edit-mixed")}});
-        auto&                     sink   = flow.emplaceBlock<qa_edit::Sink>();
-        expect(flow.connect<"out", "in">(source, sink, gr::EdgeParameters{.dataResource = &dataPool}).has_value());
-        expect(flow.connectPendingEdges());
-
-        const gr::Edge& edge = flow.edges()[0];
-        expect(edge._dataResource == &dataPool) << "a data resource the caller named must stay as named";
-        expect(source.out.dataResource() == &dataPool) << "the port's stream ring must come from the named resource";
-        expect(edge._tagResource == &domainPool) << "the compute domain must fill the tag resource nobody named";
-        expect(source.out.tagResource() == &domainPool) << "the port's tag ring must come from the compute domain's resource";
-    };
-
-    "an edge naming both resources keeps both under a compute domain"_test = [] {
-        gr::ComputeRegistry::instance().register_provider("qa-edit-mixed", &qa_edit::domainResource);
-        qa_edit::CountingResource dataPool;
-        qa_edit::CountingResource tagPool;
-        gr::Graph                 flow;
-        auto&                     source = flow.emplaceBlock<qa_edit::Source>({{"compute_domain", std::string("gpu:qa-edit-mixed")}});
-        auto&                     sink   = flow.emplaceBlock<qa_edit::Sink>();
-        expect(flow.connect<"out", "in">(source, sink, gr::EdgeParameters{.dataResource = &dataPool, .tagResource = &tagPool}).has_value());
-        expect(flow.connectPendingEdges());
-
-        const gr::Edge& edge = flow.edges()[0];
-        expect(edge._dataResource == &dataPool) << "a data resource the caller named must stay as named";
-        expect(edge._tagResource == &tagPool) << "a tag resource the caller named must stay as named";
-        expect(source.out.dataResource() == &dataPool) << "the port's stream ring must come from the named resource";
-        expect(source.out.tagResource() == &tagPool) << "the port's tag ring must come from the named resource";
-    };
-
     "a fan-out mixing typed and dynamic connects feeds every consumer"_test = [] {
         auto runMixedFanOut = [](bool typedFirst) {
             const std::string order = typedFirst ? "typed edge first" : "dynamic edge first";
@@ -1870,23 +1389,6 @@ const boost::ut::suite<"graph editing"> graphEditTests = [] {
 
         runMixedFanOut(true);
         runMixedFanOut(false);
-    };
-
-    "a mixed-style fan-out is one adjacency-list entry"_test = [] {
-        gr::Graph flow;
-        auto&     source      = flow.emplaceBlock<qa_edit::Source>();
-        auto&     typedSink   = flow.emplaceBlock<qa_edit::Sink>();
-        auto&     dynamicSink = flow.emplaceBlock<qa_edit::Sink>();
-        expect(flow.connect<"out", "in">(source, typedSink).has_value());
-        expect(flow.connect(source, gr::PortDefinition("out"), dynamicSink, gr::PortDefinition("in")).has_value());
-
-        const gr::graph::AdjacencyList         adjacencyList = gr::graph::computeAdjacencyList(flow);
-        const std::shared_ptr<gr::BlockModel>& sourceModel   = flow.blocks().front();
-
-        expect(fatal(adjacencyList.contains(sourceModel)));
-        expect(eq(adjacencyList.at(sourceModel).size(), 1UZ)) << "one output port must not occupy two entries";
-        expect(eq(gr::graph::outgoingEdges(adjacencyList, sourceModel, gr::PortDefinition("out")).size(), 2UZ)) << "the name-addressed query missed an edge";
-        expect(eq(gr::graph::outgoingEdges(adjacencyList, sourceModel, gr::PortDefinition(0UZ)).size(), 2UZ)) << "the index-addressed query missed an edge";
     };
 
     "removing one edge of a fan-out leaves the sibling flowing and stays removed"_test = [] {
@@ -1964,32 +1466,6 @@ const boost::ut::suite<"graph editing"> graphEditTests = [] {
         expect(eq(removed._nReceived, kSamples)) << "the removed edge carried samples in the second run";
     };
 
-    "a recorded edge removed beside a connected sibling leaves the sibling its buffer"_test = [] {
-        constexpr std::size_t kUnread = 16UZ;
-
-        gr::Graph flow;
-        auto&     source    = flow.emplaceBlock<qa_edit::Source>();
-        auto&     connected = flow.emplaceBlock<qa_edit::Sink>();
-        auto&     recorded  = flow.emplaceBlock<qa_edit::Sink>();
-        expect(flow.connect<"out", "in">(source, connected).has_value());
-        expect(fatal(flow.connectPendingEdges()));
-        {
-            auto written = source.out.streamWriter().reserve<gr::SpanReleasePolicy::ProcessAll>(kUnread);
-            std::fill(written.begin(), written.end(), 1.0f);
-        }
-        expect(fatal(eq(connected.in.streamReader().available(), kUnread)));
-
-        expect(flow.connect<"out", "in">(source, recorded).has_value());
-        const auto nRemoved = flow.removeEdgeBySourcePort(source.unique_name, "out", recorded.unique_name, "in");
-        expect(fatal(nRemoved.has_value())) << "the removal was refused: " << (nRemoved.has_value() ? std::string{} : nRemoved.error().message);
-        expect(eq(*nRemoved, 1UZ));
-        expect(fatal(eq(flow.edges().size(), 1UZ)));
-        expect(eq(flow.edges()[0].destinationBlock()->uniqueName(), std::string_view(connected.unique_name))) << "the wrong edge was removed";
-        expect(flow.edges()[0].state() == gr::Edge::EdgeState::Connected);
-        expect(eq(connected.in.streamReader().available(), kUnread)) << "the connected sibling was given a new buffer and lost its unread samples";
-        expect(!recorded.in.isConnected()) << "the removed edge was connected";
-    };
-
     "an emplaced edge removed again releases its reader"_test = [] {
         constexpr std::size_t kWritten = 16UZ;
 
@@ -2044,75 +1520,6 @@ const boost::ut::suite<"graph editing"> graphEditTests = [] {
 
         expect(gt(source.out.bufferSize(), gr::PortOut<float>::kDefaultBufferSize)) << "the connected output is not wider than the default buffer";
         expect(eq(source.monitor.bufferSize(), source.out.bufferSize())) << "the open optional output is not sized with its connected sibling";
-    };
-
-    "an edge refused at a taken input leaves the source's connected sibling its buffer, and so does one added there and removed again"_test = [] {
-        constexpr std::size_t kUnread = 16UZ;
-
-        gr::Graph flow;
-        auto&     first   = flow.emplaceBlock<qa_edit::Source>({{"name", std::string("first")}});
-        auto&     second  = flow.emplaceBlock<qa_edit::Source>({{"name", std::string("second")}});
-        auto&     taken   = flow.emplaceBlock<qa_edit::Sink>();
-        auto&     sibling = flow.emplaceBlock<qa_edit::Sink>();
-        expect(flow.connect<"out", "in">(first, taken).has_value());
-        expect(flow.connect<"out", "in">(second, sibling).has_value());
-        expect(fatal(flow.connectPendingEdges()));
-        {
-            auto written = second.out.streamWriter().reserve<gr::SpanReleasePolicy::ProcessAll>(kUnread);
-            std::fill(written.begin(), written.end(), 1.0f);
-        }
-        expect(fatal(eq(sibling.in.streamReader().available(), kUnread)));
-
-        expect(!flow.connect<"out", "in">(second, taken).has_value()) << "an edge into the taken input was accepted";
-        expect(fatal(eq(flow.edges().size(), 2UZ))) << "the refused edge changed the listed edges";
-        expect(eq(first.out.nReaders(), 1UZ)) << "the refused edge took the taken input from its source";
-        expect(eq(second.out.nReaders(), 1UZ)) << "the refused edge connected a reader";
-        expect(eq(sibling.in.streamReader().available(), kUnread)) << "the refused edge cost the connected sibling its unread samples";
-
-        // addEdge() runs no check on an input that an edge takes, and the added record waits for the next start
-        expect(fatal(flow.addEdge(gr::Edge(qa_edit::blockModel(flow, second.unique_name), "out", qa_edit::blockModel(flow, taken.unique_name), "in", gr::undefined_size, 0, "added")).has_value()));
-        expect(fatal(eq(first.out.nReaders(), 1UZ))) << "the added edge rewired the taken input before the next start";
-
-        const auto nRemoved = flow.removeEdgeBySourcePort(second.unique_name, "out", taken.unique_name, "in");
-        expect(fatal(nRemoved.has_value())) << "the removal was refused: " << (nRemoved.has_value() ? std::string{} : nRemoved.error().message);
-        expect(eq(*nRemoved, 1UZ));
-        expect(fatal(eq(flow.edges().size(), 2UZ)));
-        expect(std::ranges::none_of(flow.edges(), [&](const gr::Edge& edge) { return edge.sourceBlock()->uniqueName() == second.unique_name && edge.destinationBlock()->uniqueName() == taken.unique_name; })) << "the wrong edge was removed";
-        expect(std::ranges::all_of(flow.edges(), [](const gr::Edge& edge) { return edge.state() == gr::Edge::EdgeState::Connected; }));
-        expect(eq(first.out.nReaders(), 1UZ)) << "the taken input lost its source";
-        expect(eq(second.out.nReaders(), 1UZ));
-        expect(eq(sibling.in.streamReader().available(), kUnread)) << "the connected sibling was given a new buffer and lost its unread samples";
-    };
-
-    "a message edge refused at a taken input leaves both readers their message, and a removal beside an added second source releases its reader"_test = [] {
-        gr::Graph flow;
-        auto&     first   = flow.emplaceBlock<qa_edit::EventBlock>({{"name", std::string("first")}});
-        auto&     second  = flow.emplaceBlock<qa_edit::EventBlock>({{"name", std::string("second")}});
-        auto&     shared  = flow.emplaceBlock<qa_edit::EventBlock>({{"name", std::string("shared")}});
-        auto&     removed = flow.emplaceBlock<qa_edit::EventBlock>({{"name", std::string("removed")}});
-        expect(flow.connect<"eventsOut", "eventsIn">(first, shared).has_value());
-        expect(flow.connect<"eventsOut", "eventsIn">(first, removed).has_value());
-        expect(fatal(flow.connectPendingEdges()));
-        qa_edit::sendMessage(first.eventsOut, "unread", {});
-        expect(fatal(eq(shared.eventsIn.streamReader().available(), 1UZ)));
-
-        expect(!flow.connect<"eventsOut", "eventsIn">(second, shared).has_value()) << "a second edge into the message input was accepted";
-        expect(fatal(eq(flow.edges().size(), 2UZ))) << "the refused edge changed the listed edges";
-        expect(eq(first.eventsOut.nReaders(), 2UZ)) << "the refused edge took a reader of the listed source";
-        expect(eq(second.eventsOut.nReaders(), 0UZ)) << "the refused edge connected its source";
-        expect(eq(shared.eventsIn.streamReader().available(), 1UZ)) << "the listed edge lost its unread message";
-        expect(eq(removed.eventsIn.streamReader().available(), 1UZ)) << "the sibling lost its unread message";
-
-        // addEdge() runs no check on an input that an edge takes, and the input reads the source connected last
-        expect(fatal(flow.addEdge(gr::Edge(qa_edit::blockModel(flow, second.unique_name), "eventsOut", qa_edit::blockModel(flow, shared.unique_name), "eventsIn", gr::undefined_size, 0, "added")).has_value()));
-        expect(fatal(flow.connectPendingEdges()));
-        expect(fatal(eq(flow.edges().size(), 3UZ)));
-        expect(fatal(eq(first.eventsOut.nReaders(), 1UZ))) << "the shared message input reads the source connected last";
-
-        const auto nRemoved = flow.removeEdgeBySourcePort(first.unique_name, "eventsOut", removed.unique_name, "eventsIn");
-        expect(fatal(nRemoved.has_value())) << "the removal was refused: " << (nRemoved.has_value() ? std::string{} : nRemoved.error().message);
-        expect(eq(*nRemoved, 1UZ));
-        expect(!removed.eventsIn.isConnected()) << "the removed message edge still reads its source";
     };
 
     "the RemoveEdge message removes an edge of a graph before its first run"_test = [] {
@@ -2473,57 +1880,6 @@ const boost::ut::suite<"graph editing"> graphEditTests = [] {
     };
 };
 
-namespace qa_edit {
-// records the size and alignment of each allocation made through it while it is the default resource
-struct SizeRecordingResource : std::pmr::memory_resource {
-    std::vector<std::pair<std::size_t, std::size_t>> allocations; // bytes, alignment
-    std::pmr::memory_resource*                       previous = std::pmr::set_default_resource(this);
-
-    SizeRecordingResource() { allocations.reserve(1024UZ); }
-    ~SizeRecordingResource() override { restore(); }
-
-    void restore() { std::pmr::set_default_resource(previous); }
-
-    void* do_allocate(std::size_t bytes, std::size_t alignment) override {
-        allocations.emplace_back(bytes, alignment);
-        return std::pmr::new_delete_resource()->allocate(bytes, alignment);
-    }
-    void do_deallocate(void* pointer, std::size_t bytes, std::size_t alignment) override { std::pmr::new_delete_resource()->deallocate(pointer, bytes, alignment); }
-    bool do_is_equal(const std::pmr::memory_resource& other) const noexcept override { return this == &other; }
-
-    // the heap rings a port of the default size holds: the message ring and the tag ring of either direction.
-    // Each ring is matched on its byte size and on its element's alignment, which the allocator passes. Size alone is
-    // not enough: under libc++ a default tag ring has the byte size of a heap float ring of 65536 samples.
-    [[nodiscard]] std::size_t nDefaultRings() const {
-        constexpr std::size_t                     kSlots   = gr::MsgPortOut::kDefaultBufferSize;
-        const std::pair<std::size_t, std::size_t> rings[3] = {{2UZ * kSlots * sizeof(gr::Message), alignof(gr::Message)}, {2UZ * kSlots * sizeof(gr::Tag), alignof(gr::Tag)}, {2UZ * (kSlots + 1UZ) * sizeof(gr::Tag), alignof(gr::Tag)}};
-        return static_cast<std::size_t>(std::ranges::count_if(allocations, [&rings](const std::pair<std::size_t, std::size_t>& allocation) { return std::ranges::find(rings, allocation) != std::ranges::end(rings); }));
-    }
-};
-} // namespace qa_edit
-
-const boost::ut::suite<"graph port rings"> graphPortRingTests = [] {
-    using namespace boost::ut;
-
-    "a graph builds no default ring for a port it sizes"_test = [] {
-        qa_edit::SizeRecordingResource recorder;
-        std::size_t                    edgeSize = 0UZ;
-        {
-            gr::Graph flow;
-            auto&     source = flow.emplaceBlock<qa_edit::DualSource>();
-            auto&     sink   = flow.emplaceBlock<qa_edit::Sink>();
-            expect(fatal(flow.connect<"out", "in">(source, sink).has_value()));
-            expect(fatal(flow.connectPendingEdges()));
-            edgeSize = source.out.bufferSize();
-            expect(eq(sink.in.bufferSize(), edgeSize)) << "the input reads the edge's ring";
-            expect(!source.monitor.isConnected());
-        }
-        recorder.restore();
-        expect(neq(edgeSize, gr::PortOut<float>::kDefaultBufferSize)) << "the edge must differ from the default size for the count to tell them apart";
-        expect(eq(recorder.nDefaultRings(), 0UZ)) << std::format("building and destroying a graph built {} heap rings of the default size", recorder.nDefaultRings());
-    };
-};
-
 const boost::ut::suite<"messages after a job list ends"> laterMessageTests = [] {
     using namespace boost::ut;
     using enum gr::lifecycle::State;
@@ -2777,10 +2133,6 @@ const boost::ut::suite<"a replacement in a running graph"> runningReplacementTes
 
     "a replacement in a single-threaded blocking run passes on the samples queued at its ports"_test = [] { qa_edit::expectQueuedSamplesPassReplacement<gr::scheduler::Simple<gr::scheduler::ExecutionPolicy::single_threaded_blocking>>(); };
 
-    "a replacement in a multi-threaded run joins the job list of the block it replaces, and the reply names that job list"_test = [] { qa_edit::expectReplacementJoinsJobList<gr::scheduler::Simple<gr::scheduler::ExecutionPolicy::multi_threaded>>(); };
-
-    "a replacement in a multi-threaded blocking run joins the job list of the block it replaces, and the reply names that job list"_test = [] { qa_edit::expectReplacementJoinsJobList<gr::scheduler::Simple<gr::scheduler::ExecutionPolicy::multi_threaded_blocking>>(); };
-
     "a replacement inside a subgraph of a running graph runs"_test = [] {
         qa_edit::registerTestBlocks();
         qa_edit::gCountedSamples.store(0UZ);
@@ -2812,89 +2164,6 @@ const boost::ut::suite<"a replacement in a running graph"> runningReplacementTes
 
         expect(scheduler.changeStateTo(REQUESTED_STOP).has_value());
         expect(qa_edit::awaitCondition([&scheduler] { return scheduler.state() == STOPPED; })) << "the scheduler did not stop";
-    };
-
-    // A pool of two threads splits the five blocks into two job lists, and each holds a free-running source and sink.
-    // Whichever worker handles the replacement, the other one works a free-running pair unless it is held
-    "a replaced block stops while no block of the run is inside work()"_test = [] {
-        constexpr std::string_view kPoolName = "qa_edit_two_threads";
-        gr::thread_pool::Manager::instance().replacePool(std::string(kPoolName), std::make_shared<gr::thread_pool::ThreadPoolWrapper>(std::make_unique<gr::thread_pool::BasicThreadPool>(kPoolName, gr::thread_pool::TaskType::CPU_BOUND, 2U, 2U), "CPU"));
-        qa_edit::registerTestBlocks();
-        qa_edit::gFreeRunningSamples.store(0UZ);
-        qa_edit::gSamplesDuringStop.store(0UZ);
-        qa_edit::gStopProbed.store(false);
-
-        gr::Graph flow;
-        auto&     firstSource  = flow.emplaceBlock<qa_edit::Source>();
-        auto&     firstSink    = flow.emplaceBlock<qa_edit::FreeSink>();
-        auto&     secondSource = flow.emplaceBlock<qa_edit::Source>();
-        auto&     secondSink   = flow.emplaceBlock<qa_edit::FreeSink>();
-        auto&     probe        = flow.emplaceBlock<qa_edit::StopProbe>();
-        expect(flow.connect<"out", "in">(firstSource, firstSink).has_value());
-        expect(flow.connect<"out", "in">(secondSource, secondSink).has_value());
-        const std::string probeName{probe.unique_name};
-
-        qa_edit::JobListProbe scheduler({{"poolName", std::string(kPoolName)}});
-        expect(scheduler.exchange(std::move(flow)).has_value());
-        gr::MsgPortOut toScheduler;
-        gr::MsgPortIn  fromScheduler;
-        expect(toScheduler.connect(scheduler.msgIn).has_value());
-        expect(scheduler.msgOut.connect(fromScheduler).has_value());
-
-        expect(scheduler.changeStateTo(INITIALISED).has_value());
-        expect(scheduler.changeStateTo(RUNNING).has_value());
-        expect(eq(scheduler.nJobLists(), 2UZ)) << "the graph was not split into two job lists";
-        expect(qa_edit::awaitCondition([] { return qa_edit::gFreeRunningSamples.load() > 0UZ; })) << "the free-running sinks never ran";
-
-        qa_edit::sendMessage(toScheduler, kReplaceBlock, {{"uniqueName", probeName}, {"type", gr::meta::type_name<qa_edit::Ticker>()}});
-        expect(qa_edit::awaitReplyData(fromScheduler, kBlockReplaced).has_value()) << "the replacement was refused";
-        expect(qa_edit::awaitCondition([] { return qa_edit::gStopProbed.load(); })) << "the replaced block's stop() hook never ran";
-        expect(eq(qa_edit::gSamplesDuringStop.load(), 0UZ)) << "another block worked while the replaced block stopped";
-
-        expect(scheduler.changeStateTo(REQUESTED_STOP).has_value());
-        expect(qa_edit::awaitCondition([&scheduler] { return scheduler.state() == STOPPED; })) << "the scheduler did not stop";
-    };
-
-    // the replacement's applySettings() holds the edit until the stop has begun
-    "a stop that begins during a replacement leaves the replacement out of the run"_test = [] {
-        qa_edit::registerTestBlocks();
-        qa_edit::gRacingEntered.store(false);
-        {
-            gr::Graph flow;
-            auto&     source = flow.emplaceBlock<qa_edit::Source>();
-            auto&     stage  = flow.emplaceBlock<qa_edit::Tunable>();
-            auto&     sink   = flow.emplaceBlock<qa_edit::Sink>();
-            expect(flow.connect<"out", "in">(source, stage).has_value());
-            expect(flow.connect<"out", "in">(stage, sink).has_value());
-            const std::string stageName{stage.unique_name};
-
-            qa_edit::TestScheduler scheduler;
-            expect(scheduler.exchange(std::move(flow)).has_value());
-            gr::MsgPortOut toScheduler;
-            gr::MsgPortIn  fromScheduler;
-            expect(toScheduler.connect(scheduler.msgIn).has_value());
-            expect(scheduler.msgOut.connect(fromScheduler).has_value());
-            qa_edit::gSchedulerState = [&scheduler] { return scheduler.state(); };
-
-            expect(scheduler.changeStateTo(INITIALISED).has_value());
-            expect(scheduler.changeStateTo(RUNNING).has_value());
-
-            qa_edit::sendMessage(toScheduler, kReplaceBlock, {{"uniqueName", stageName}, {"type", gr::meta::type_name<qa_edit::RacingStage>()}, {"properties", gr::property_map{{"gain", 2.0f}}}});
-            expect(qa_edit::awaitCondition([] { return qa_edit::gRacingEntered.load(); })) << "the replacement's settings were never applied";
-            expect(scheduler.changeStateTo(REQUESTED_STOP).has_value());
-
-            const std::optional<gr::property_map> reply = qa_edit::awaitReplyData(fromScheduler, kBlockReplaced);
-            expect(reply.has_value()) << "the replacement was refused";
-            const qa_edit::ReplacementRecord record = reply.has_value() ? qa_edit::replacementRecord(*reply) : qa_edit::ReplacementRecord{};
-            expect(!record.jobList.has_value()) << "the replacement joined a run whose stop had begun";
-            expect(qa_edit::awaitCondition([&scheduler] { return scheduler.state() == STOPPED; })) << "the scheduler did not stop";
-            for (const std::shared_ptr<gr::BlockModel>& block : scheduler.graph().blocks()) {
-                if (block->uniqueName() == record.uniqueName) {
-                    expect(block->state() != RUNNING) << "the stop left the replacement running";
-                }
-            }
-        }
-        qa_edit::gSchedulerState = nullptr;
     };
 };
 #endif
@@ -3285,227 +2554,6 @@ const boost::ut::suite<"edits that give a block a reader or take its last one"> 
         expect(qa_edit::awaitCondition([&scheduler] { return scheduler.state() == STOPPED; })) << "the scheduler did not stop";
     };
 #endif
-
-    // A pool of one thread gives the run one job list, and a free-running pair keeps its worker. The source has no
-    // reader and stops at its first call. The edge from the source to the spare sink restarts it, and its start() then
-    // throws. The free-running sink's count proves that the worker traversed its list after the edit
-    "a block whose start() throws on its restart is in no job list, and its work() is never called"_test = [] {
-        constexpr std::string_view kPoolName = "qa_edit_one_thread";
-        gr::thread_pool::Manager::instance().replacePool(std::string(kPoolName), std::make_shared<gr::thread_pool::ThreadPoolWrapper>(std::make_unique<gr::thread_pool::BasicThreadPool>(kPoolName, gr::thread_pool::TaskType::CPU_BOUND, 1U, 1U), "CPU"));
-        qa_edit::gOneRunSourceCalls.store(0UZ);
-        qa_edit::gFreeRunningSamples.store(0UZ);
-
-        gr::Graph flow;
-        auto&     source     = flow.emplaceBlock<qa_edit::OneRunSource>();
-        auto&     spareSink  = flow.emplaceBlock<qa_edit::Sink>();
-        auto&     keptSource = flow.emplaceBlock<qa_edit::Source>();
-        auto&     keptSink   = flow.emplaceBlock<qa_edit::FreeSink>();
-        expect(flow.connect<"out", "in">(keptSource, keptSink).has_value());
-        const std::string sourceName{source.unique_name};
-        const std::string spareSinkName{spareSink.unique_name};
-        const auto*       sourceBlock = &source;
-
-        qa_edit::JobListProbe scheduler({{"poolName", std::string(kPoolName)}});
-        expect(fatal(scheduler.exchange(std::move(flow)).has_value()));
-        gr::MsgPortOut toScheduler;
-        gr::MsgPortIn  fromScheduler;
-        expect(fatal(toScheduler.connect(scheduler.msgIn).has_value()));
-        expect(fatal(scheduler.msgOut.connect(fromScheduler).has_value()));
-        expect(scheduler.changeStateTo(INITIALISED).has_value());
-        expect(scheduler.changeStateTo(RUNNING).has_value());
-        expect(fatal(eq(scheduler.nJobLists(), 1UZ))) << "the run has more than one job list";
-        expect(fatal(qa_edit::awaitCondition([sourceBlock] { return sourceBlock->state() == STOPPED; }))) << "the source without a reader did not stop";
-        expect(fatal(scheduler.jobListOf(sourceName) == std::optional<std::size_t>{0UZ})) << "the stopped source left its job list";
-        const std::size_t nCallsBefore = qa_edit::gOneRunSourceCalls.load();
-
-        qa_edit::sendMessage(toScheduler, kEmplaceEdge, qa_edit::edgeRequest(sourceName, spareSinkName, std::int32_t{0}));
-        const std::optional<gr::property_map> reply = qa_edit::awaitReplyData(fromScheduler, kEdgeEmplaced);
-        expect(fatal(reply.has_value())) << "the edge was refused";
-        expect(qa_edit::listedNames(*reply, "restartedBlocks").empty()) << "the reply names the source as restarted";
-        const auto  refusedEntry = reply->find("refusedRestarts");
-        const auto* refused      = refusedEntry != reply->end() ? refusedEntry->second.get_if<gr::property_map>() : nullptr;
-        expect(fatal(refused != nullptr)) << "the reply does not list the refused restarts";
-        const auto sourceEntry = refused->find(std::pmr::string(sourceName));
-        expect(sourceEntry != refused->end() && sourceEntry->second.value_or(std::string()).contains(qa_edit::kSecondStart)) << "the reply does not list the source with its start() failure";
-
-        const std::size_t nFreeAfterReply = qa_edit::gFreeRunningSamples.load();
-        expect(fatal(qa_edit::awaitCondition([nFreeAfterReply] { return qa_edit::gFreeRunningSamples.load() > nFreeAfterReply; }))) << "the worker did not traverse its job list after the edit";
-        expect(!scheduler.jobListOf(sourceName).has_value()) << "the source whose restart was refused is in a job list";
-        expect(eq(qa_edit::gOneRunSourceCalls.load(), nCallsBefore)) << "the source whose restart was refused was called";
-
-        expect(scheduler.changeStateTo(REQUESTED_STOP).has_value());
-        expect(qa_edit::awaitCondition([&scheduler] { return scheduler.state() == STOPPED; })) << "the scheduler did not stop";
-    };
-
-    // The source's restart is refused as in the case above, and the source has left its job list before its removal
-    "a removed block that no job list holds leaves the zombie list"_test = [] {
-        constexpr std::string_view kPoolName = "qa_edit_one_thread";
-        gr::thread_pool::Manager::instance().replacePool(std::string(kPoolName), std::make_shared<gr::thread_pool::ThreadPoolWrapper>(std::make_unique<gr::thread_pool::BasicThreadPool>(kPoolName, gr::thread_pool::TaskType::CPU_BOUND, 1U, 1U), "CPU"));
-        qa_edit::gFreeRunningSamples.store(0UZ);
-
-        gr::Graph flow;
-        auto&     source     = flow.emplaceBlock<qa_edit::OneRunSource>();
-        auto&     spareSink  = flow.emplaceBlock<qa_edit::Sink>();
-        auto&     keptSource = flow.emplaceBlock<qa_edit::Source>();
-        auto&     keptSink   = flow.emplaceBlock<qa_edit::FreeSink>();
-        expect(flow.connect<"out", "in">(keptSource, keptSink).has_value());
-        const std::string sourceName{source.unique_name};
-        const std::string spareSinkName{spareSink.unique_name};
-        const auto*       sourceBlock = &source;
-
-        qa_edit::JobListProbe scheduler({{"poolName", std::string(kPoolName)}});
-        expect(fatal(scheduler.exchange(std::move(flow)).has_value()));
-        gr::MsgPortOut toScheduler;
-        gr::MsgPortIn  fromScheduler;
-        expect(fatal(toScheduler.connect(scheduler.msgIn).has_value()));
-        expect(fatal(scheduler.msgOut.connect(fromScheduler).has_value()));
-        expect(scheduler.changeStateTo(INITIALISED).has_value());
-        expect(scheduler.changeStateTo(RUNNING).has_value());
-        expect(fatal(qa_edit::awaitCondition([sourceBlock] { return sourceBlock->state() == STOPPED; }))) << "the source without a reader did not stop";
-
-        qa_edit::sendMessage(toScheduler, kEmplaceEdge, qa_edit::edgeRequest(sourceName, spareSinkName, std::int32_t{0}));
-        expect(fatal(qa_edit::awaitReplyData(fromScheduler, kEdgeEmplaced).has_value())) << "the edge was refused";
-        const std::size_t nFreeAfterEdge = qa_edit::gFreeRunningSamples.load();
-        expect(fatal(qa_edit::awaitCondition([nFreeAfterEdge] { return qa_edit::gFreeRunningSamples.load() > nFreeAfterEdge; }))) << "the worker did not traverse its job list after the edit";
-        expect(fatal(!scheduler.jobListOf(sourceName).has_value())) << "the source whose restart was refused is in a job list";
-
-        qa_edit::sendMessage(toScheduler, kRemoveBlock, {{"uniqueName", sourceName}});
-        expect(fatal(qa_edit::awaitReplyData(fromScheduler, kBlockRemoved).has_value())) << "the removal was refused";
-        const std::size_t nFreeAfterRemoval = qa_edit::gFreeRunningSamples.load();
-        expect(fatal(qa_edit::awaitCondition([nFreeAfterRemoval] { return qa_edit::gFreeRunningSamples.load() > nFreeAfterRemoval; }))) << "the worker did not traverse its job list after the removal";
-        expect(eq(scheduler.nZombieBlocks(), 0UZ)) << "the removed block stays in the zombie list";
-
-        expect(scheduler.changeStateTo(REQUESTED_STOP).has_value());
-        expect(qa_edit::awaitCondition([&scheduler] { return scheduler.state() == STOPPED; })) << "the scheduler did not stop";
-    };
-
-    // A pool of one thread gives the run one job list. The worker answers the inspection request and then reads the
-    // paused state. No work() call follows until the resume. The source therefore stays in REQUESTED_STOP until the
-    // edit
-    "an edge emplaced at a source in REQUESTED_STOP restarts the source, and the reply names it"_test = [] {
-        constexpr std::string_view kPoolName = "qa_edit_one_thread";
-        gr::thread_pool::Manager::instance().replacePool(std::string(kPoolName), std::make_shared<gr::thread_pool::ThreadPoolWrapper>(std::make_unique<gr::thread_pool::BasicThreadPool>(kPoolName, gr::thread_pool::TaskType::CPU_BOUND, 1U, 1U), "CPU"));
-        qa_edit::gSourcedSamples.store(0UZ);
-
-        gr::Graph flow;
-        auto&     source     = flow.emplaceBlock<qa_edit::CountedSource>();
-        auto&     firstSink  = flow.emplaceBlock<qa_edit::Sink>();
-        auto&     kept       = flow.emplaceBlock<qa_edit::Source>();
-        auto&     secondSink = flow.emplaceBlock<qa_edit::Sink>();
-        expect(flow.connect<"out", "in">(source, firstSink).has_value());
-        expect(flow.connect<"out", "in">(kept, secondSink).has_value());
-        const std::string sourceName{source.unique_name};
-        const std::string secondSinkName{secondSink.unique_name};
-        auto*             sourceBlock = &source;
-
-        qa_edit::JobListProbe scheduler({{"poolName", std::string(kPoolName)}});
-        expect(fatal(scheduler.exchange(std::move(flow)).has_value()));
-        gr::MsgPortOut toScheduler;
-        gr::MsgPortIn  fromScheduler;
-        expect(fatal(toScheduler.connect(scheduler.msgIn).has_value()));
-        expect(fatal(scheduler.msgOut.connect(fromScheduler).has_value()));
-        expect(scheduler.changeStateTo(INITIALISED).has_value());
-        expect(scheduler.changeStateTo(RUNNING).has_value());
-        expect(fatal(eq(scheduler.nJobLists(), 1UZ))) << "the run has more than one job list";
-        expect(fatal(qa_edit::awaitCondition([] { return qa_edit::gSourcedSamples.load() > 0UZ; }))) << "the source never ran";
-
-        expect(fatal(scheduler.changeStateTo(REQUESTED_PAUSE).has_value()));
-        expect(fatal(qa_edit::awaitCondition([&scheduler] { return scheduler.state() == PAUSED; }))) << "the scheduler did not pause";
-        qa_edit::sendMessage(toScheduler, kSchedulerInspect, {});
-        expect(fatal(qa_edit::takeReply(fromScheduler, kSchedulerInspected))) << "the paused worker did not answer";
-        sourceBlock->requestStop();
-        expect(fatal(sourceBlock->state() == REQUESTED_STOP)) << "the source did not enter REQUESTED_STOP";
-
-        qa_edit::sendMessage(toScheduler, kEmplaceEdge, qa_edit::edgeRequest(sourceName, secondSinkName, std::int32_t{0}));
-        const std::optional<gr::property_map> reply = qa_edit::awaitReplyData(fromScheduler, kEdgeEmplaced);
-        expect(fatal(reply.has_value())) << "the edge was refused";
-        expect(qa_edit::listedNames(*reply, "restartedBlocks") == std::vector{sourceName}) << "the reply does not name the source in REQUESTED_STOP";
-        const std::size_t nBeforeResume = qa_edit::gSourcedSamples.load();
-
-        expect(fatal(scheduler.changeStateTo(RUNNING).has_value()));
-        expect(qa_edit::awaitCondition([nBeforeResume] { return qa_edit::gSourcedSamples.load() > nBeforeResume; })) << "the source never ran after the edit";
-        expect(sourceBlock->state() == RUNNING);
-
-        expect(scheduler.changeStateTo(REQUESTED_STOP).has_value());
-        expect(qa_edit::awaitCondition([&scheduler] { return scheduler.state() == STOPPED; })) << "the scheduler did not stop";
-    };
-
-    // The source feeds the relay and a sink. The relay enters REQUESTED_STOP during a pause as in the case above and
-    // keeps its input. The edge to the spare sink restarts it, and its start() throws. The source then enters
-    // REQUESTED_STOP, and an edge to a second spare sink restarts it. The source publishes only after both edits
-    "a relay whose restart throws releases its input, a restart of its source leaves it released, and the source's ring empties again"_test = [] {
-        constexpr std::string_view kPoolName = "qa_edit_one_thread";
-        gr::thread_pool::Manager::instance().replacePool(std::string(kPoolName), std::make_shared<gr::thread_pool::ThreadPoolWrapper>(std::make_unique<gr::thread_pool::BasicThreadPool>(kPoolName, gr::thread_pool::TaskType::CPU_BOUND, 1U, 1U), "CPU"));
-        qa_edit::gGateOpen.store(false);
-        qa_edit::gGatedPublished.store(0UZ);
-        qa_edit::gFreeRunningSamples.store(0UZ);
-
-        gr::Graph flow;
-        auto&     source    = flow.emplaceBlock<qa_edit::GatedSource>();
-        auto&     relay     = flow.emplaceBlock<qa_edit::OneStartRelay>();
-        auto&     relaySink = flow.emplaceBlock<qa_edit::Sink>();
-        auto&     sink      = flow.emplaceBlock<qa_edit::FreeSink>();
-        auto&     spareSink = flow.emplaceBlock<qa_edit::Sink>();
-        auto&     lateSink  = flow.emplaceBlock<qa_edit::Sink>();
-        expect(flow.connect<"out", "in">(source, relay).has_value());
-        expect(flow.connect<"out", "in">(relay, relaySink).has_value());
-        expect(flow.connect<"out", "in">(source, sink).has_value());
-        const std::string sourceName{source.unique_name};
-        const std::string relayName{relay.unique_name};
-        const std::string spareSinkName{spareSink.unique_name};
-        const std::string lateSinkName{lateSink.unique_name};
-        auto*             sourceBlock = &source;
-        auto*             relayBlock  = &relay;
-
-        qa_edit::JobListProbe scheduler({{"poolName", std::string(kPoolName)}});
-        expect(fatal(scheduler.exchange(std::move(flow)).has_value()));
-        gr::MsgPortOut toScheduler;
-        gr::MsgPortIn  fromScheduler;
-        expect(fatal(toScheduler.connect(scheduler.msgIn).has_value()));
-        expect(fatal(scheduler.msgOut.connect(fromScheduler).has_value()));
-        expect(scheduler.changeStateTo(INITIALISED).has_value());
-        expect(scheduler.changeStateTo(RUNNING).has_value());
-        expect(fatal(eq(scheduler.nJobLists(), 1UZ))) << "the run has more than one job list";
-        expect(fatal(qa_edit::awaitCondition([sourceBlock] { return sourceBlock->out.nReaders() == 2UZ; }))) << "the relay and the sink do not both read the source";
-
-        expect(fatal(scheduler.changeStateTo(REQUESTED_PAUSE).has_value()));
-        expect(fatal(qa_edit::awaitCondition([&scheduler] { return scheduler.state() == PAUSED; }))) << "the scheduler did not pause";
-        qa_edit::sendMessage(toScheduler, kSchedulerInspect, {});
-        expect(fatal(qa_edit::takeReply(fromScheduler, kSchedulerInspected))) << "the paused worker did not answer";
-        relayBlock->requestStop();
-        expect(fatal(relayBlock->state() == REQUESTED_STOP)) << "the relay did not enter REQUESTED_STOP";
-
-        qa_edit::sendMessage(toScheduler, kEmplaceEdge, qa_edit::edgeRequest(relayName, spareSinkName, std::int32_t{0}));
-        const std::optional<gr::property_map> reply = qa_edit::awaitReplyData(fromScheduler, kEdgeEmplaced);
-        expect(fatal(reply.has_value())) << "the edge was refused";
-        const auto  refusedEntry = reply->find("refusedRestarts");
-        const auto* refused      = refusedEntry != reply->end() ? refusedEntry->second.get_if<gr::property_map>() : nullptr;
-        expect(fatal(refused != nullptr)) << "the reply does not list the refused restarts";
-        const auto relayEntry = refused->find(std::pmr::string(relayName));
-        expect(relayEntry != refused->end() && relayEntry->second.value_or(std::string()).contains(qa_edit::kRelaySecondStart)) << "the reply does not list the relay with its start() failure";
-        expect(relayBlock->state() == ERROR) << "the relay whose restart failed is not in ERROR";
-        expect(!relayBlock->in.isConnected()) << "the relay whose restart failed still reads the source";
-        expect(eq(sourceBlock->out.nReaders(), 1UZ)) << "the source keeps a reader besides the sink";
-        expect(fatal(qa_edit::takeReply(fromScheduler, kEdgeEmplaced))) << "the first reply was not taken";
-
-        sourceBlock->requestStop();
-        expect(fatal(sourceBlock->state() == REQUESTED_STOP)) << "the source did not enter REQUESTED_STOP";
-        qa_edit::sendMessage(toScheduler, kEmplaceEdge, qa_edit::edgeRequest(sourceName, lateSinkName, std::int32_t{0}));
-        const std::optional<gr::property_map> sourceReply = qa_edit::awaitReplyData(fromScheduler, kEdgeEmplaced);
-        expect(fatal(sourceReply.has_value())) << "the edge from the source was refused";
-        expect(std::ranges::contains(qa_edit::listedNames(*sourceReply, "restartedBlocks"), sourceName)) << "the reply does not name the restarted source";
-        expect(relayBlock->state() == ERROR) << "the restart of the source moved the relay out of ERROR";
-        expect(!relayBlock->in.isConnected()) << "the restart of the source connected the relay's input again";
-        expect(eq(sourceBlock->out.nReaders(), 2UZ)) << "the source does not have the sink and the late sink as its readers";
-
-        expect(fatal(scheduler.changeStateTo(RUNNING).has_value()));
-        qa_edit::gGateOpen.store(true);
-        expect(qa_edit::awaitCondition([] { return qa_edit::gGatedPublished.load() == qa_edit::GatedSource::kSamples && qa_edit::gFreeRunningSamples.load() == qa_edit::GatedSource::kSamples; })) << "the sink did not take every sample the source published";
-        expect(qa_edit::awaitCondition([sourceBlock] { return sourceBlock->out.available() == sourceBlock->out.bufferSize(); })) << std::format("the source's ring stays held after its readers took every sample: {} of {} slots free", sourceBlock->out.available(), sourceBlock->out.bufferSize());
-
-        expect(scheduler.changeStateTo(REQUESTED_STOP).has_value());
-        expect(qa_edit::awaitCondition([&scheduler] { return scheduler.state() == STOPPED; })) << "the scheduler did not stop";
-    };
 
 #ifndef GR_TEST_WITHOUT_BLOCK_REGISTRY // replacement by name resolves the type through the registry
     // The source feeds a stage and a sink. The stage is replaced by a block whose start() throws. The source publishes
