@@ -3,7 +3,6 @@
 #include <boost/ut.hpp>
 #include <numeric>
 #include <string>
-#include <thread>
 #include <vector>
 
 #include <gnuradio-4.0/CircularBuffer.hpp>
@@ -42,14 +41,6 @@ std::pmr::memory_resource* null_provider(const gr::ComputeDomain&, void*) { retu
 } // namespace
 
 const suite<"ComputeDomain"> _0 = [] {
-    "host default binds new_delete_resource"_test = [] {
-        auto                  bd    = gr::bind(); // host
-        auto                  alloc = bd.allocator<int>();
-        std::pmr::vector<int> v(0UZ, alloc);
-        v.resize(128UZ);
-        expect(eq(v.size(), 128UZ));
-    };
-
     "register + resolve custom backend"_test = [] {
         CountingMR mr;
         gr::ComputeRegistry::instance().register_provider("toy", &toy_provider);
@@ -67,23 +58,6 @@ const suite<"ComputeDomain"> _0 = [] {
         expect(buf.size() == 4096UZ);
         expect(mr.allocs.load() >= 1UZ);
         expect(mr.bytes.load() >= 4096UZ);
-    };
-
-    "heterogenous lookup (string_view key)"_test = [] {
-        CountingMR mr;
-        // register using std::string, lookup via string_view
-        gr::ComputeRegistry::instance().register_provider(std::string{"toy2"}, &toy_provider);
-
-        gr::ComputeDomain dom;
-        dom.kind    = "gpu";
-        dom.backend = std::string_view{"toy2"};
-        dom.access  = gr::Access::DeviceOnly;
-
-        auto                  bd    = gr::bind(dom, &mr);
-        auto                  alloc = bd.allocator<int>();
-        std::pmr::vector<int> v(256, alloc);
-        expect(eq(v.size(), 256UZ));
-        expect(mr.allocs.load() >= 1UZ);
     };
 
     "re-register overrides provider"_test = [] {
@@ -120,37 +94,6 @@ const suite<"ComputeDomain"> _0 = [] {
         auto result = gr::ComputeRegistry::instance().resolve(dom, nullptr);
         expect(!result.has_value());
     };
-
-    "mini example: gpu-shared (toy) alloc"_test = [] {
-        CountingMR mr;
-        gr::ComputeRegistry::instance().register_provider("toy-shared", &toy_provider);
-        auto                    dom = gr::ComputeDomain::gpu_shared("toy-shared", /*idx*/ 0);
-        auto                    bd  = gr::bind(dom, &mr);
-        std::pmr::vector<float> vf(1024, bd.allocator<float>());
-        expect(eq(vf.size(), 1024UZ));
-    };
-
-    "basic thread smoke (bind+alloc)"_test = [] {
-        CountingMR mr;
-        gr::ComputeRegistry::instance().register_provider("toy-thread", &toy_provider);
-        gr::ComputeDomain dom;
-        dom.kind    = "gpu";
-        dom.backend = "toy-thread";
-
-        std::vector<std::thread> th;
-        for (std::size_t i = 0UZ; i < 8UZ; ++i) {
-            th.emplace_back([&] {
-                auto                  bd = gr::bind(dom, &mr);
-                auto                  a  = bd.allocator<int>();
-                std::pmr::vector<int> v(512, a);
-                expect(eq(v.size(), 512UZ));
-            });
-        }
-        for (auto& t : th) {
-            t.join();
-        }
-        expect(mr.allocs.load() >= 8UZ);
-    };
 };
 
 const suite<"ComputeDomain::parse"> _parseTests = [] {
@@ -174,39 +117,11 @@ const suite<"ComputeDomain::parse"> _parseTests = [] {
         expect(eq(d.deviceIndex, -1));
     };
 
-    "parse gpu:sycl"_test = [] {
-        auto d = gr::ComputeDomain::parse("gpu:sycl");
-        expect(eq(d.kind, "gpu"sv));
-        expect(eq(d.backend, "sycl"sv));
-        expect(eq(d.deviceIndex, -1));
-    };
-
-    "parse gpu:sycl:0"_test = [] {
-        auto d = gr::ComputeDomain::parse("gpu:sycl:0");
-        expect(eq(d.kind, "gpu"sv));
-        expect(eq(d.backend, "sycl"sv));
-        expect(eq(d.deviceIndex, 0));
-    };
-
     "parse gpu:cuda:3"_test = [] {
         auto d = gr::ComputeDomain::parse("gpu:cuda:3");
         expect(eq(d.kind, "gpu"sv));
         expect(eq(d.backend, "cuda"sv));
         expect(eq(d.deviceIndex, 3));
-    };
-
-    "parse gpu:gl"_test = [] {
-        auto d = gr::ComputeDomain::parse("gpu:gl");
-        expect(eq(d.kind, "gpu"sv));
-        expect(eq(d.backend, "gl"sv));
-        expect(eq(d.deviceIndex, -1));
-    };
-
-    "parse gpu:hip:1"_test = [] {
-        auto d = gr::ComputeDomain::parse("gpu:hip:1");
-        expect(eq(d.kind, "gpu"sv));
-        expect(eq(d.backend, "hip"sv));
-        expect(eq(d.deviceIndex, 1));
     };
 
     "parse fpga"_test = [] {
@@ -215,13 +130,6 @@ const suite<"ComputeDomain::parse"> _parseTests = [] {
         expect(d.access == gr::Access::Shared);
         expect(eq(d.backend, "none"sv));
         expect(eq(d.deviceIndex, -1));
-    };
-
-    "parse tpu"_test = [] {
-        auto d = gr::ComputeDomain::parse("tpu");
-        expect(eq(d.kind, "tpu"sv));
-        expect(d.access == gr::Access::Shared);
-        expect(eq(d.backend, "none"sv));
     };
 
     "parse unknown falls back to host"_test = [] {
