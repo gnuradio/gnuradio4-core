@@ -257,4 +257,7 @@ static_assert(gr::meta::enumName(Status::Ok).value() == "Ok");
 static_assert(gr::meta::parseEnum<Status>("Done") == Status::Done);
 static_assert(gr::meta::enumValues<Status>().size() == 4);
 
+// reflectionBackendProvider returns a non-empty identifier
+static_assert(!gr::meta::reflectionBackendProvider().empty());
+
 } // namespace enum_reflection_test
