@@ -426,8 +426,8 @@ protected:
         _watchdogGeneration.notify_all();
     }
 
-    // retires the watchdogs and waits until the pool has destroyed the task of each. A watchdog wakes at once on its
-    // retirement.
+    // retires the watchdogs and waits until each has returned or its queued task is destroyed. A watchdog wakes at once
+    // on its retirement.
     void retireWatchdogs() {
         stopWatchdogs();
         for (std::size_t n = gr::atomic_ref(_nWatchdogsRunning).load_acquire(); n != 0UZ; n = gr::atomic_ref(_nWatchdogsRunning).load_acquire()) {
@@ -2101,7 +2101,7 @@ protected:
 
         // The count rises before the task is queued: ~SchedulerBase() can run before the watchdog starts. The queued task
         // owns the count. A pool that shuts down destroys its queued tasks without running them, and the count drops
-        // then too.
+        // then too. A watchdog that runs takes the count over: an executor may keep a finished task.
         constexpr auto uncount = [](SchedulerBase* scheduler) {
             gr::atomic_ref(scheduler->_nWatchdogsRunning).fetch_sub(1UZ);
             gr::atomic_ref(scheduler->_nWatchdogsRunning).notify_all();
@@ -2110,7 +2110,10 @@ protected:
         std::unique_ptr<SchedulerBase, decltype(uncount)> counted(this);
 
         try {
-            ioThreadPool->execute([counted = std::move(counted), generation] { counted->runWatchDog(counted->settings.watchdog_timeout.value, counted->settings.timeout_inactivity_count.value, generation); });
+            ioThreadPool->execute([counted = std::move(counted), generation]() mutable {
+                const auto running = std::move(counted);
+                running->runWatchDog(running->settings.watchdog_timeout.value, running->settings.timeout_inactivity_count.value, generation);
+            });
         } catch (...) { // a rejected task would strand the job count and spin waitDone() and ~SchedulerBase() forever
             std::ignore = _nRunningJobs->subAndGet(nWorkers);
             _nRunningJobs->notify_all();
