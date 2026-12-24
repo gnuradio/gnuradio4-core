@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <concepts>
 #include <limits>
 #include <map>
 #include <optional>
@@ -40,23 +41,16 @@ using BlockSettings = std::map<std::string, property_map, std::less<>>;
 namespace detail {
 
 template<typename T>
+requires std::same_as<T, std::string>
 inline std::expected<T, gr::Error> getProperty(const gr::property_map& map, std::string_view propertyName) {
     auto it = map.find(propertyName);
     if (it == map.cend()) {
         return std::unexpected(gr::Error(std::format("Missing field {} in YAML object", propertyName)));
     }
 
-    if constexpr (std::is_same_v<T, std::string>) {
-        auto value = it->second.value_or(std::string_view{});
-        if (value.data() != nullptr) {
-            return std::string(value);
-        }
-    } else {
-        // the non-terminating form, so that the incorrect-type report below is reachable for every T
-        auto value = checked_access_ptr<const T, false>{it->second.get_if<T>()};
-        if (value != nullptr) {
-            return *value;
-        }
+    auto value = it->second.value_or(std::string_view{});
+    if (value.data() != nullptr) {
+        return std::string(value);
     }
 
     return std::unexpected(gr::Error(std::format("Field {} in YAML object {} has an incorrect type {}:{} instead of {}", propertyName, map, it->second.value_type(), it->second.container_type(), gr::meta::type_name<T>())));
