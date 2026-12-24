@@ -638,7 +638,6 @@ if(ENABLE_TESTING
   set(GR4_CORE_COVERAGE_DEPENDENCIES
       qa_buffer
       qa_AtomicBitset
-      qa_AtomicRef
       qa_Value
       qa_ValueHelper
       qa_ComputeDomain
