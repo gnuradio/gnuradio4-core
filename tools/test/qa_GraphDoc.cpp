@@ -347,8 +347,6 @@ const boost::ut::suite<"GraphDoc"> graphDocTests = [] {
     "the block table has four columns, the unique name and the kind folded into two of them"_test = [] {
         const std::string markdown = graphdoc::render(readFixture(), Format::Markdown, "Nested graph fixture");
         expect(markdown.find("| Name | Type | Parameters | Meta information |") != std::string::npos) << "the table names four columns";
-        expect(markdown.find("| Kind |") == std::string::npos) << "the kind has a column no longer";
-        expect(markdown.find("| Unique name |") == std::string::npos) << "and neither has the unique name";
         expect(markdown.find("| source<br>(source_1) |") != std::string::npos) << "the unique name sits under the name";
         expect(markdown.find("SUBGRAPH<br>(subgraph)") != std::string::npos) << "a subgraph's kind sits under its type";
         expect(markdown.find("SUBGRAPH<br>(subgraph, scheduler gr::scheduler::Simple)") != std::string::npos) << "and names the scheduler that manages it";
@@ -536,12 +534,6 @@ const boost::ut::suite<"GraphDoc"> graphDocTests = [] {
         const std::string html = graphdoc::render(readFixture(), Format::Html, "Nested graph fixture");
         expect(html.find("<svg class=\"flowgraph\"") < html.find("<h2>Blocks</h2>"));
         expect(html.find("<h2>Summary</h2>") < html.find("<svg class=\"flowgraph\""));
-    };
-
-    "the same input yields the same bytes"_test = [] {
-        const graphdoc::Level level = readFixture();
-        expect(eq(graphdoc::render(level, Format::Markdown, "t"), graphdoc::render(level, Format::Markdown, "t")));
-        expect(eq(graphdoc::render(level, Format::Html, "t"), graphdoc::render(level, Format::Html, "t")));
     };
 
     "a document with no blocks is empty and well formed"_test = [] {

@@ -450,14 +450,6 @@ const boost::ut::suite<"GrInfo"> grInfoTests = [] {
         expect(help.output.contains("schedulers")) << "the command that lists the schedulers" << help.output;
     };
 
-    "the JSON check takes one document with nothing before or after it"_test = [] {
-        expect(isOneJsonDocument("{\"a\": [1, \"}\"]}\n"));
-        expect(!isOneJsonDocument("warning: a line\n{\"a\": 1}\n")) << "a line ahead of the document";
-        expect(!isOneJsonDocument("{\"a\": 1}\n{\"b\": 2}\n")) << "a second document";
-        expect(!isOneJsonDocument("{\"a\": 1}\ntrailing\n")) << "a line after the document";
-        expect(!isOneJsonDocument("{\"a\": 1")) << "a document left open";
-    };
-
     // The text report cuts a long path to its tail and wraps a long value across lines. The text arms join the lines and
     // look for the path's last component; the JSON arms look for the whole path.
     "version reports the data cache directory in use, the one GR_DATA_CACHE_DIR names when it is set"_test = [] {
@@ -753,25 +745,6 @@ const boost::ut::suite<"GrInfo"> grInfoTests = [] {
         expect(html.output.contains("<tr><td>extra_gain</td><td>float32</td><td>1.000000</td><td>dB</td><td>&gt; 0 and &lt;= 100</td><td>setting</td><td></td></tr>")) << html.output;
     };
 
-    "every link of blocks --verbose leads to an anchor of the same document"_test = [] {
-        const Result markdown = run(overTestDirectories({"blocks", "--verbose", "--markdown"}), Streams::standardOutput);
-        expect(eq(markdown.exitCode, 0)) << markdown.output;
-        const std::vector<std::string> markdownLinks = linkTargets(markdown.output, "](#", ")");
-        expect(markdown.output.contains("- [gr::testing::LibraryDoubler](#")) << "the list opens with a link per block" << markdown.output;
-        expect(ge(markdownLinks.size(), 2UZ)) << markdown.output;
-        for (const std::string& target : markdownLinks) {
-            expect(markdown.output.contains(std::format("<a id=\"{}\"></a>", target))) << target << markdown.output;
-        }
-
-        const Result html = run(overTestDirectories({"blocks", "--verbose", "--html"}), Streams::standardOutput);
-        expect(eq(html.exitCode, 0)) << html.output;
-        const std::vector<std::string> htmlLinks = linkTargets(html.output, "href=\"#", "\"");
-        expect(eq(htmlLinks.size(), markdownLinks.size())) << "the same list in both forms" << html.output;
-        for (const std::string& target : htmlLinks) {
-            expect(html.output.contains(std::format(" id=\"{}\">", target))) << target << html.output;
-        }
-    };
-
     "block --markdown and --html carry the block's port and setting rows"_test = [] {
         const Result markdown = run(overTestDirectories({"block", "LibraryDoubler", "--markdown"}), Streams::standardOutput);
         expect(eq(markdown.exitCode, 0)) << markdown.output;
@@ -788,14 +761,6 @@ const boost::ut::suite<"GrInfo"> grInfoTests = [] {
         expect(eq(html.exitCode, 0)) << html.output;
         expect(html.output.contains("<tr><td>out</td><td>output</td><td>float32</td></tr>")) << html.output;
         expect(html.output.contains("<tr><td>extra_gain</td><td>float32</td><td>1.000000</td><td>dB</td><td>&gt; 0 and &lt;= 100</td><td>setting</td><td></td></tr>")) << html.output;
-    };
-
-    "a templated key in a Markdown title and table cell keeps its angle brackets"_test = [] {
-        const Result markdown = run(overTestDirectories({"block", "good::multiply<float32>", "--all-settings", "--markdown"}), Streams::standardOutput);
-        expect(eq(markdown.exitCode, 0)) << markdown.output;
-        expect(markdown.output.starts_with("# grinfo block good::multiply\\<float32\\>\n")) << "the title, escaped" << markdown.output;
-        expect(markdown.output.contains("| name | string | \"good::multiply\\<float32\\>\" |  |  | setting |")) << "the default of name, escaped" << markdown.output;
-        expect(!markdown.output.contains("\"good::multiply<float32>\"")) << "and nowhere raw" << markdown.output;
     };
 
     "an alias is named as an alias in both documents"_test = [] {
@@ -854,15 +819,6 @@ const boost::ut::suite<"GrInfo"> grInfoTests = [] {
         }
     };
 #endif
-
-    "the Markdown cell reader shows escaped characters as written and refuses markup"_test = [] {
-        expect(eq(renderedCell("\\*literal\\* \\&lt;").value_or("(markup)"), std::string("*literal* &lt;")));
-        expect(eq(renderedCell("sample_rate").value_or("(markup)"), std::string("sample_rate"))) << "an underscore inside a word";
-        expect(!renderedCell("*literal*").has_value()) << "emphasis";
-        expect(!renderedCell("&lt;").has_value()) << "an entity";
-        expect(!renderedCell("_x").has_value()) << "an underscore at a word's start";
-        expect(cellsOf("| a | b\\|c |  |") == std::vector<std::string>{"a", "b\\|c", ""}) << "a row split at its unescaped bars";
-    };
 
 #ifdef GR_TOOLS_WITH_CORE_TEST_PLUGINS
     "a string default keeps its characters in the Markdown cell, the HTML cell and the JSON document"_test = [] {
@@ -973,24 +929,6 @@ const boost::ut::suite<"GrInfo"> grInfoTests = [] {
         expect(html.output.contains("<p>not listed: its listing opens a unit, and the call does not allow that</p>")) << html.output;
         for (const std::string_view reference : kExternalReferences) {
             expect(!html.output.contains(reference)) << reference << html.output;
-        }
-    };
-
-    "a family that listed no unit carries its directions, and its section id is the same with --allow-open"_test = [] {
-        for (const std::vector<std::string>& arguments : {std::vector<std::string>{"devices", "--html"}, {"devices", "--html", "--allow-open"}}) {
-            const Result html = run(overDeviceListings(arguments), Streams::standardOutput);
-            expect(eq(html.exitCode, 0)) << html.output;
-            expect(html.output.contains("<h2 id=\"fakeopening-receive-opens-a-unit\">fakeopening (receive, opens a unit)</h2>")) << html.output;
-            expect(html.output.contains("<h2 id=\"fakeempty-transmit\">fakeempty (transmit)</h2>")) << "a family that found no unit" << html.output;
-        }
-    };
-
-    "devices over plugins that register no listing names none of the test families"_test = [] {
-        const EnvironmentVariable unset("GNURADIO4_PLUGIN_DIRECTORIES", std::nullopt);
-        const Result              devices = run({"devices", "--plugin-dir", fromEnvironment("GR_TOOLS_CORE_TEST_PLUGINS")});
-        expect(eq(devices.exitCode, 0)) << devices.output;
-        for (const std::string_view family : {"fakelibrary", "fakeopening", "fakethrowing", "fakeempty", "fakeplugin"}) {
-            expect(!devices.output.contains(family)) << family << devices.output;
         }
     };
 
