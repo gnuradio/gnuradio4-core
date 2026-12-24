@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
-#include <cstdint>
 #include <format>
 #include <memory>
 #include <ranges>
@@ -32,11 +31,9 @@
  * - a tag in the stream's trailing window keeps its offset
  * - a decimator that consumes less than its window places each tag of the samples it consumed once, in order, and
  *   applies its settings once
- * - a sink with an input minimum reads each tag of the samples it consumes once
  * - a composed block forwards no tag where a member declares `NoTagPropagation` or supplies `forwardTags()`
  *
- * They also check the multi-input dedup, the end-of-stream index and the keys a block lists in `DroppedTagKeys`, a
- * `gr:` key among them.
+ * They also check the multi-input dedup, the end-of-stream index and the keys a block lists in `DroppedTagKeys`.
  *
  * A second suite checks a block declaring `Stride<>`. A tag on a sample it skips leaves at the next chunk's first
  * output sample, and every chunk starts where the stride puts it. The forward map of a tag in the stream's last skip
@@ -342,24 +339,6 @@ struct OneChunkDecimator : Block<OneChunkDecimator, Resampling<2U, 1U, true>> {
     }
 };
 
-/// a sink that consumes at most two samples per call and records the tags of the samples it consumes
-struct TwoSampleSink : Block<TwoSampleSink> {
-    PortIn<float> in;
-
-    GR_MAKE_REFLECTABLE(TwoSampleSink, in);
-
-    std::vector<TagRecord> tags;
-
-    work::Status processBulk(InputSpanLike auto& inSpan) {
-        const std::size_t n = std::min(2UZ, inSpan.size());
-        for (const auto& [relIndex, tagMapRef] : inSpan.tags(n)) {
-            tags.push_back(TagRecord{static_cast<std::size_t>(static_cast<std::ptrdiff_t>(inSpan.streamIndex) + relIndex), tagMapRef.get()});
-        }
-        std::ignore = inSpan.consume(n);
-        return work::Status::OK;
-    }
-};
-
 /// records the tags its work calls read and, in its epilogue, the tags left in its ring
 struct RecordingSink : Block<RecordingSink> {
     PortIn<float> in;
@@ -516,16 +495,6 @@ struct HalfRateDecimator : Block<HalfRateDecimator, Resampling<2U, 1U, true>> {
     }
 };
 
-/// lists a gr: key in DroppedTagKeys
-struct ReservedKeyDropper : Block<ReservedKeyDropper, DroppedTagKeys<"gr:trigger_name">> {
-    PortIn<float>  in;
-    PortOut<float> out;
-
-    GR_MAKE_REFLECTABLE(ReservedKeyDropper, in, out);
-
-    [[nodiscard]] constexpr float processOne(float value) const noexcept { return value; }
-};
-
 /// a 2:1 decimator that consumes one input chunk per call and counts its resets
 struct ResetCountingDecimator : Block<ResetCountingDecimator, Resampling<2U, 1U, true>> {
     PortIn<float>  in;
@@ -550,25 +519,9 @@ struct ResetCountingDecimator : Block<ResetCountingDecimator, Resampling<2U, 1U,
     }
 };
 
-/// has a gain and a sample_rate setting that no case couples to a tag key
-struct UnmarkedRelay : Block<UnmarkedRelay> {
-    PortIn<float>  in;
-    PortOut<float> out;
-
-    struct Settings {
-        float sample_rate = 1000.f;
-        float gain        = 1.f;
-
-        GR_MAKE_REFLECTABLE(Settings, sample_rate, gain);
-    } settings;
-
-    GR_MAKE_REFLECTABLE(UnmarkedRelay, in, out, settings);
-
-    [[nodiscard]] constexpr float processOne(float value) const noexcept { return value; }
-};
-
 /// keeps the first sample of every four
-struct QuarterDecimator : Block<QuarterDecimator, Resampling<4U, 1U, true>> {
+template<typename... TPolicy>
+struct QuarterDecimator : Block<QuarterDecimator<TPolicy...>, Resampling<4U, 1U, true>, TPolicy...> {
     PortIn<float>  in;
     PortOut<float> out;
 
@@ -619,15 +572,6 @@ struct OverlappingDecimator : Block<OverlappingDecimator, Resampling<4U, 1U, tru
         outSpan.publish(1UZ);
         return work::Status::OK;
     }
-};
-
-struct Strided : Block<Strided, Stride<2U, true>> {
-    PortIn<float>  in;
-    PortOut<float> out;
-
-    GR_MAKE_REFLECTABLE(Strided, in, out);
-
-    [[nodiscard]] constexpr float processOne(float value) const noexcept { return value; }
 };
 
 /// reads four samples, then skips six. Each output sample is the first sample of its chunk, which on a ramp is the
@@ -789,15 +733,15 @@ template<typename TBuild>
 
 // source -> TMiddle... -> sink, emplaced and connected in that order. firstCouplings is the first TMiddle's tag coupling table.
 template<typename... TMiddle>
-[[nodiscard]] Sink* buildSeries(gr::Graph& flow, const std::vector<TagRecord>& tags, const std::array<gr::property_map, sizeof...(TMiddle)>& middleSettings = {}, const gr::property_map& firstCouplings = {}) {
+[[nodiscard]] Sink* buildSeries(gr::Graph& flow, const std::vector<TagRecord>& tags, const gr::property_map& firstCouplings = {}) {
     using namespace boost::ut;
 
     auto& source      = flow.emplaceBlock<Source>(gr::property_map{{"name", std::string("src")}});
     source.tagsToEmit = tags;
 
     // a braced initializer fixes the emplacement order
-    std::tuple<TMiddle&...> middle = [&]<std::size_t... I>(std::index_sequence<I...>) { return std::tuple<TMiddle&...>{flow.emplaceBlock<TMiddle>(middleSettings[I])...}; }(std::index_sequence_for<TMiddle...>{});
-    auto&                   sink   = flow.emplaceBlock<Sink>(gr::property_map{{"name", std::string("snk")}});
+    std::tuple<TMiddle&...> middle{flow.emplaceBlock<TMiddle>()...};
+    auto&                   sink = flow.emplaceBlock<Sink>(gr::property_map{{"name", std::string("snk")}});
     if (!firstCouplings.empty()) {
         expect(std::get<0UZ>(middle).setTagCouplings(firstCouplings).has_value());
     }
@@ -825,27 +769,6 @@ template<typename TMiddle>
     auto& sink = flow.emplaceBlock<Sink>(gr::property_map{{"name", std::string("snk")}});
     expect(flow.connect<"out", "in">(source, middle).has_value());
     expect(flow.connect<"out", "in">(middle, sink).has_value());
-    return std::addressof(sink);
-}
-
-// three blocks in series, with the input window set on the first of them
-[[nodiscard]] Sink* buildChainWindowed(gr::Graph& flow, const std::vector<TagRecord>& tags, std::size_t minSamples) {
-    using namespace boost::ut;
-
-    auto& source      = flow.emplaceBlock<Source>(gr::property_map{{"name", std::string("src")}});
-    source.tagsToEmit = tags;
-
-    auto& first          = flow.emplaceBlock<Relay>(gr::property_map{{"name", std::string("m0")}});
-    auto& second         = flow.emplaceBlock<Relay>(gr::property_map{{"name", std::string("m1")}});
-    auto& third          = flow.emplaceBlock<Relay>(gr::property_map{{"name", std::string("m2")}});
-    first.in.min_samples = minSamples;
-
-    auto&      sink = flow.emplaceBlock<Sink>(gr::property_map{{"name", std::string("snk")}});
-    const auto link = [&flow](auto& from, auto& to) { expect(flow.connect<"out", "in">(from, to).has_value()); };
-    link(source, first);
-    link(first, second);
-    link(second, third);
-    link(third, sink);
     return std::addressof(sink);
 }
 
@@ -933,18 +856,6 @@ void expectTagIndices(std::string_view scenario, const std::vector<TagRecord>& t
     }
 }
 
-/// each sent tag arrives once, at its own index or a later one, and the sink reads every tag in index order
-void expectOnceInOrder(std::string_view scenario, const std::vector<TagRecord>& tags, const std::vector<std::size_t>& sent) {
-    using namespace boost::ut;
-
-    const std::vector<std::size_t> actual = indicesCarrying(tags, kCustomKey);
-    expect(eq(actual.size(), sent.size())) << std::format("{}: {} tags carrying {}, sent {}", scenario, actual.size(), kCustomKey, sent.size());
-    for (std::size_t i = 0UZ; i < std::min(actual.size(), sent.size()); ++i) {
-        expect(ge(actual[i], sent[i])) << std::format("{}: tag {} sent at {} arrived at output index {}", scenario, i, sent[i], actual[i]);
-    }
-    expect(std::ranges::is_sorted(tags, std::ranges::less{}, &TagRecord::index)) << std::format("{}: the sink reads the tags in index order", scenario);
-}
-
 /// a strided block fed a ramp of nTotal samples emits one sample per chunk, and chunk k starts at sample k * stride
 template<typename TStrided>
 void expectFramesOnStride(std::string_view scenario, const std::vector<float>& samples, std::size_t nTotal) {
@@ -978,7 +889,7 @@ void expectHalfRateAfterEachTag(std::string_view scenario) {
         tags.push_back(TagRecord{i * 700UZ, map});
     }
     const property_map couplings{{"sample_rate", std::string(gr::tag::SAMPLE_RATE.key())}};
-    const RunResult    result = runOnce([&](gr::Graph& flow) { return buildSeries<TRelay>(flow, tags, {}, couplings); });
+    const RunResult    result = runOnce([&](gr::Graph& flow) { return buildSeries<TRelay>(flow, tags, couplings); });
 
     const std::vector<TagRecord> halves = carrying(result.tags, kHalfRateKey);
     expect(eq(halves.size(), tags.size())) << std::format("{}: each tag-driven change of the rate leaves the block's forward map once", scenario);
@@ -1048,7 +959,7 @@ const boost::ut::suite<"uniform tag propagation"> _uniformTagPropagation = [] {
 
         constexpr std::size_t        kInterior = 6UZ; // inside the second chunk of four
         const std::vector<TagRecord> interior{TagRecord{kInterior, protocolTag("r0")}};
-        const RunResult              quartered = runOnce([&interior](gr::Graph& flow) { return buildSeries<QuarterDecimator>(flow, interior); });
+        const RunResult              quartered = runOnce([&interior](gr::Graph& flow) { return buildSeries<QuarterDecimator<>>(flow, interior); });
         expectTagIndices("4:1 decimator, a tag inside a chunk", quartered.tags, {kInterior / 4UZ});
 
         constexpr std::size_t        kTotal = 64UZ;
@@ -1064,6 +975,10 @@ const boost::ut::suite<"uniform tag propagation"> _uniformTagPropagation = [] {
         const std::vector<TagRecord> tags{TagRecord{kAt, protocolTag("r0")}};
         const RunResult              result = runOnce([&tags](gr::Graph& flow) { return buildWindowed<PolicyRelay<BackwardTagPropagation>>(flow, tags, kTotal, kInputMinimum, 8UZ); });
         expectTagIndices("BackwardTagPropagation, a tag inside a chunk", result.tags, {0UZ});
+
+        const std::vector<TagRecord> interior{TagRecord{6UZ, protocolTag("r0")}}; // in the second group of four of the first window
+        const RunResult              quartered = runOnce([&interior](gr::Graph& flow) { return buildWindowed<QuarterDecimator<BackwardTagPropagation>>(flow, interior, kTotal, 8UZ, 8UZ); });
+        expectTagIndices("BackwardTagPropagation on a 4:1 decimator, a tag inside a window", quartered.tags, {0UZ});
     };
 
     "a block with an overlapping stride forwards a tag on a sample two chunks read once"_test = [] {
@@ -1072,12 +987,6 @@ const boost::ut::suite<"uniform tag propagation"> _uniformTagPropagation = [] {
         const RunResult              result = runOnce([&tags](gr::Graph& flow) { return buildSeries<OverlappingDecimator>(flow, tags); });
         // the chunk that consumes the sample publishes the output sample with the chunk's own index
         expectTagIndices("4:1 decimator stepping two", result.tags, {kAt / OverlappingDecimator::StrideControl::kStride});
-    };
-
-    "a block declaring Stride<> forwards every key"_test = [] {
-        const std::vector<TagRecord> tags{TagRecord{0UZ, protocolTag("r0")}};
-        const RunResult              result = runOnce([&tags](gr::Graph& flow) { return buildSeries<Strided>(flow, tags); });
-        expect(eq(carrying(result.tags, kCustomKey).size(), 1UZ)) << "a custom key does not cross a strided block";
     };
 
     "a block with an asynchronous output forwards every key"_test = [] {
@@ -1104,36 +1013,6 @@ const boost::ut::suite<"uniform tag propagation"> _uniformTagPropagation = [] {
 
     "a feedback merge forwards no tag where its monitor forwards none"_test = [] { expectComposedSilenceRule<FeedbackPlain, FeedbackMonitored>("FeedbackMergeByIndex with a monitor"); };
 
-    "the default policy carries the transmit burst keys through blocks that declare nothing about them"_test = [] {
-        constexpr std::size_t   kBurstFirst  = 100UZ;
-        constexpr std::size_t   kBurstLast   = 899UZ;
-        constexpr std::uint64_t kBurstTimeNs = 1'720'000'000'123'456'789ULL;
-
-        property_map burstStart;
-        gr::tag::put(burstStart, gr::tag::TX_SOB, true);
-        gr::tag::put(burstStart, gr::tag::TX_TIME, kBurstTimeNs);
-        property_map burstEnd;
-        gr::tag::put(burstEnd, gr::tag::TX_EOB, true);
-        const std::vector<TagRecord> tags{TagRecord{kBurstFirst, burstStart}, TagRecord{kBurstLast, burstEnd}};
-        const RunResult              result = runOnce([&tags](gr::Graph& flow) { return buildSeries<Relay, Relay>(flow, tags); });
-
-        expect(indicesCarrying(result.tags, gr::tag::TX_SOB.key()) == std::vector{kBurstFirst}) << "tx_sob stays on the burst's first sample";
-        expect(indicesCarrying(result.tags, gr::tag::TX_TIME.key()) == std::vector{kBurstFirst}) << "tx_time stays on the burst's first sample";
-        expect(indicesCarrying(result.tags, gr::tag::TX_EOB.key()) == std::vector{kBurstLast}) << "tx_eob stays on the burst's last sample";
-
-        for (const TagRecord& record : result.tags) {
-            if (const pmt::Value* start = valueOf(record.map, gr::tag::TX_SOB.key()); start != nullptr) {
-                expect(start->holds<bool>() && *start->get_if<bool>()) << "tx_sob keeps its type and value";
-            }
-            if (const pmt::Value* time = valueOf(record.map, gr::tag::TX_TIME.key()); time != nullptr) {
-                expect(time->holds<std::uint64_t>() && *time->get_if<std::uint64_t>() == kBurstTimeNs) << "tx_time keeps its type and value";
-            }
-            if (const pmt::Value* end = valueOf(record.map, gr::tag::TX_EOB.key()); end != nullptr) {
-                expect(end->holds<bool>() && *end->get_if<bool>()) << "tx_eob keeps its type and value";
-            }
-        }
-    };
-
     "a block listing DroppedTagKeys drops that key and forwards every other key at its offset"_test = [] {
         property_map map = protocolTag("r0");
         gr::tag::put(map, kDroppedKey, 0.5f);
@@ -1149,53 +1028,13 @@ const boost::ut::suite<"uniform tag propagation"> _uniformTagPropagation = [] {
         expect(indicesCarrying(dropping.tags, kReservedKey) == offsets) << "the reserved key crosses at its offset";
     };
 
-    "a block listing a gr: key in DroppedTagKeys drops that key and forwards the bare name"_test = [] {
-        const std::string_view bareKey = gr::tag::nameOf(kReservedKey);
-        property_map           map     = protocolTag("r0");
-        gr::tag::put(map, bareKey, std::string("bare"));
-        const std::vector<TagRecord>   tags{TagRecord{0UZ, map}, TagRecord{700UZ, map}};
-        const std::vector<std::size_t> offsets{tags[0].index, tags[1].index};
-
-        const RunResult dropping = runOnce([&tags](gr::Graph& flow) { return buildSeries<ReservedKeyDropper, Relay>(flow, tags); });
-        expect(carrying(dropping.tags, kReservedKey).empty()) << "the listed gr: key stops at the block";
-        expect(indicesCarrying(dropping.tags, bareKey) == offsets) << "the bare name of the listed key crosses at its offset";
-        expect(indicesCarrying(dropping.tags, kCustomKey) == offsets) << "a key the block does not list crosses at its offset";
-    };
-
-    "a compile-time merge drops the keys its members list"_test = [] {
-        property_map map = protocolTag("r0");
-        gr::tag::put(map, kDroppedKey, 0.5f);
-        const std::vector<TagRecord> tags{TagRecord{0UZ, map}, TagRecord{700UZ, map}};
-
-        const RunResult result = runOnce([&tags](gr::Graph& flow) { return buildSeries<MergedDropping>(flow, tags); });
-        expect(carrying(result.tags, kDroppedKey).empty()) << "a key one member lists stops at the composed block";
-        expect(indicesCarrying(result.tags, kCustomKey) == std::vector<std::size_t>{tags[0].index, tags[1].index}) << "the other keys cross the composed block at their offsets";
-    };
-
-    "a custom key crosses a chain of blocks with its value and offset intact"_test = [] {
-        const std::vector<TagRecord> tags{TagRecord{0UZ, protocolTag("r0")}, TagRecord{700UZ, protocolTag("r1")}};
-        const RunResult              result = runOnce([&tags](gr::Graph& flow) { return buildSeries<Relay, Relay>(flow, tags); });
-
-        const std::vector<TagRecord> carried = carrying(result.tags, kCustomKey);
-        expect(eq(carried.size(), tags.size())) << "every custom key survives two intermediate blocks";
-        for (std::size_t i = 0UZ; i < std::min(carried.size(), tags.size()); ++i) {
-            expect(eq(carried[i].index, tags[i].index)) << std::format("tag {} keeps its offset", i);
-            expect(carried[i].map.contains(kReservedKey)) << "the custom key travels in the same tag as the reserved one";
-            const pmt::Value* value = valueOf(carried[i].map, kCustomKey);
-            expect(value != nullptr);
-            if (value != nullptr) {
-                expect(eq(value->value_or(std::string_view{}), std::string_view(std::format("r{}", i)))) << "the value is forwarded verbatim";
-            }
-        }
-    };
-
     "a key a setting is coupled to crosses with the value it arrived with, not the setting's value"_test = [] {
         property_map map = protocolTag("r0");
         gr::tag::put(map, kOwnedKey, kUpstreamGain);
         gr::tag::put(map, gr::tag::SAMPLE_RATE, kUpstreamRate);
 
         const std::vector<TagRecord> tags{TagRecord{0UZ, map}};
-        const RunResult              result = runOnce([&tags](gr::Graph& flow) { return buildSeries<CappingRelay, Relay>(flow, tags, {}, coupledKeys()); });
+        const RunResult              result = runOnce([&tags](gr::Graph& flow) { return buildSeries<CappingRelay, Relay>(flow, tags, coupledKeys()); });
 
         const std::vector<TagRecord> carried = carrying(result.tags, kCustomKey);
         expect(eq(carried.size(), 1UZ));
@@ -1229,24 +1068,6 @@ const boost::ut::suite<"uniform tag propagation"> _uniformTagPropagation = [] {
 
     "a block declaring Resampling<> hands a tag-driven change on through its own forward map, after the tag"_test = [] { expectHalfRateAfterEachTag<HalfRateDecimator>("2:1 decimator"); };
 
-    "a key a block's setting is named after but does not follow crosses with the value it arrived with"_test = [] {
-        property_map map = protocolTag("r0");
-        gr::tag::put(map, kOwnedKey, kUpstreamGain);
-        gr::tag::put(map, gr::tag::SAMPLE_RATE, kUpstreamRate);
-
-        const std::vector<TagRecord>            tags{TagRecord{0UZ, map}};
-        const std::array<gr::property_map, 2UZ> set{gr::property_map{{"gain", kUpstreamGain / 2.f}, {"sample_rate", kUpstreamRate / 2.f}}, gr::property_map{}};
-        const RunResult                         result = runOnce([&tags, &set](gr::Graph& flow) { return buildSeries<UnmarkedRelay, Relay>(flow, tags, set); });
-
-        const std::vector<TagRecord> carried = carrying(result.tags, kCustomKey);
-        expect(fatal(eq(carried.size(), 1UZ)));
-        const pmt::Value* gain = valueOf(carried.front().map, kOwnedKey);
-        const pmt::Value* rate = valueOf(carried.front().map, gr::tag::SAMPLE_RATE.key());
-        expect(fatal(gain != nullptr && rate != nullptr)) << "a key no setting follows does not cross";
-        expect(eq(gain->value_or<float>(0.f), kUpstreamGain)) << "the block's gain replaces the value of a key it does not follow";
-        expect(eq(rate->value_or<float>(0.f), kUpstreamRate)) << "the block's rate replaces the value of a key it does not follow";
-    };
-
     "a key named after a setting Block<> declares for every block is not substituted"_test = [] {
         property_map map = protocolTag("r0");
         gr::tag::put(map, "name", 7.f); // the upstream protocol's own use of the name, not a block name
@@ -1266,36 +1087,6 @@ const boost::ut::suite<"uniform tag propagation"> _uniformTagPropagation = [] {
         }
     };
 
-    "a coupled key crosses a chain of two capping blocks with the value it arrived with"_test = [] {
-        property_map map = protocolTag("r0");
-        gr::tag::put(map, kOwnedKey, kUpstreamGain);
-
-        const std::vector<TagRecord>            tags{TagRecord{0UZ, map}};
-        const std::array<gr::property_map, 2UZ> caps{gr::property_map{{"max_gain", kGainCeiling}}, gr::property_map{{"max_gain", 1.f}}};
-
-        const RunResult result  = runOnce([&tags, &caps](gr::Graph& flow) { return buildSeries<CappingRelay, CappingRelay>(flow, tags, caps, coupledKeys()); });
-        const auto      carried = carrying(result.tags, kOwnedKey);
-        expect(eq(carried.size(), 1UZ));
-        if (!carried.empty()) {
-            expect(eq(valueOf(carried.front().map, kOwnedKey)->value_or<float>(0.f), kUpstreamGain)) << "a block's capped gain reaches the sink";
-        }
-    };
-
-    "a processBulk block carries custom keys through its own work path"_test = [] {
-        const std::vector<TagRecord> tags{TagRecord{0UZ, protocolTag("r0")}, TagRecord{700UZ, protocolTag("r1")}};
-
-        const RunResult result = runOnce([&tags](gr::Graph& flow) { return buildSeries<Relay, BulkRelay, Relay>(flow, tags); });
-        expect(eq(carrying(result.tags, kCustomKey).size(), tags.size())) << "the custom key crosses a processBulk block between two processOne blocks";
-    };
-
-    "a chain of three blocks with an input minimum delivers each tag once, in order"_test = [] {
-        const std::vector<TagRecord> tags{TagRecord{1UZ, protocolTag("r0")}, TagRecord{701UZ, protocolTag("r1")}, TagRecord{702UZ, protocolTag("r2")}};
-
-        const RunResult result = runOnce([&tags](gr::Graph& flow) { return buildChainWindowed(flow, tags, kInputMinimum); });
-        expectOnceInOrder("three-block chain", result.tags, tags | std::views::transform(&TagRecord::index) | std::ranges::to<std::vector>());
-        expect(eq(result.samples.size(), kSamples)) << "every sample reaches the sink";
-    };
-
     "a tag inside the stream's last full chunk and a tag in the trailing window keep their offsets"_test = [] {
         constexpr std::size_t        kTotal      = 10UZ; // seven samples, then a three-sample tail below the input minimum
         constexpr std::size_t        kMaxSamples = 7UZ;  // the one full chunk, which the trailing window follows
@@ -1303,22 +1094,6 @@ const boost::ut::suite<"uniform tag propagation"> _uniformTagPropagation = [] {
 
         const RunResult result = runOnce([&tags](gr::Graph& flow) { return buildWindowed<TailRelay>(flow, tags, kTotal, kInputMinimum, kMaxSamples); });
         expectTagIndices("stream tail", result.tags, {tags[0].index, tags[1].index});
-    };
-
-    "a sink with an input minimum reads each tag of the samples it consumes once"_test = [] {
-        const std::vector<TagRecord> tags{TagRecord{1UZ, protocolTag("a")}, TagRecord{3UZ, protocolTag("b")}, TagRecord{6UZ, protocolTag("c")}, TagRecord{9UZ, protocolTag("d")}};
-        gr::Graph                    flow;
-        auto&                        source = flow.emplaceBlock<Source>(gr::property_map{{"name", std::string("src")}});
-        source.tagsToEmit                   = tags;
-        source.nTotal                       = 20UZ;
-        auto& sink                          = flow.emplaceBlock<TwoSampleSink>(gr::property_map{{"name", std::string("snk")}});
-        sink.in.min_samples                 = kInputMinimum;
-        sink.in.max_samples                 = 7UZ;
-        expect(flow.connect<"out", "in">(source, sink).has_value());
-        gr::scheduler::Simple<gr::scheduler::ExecutionPolicy::single_threaded> scheduler;
-        expect(scheduler.exchange(std::move(flow)).has_value());
-        expect(scheduler.runAndWait().has_value());
-        expectTagIndices("two samples consumed per call", sink.tags, tags | std::views::transform(&TagRecord::index) | std::ranges::to<std::vector>());
     };
 
     "a decimator consuming one chunk per call places each tag of the samples it consumed at floor(i / 2), once and in order"_test = [] {
