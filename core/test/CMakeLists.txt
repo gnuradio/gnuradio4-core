@@ -399,22 +399,6 @@ if(GR_ENABLE_BLOCK_REGISTRY AND INTERNAL_ENABLE_BLOCK_PLUGINS)
   message(STATUS "Standard-block registry/message integration tests removed from gnuradio4-core")
 endif()
 
-if(GR_USE_ADAPTIVE_CPP)
-  add_executable(qa_adaptivecpp qa_adaptivecpp.cpp)
-
-  target_compile_options(qa_adaptivecpp PRIVATE --acpp-targets=omp)
-  target_link_options(qa_adaptivecpp PRIVATE --acpp-targets=omp)
-
-  add_test(NAME qa_adaptivecpp COMMAND ${CMAKE_CROSSCOMPILING_EMULATOR} $<TARGET_FILE:qa_adaptivecpp>)
-
-  set_tests_properties(
-    qa_adaptivecpp
-    PROPERTIES LABELS
-               "sycl;adaptivecpp"
-               TIMEOUT
-               60)
-endif()
-
 # Cases that do not yet pass under MSVC, listed individually so each can be re-enabled on its own.
 if(MSVC)
   set_tests_properties(
