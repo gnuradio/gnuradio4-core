@@ -25,6 +25,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <span>
 #include <string>
 #include <string_view>
@@ -1569,15 +1570,17 @@ const boost::ut::suite<"events and send"> eventTests = [] {
         expect(fatal(runtime.has_value())) << messageOf(runtime);
         expect(fatal(runtime->start().has_value()));
 
-        std::atomic<std::size_t> nRefused{0UZ};
-        std::latch               allReady(static_cast<std::ptrdiff_t>(kThreads));
-        std::vector<std::thread> senders;
+        std::atomic<std::size_t>           nRefused{0UZ};
+        std::vector<std::set<std::size_t>> refused(kThreads); // the refused requests of each thread, read once it has ended
+        std::latch                         allReady(static_cast<std::ptrdiff_t>(kThreads));
+        std::vector<std::thread>           senders;
         senders.reserve(kThreads);
         for (std::size_t thread = 0UZ; thread < kThreads; ++thread) {
-            senders.emplace_back([&runtime, &nRefused, &allReady, &sinkName, thread] {
+            senders.emplace_back([&runtime, &nRefused, &refused, &allReady, &sinkName, thread] {
                 allReady.arrive_and_wait();
                 for (std::size_t request = 0UZ; request < kRequestsPerThread; ++request) {
                     if (!runtime->send(RuntimeCommand::Set, sinkName, block::property::kEcho, {}, std::format("send-{}-{}", thread, request))) {
+                        refused[thread].insert(request);
                         nRefused.fetch_add(1UZ, std::memory_order_relaxed);
                     }
                 }
@@ -1592,7 +1595,9 @@ const boost::ut::suite<"events and send"> eventTests = [] {
                 }
             }
         };
-        while (nAnswers.size() + nRefused.load() < kRequests) {
+        constexpr std::chrono::seconds kAnswerLimit{30};
+        const auto                     deadline = std::chrono::steady_clock::now() + kAnswerLimit;
+        while (nAnswers.size() + nRefused.load() < kRequests && std::chrono::steady_clock::now() < deadline) {
             takeAnswers();
             std::this_thread::sleep_for(std::chrono::microseconds(100));
         }
@@ -1602,13 +1607,20 @@ const boost::ut::suite<"events and send"> eventTests = [] {
         runtime->stop();
         takeAnswers();
 
-        std::size_t nAnsweredOnce = 0UZ;
+        std::size_t              nAnsweredOnce = 0UZ;
+        std::vector<std::string> missing; // the requests taken and not answered
         for (std::size_t thread = 0UZ; thread < kThreads; ++thread) {
             for (std::size_t request = 0UZ; request < kRequestsPerThread; ++request) {
-                const auto answered = nAnswers.find(std::format("send-{}-{}", thread, request));
+                const std::string id       = std::format("send-{}-{}", thread, request);
+                const auto        answered = nAnswers.find(id);
                 nAnsweredOnce += answered != nAnswers.end() && answered->second == 1UZ ? 1UZ : 0UZ;
+                if (answered == nAnswers.end() && !refused[thread].contains(request)) {
+                    missing.push_back(id);
+                }
             }
         }
+        const std::vector<std::string> named(missing.begin(), missing.begin() + static_cast<std::ptrdiff_t>(std::min(missing.size(), 10UZ)));
+        expect(missing.empty()) << std::format("{} answers and {} refused sends came of {} requests, waited for at most {} s; missing replies ({}, at most ten named): {}", nAnswers.size(), nRefused.load(), kRequests, kAnswerLimit.count(), missing.size(), gr::join(named));
         expect(eq(nRefused.load(), 0UZ)) << "a send to an input with room was refused";
         expect(eq(nAnsweredOnce, kRequests)) << "a request was lost or answered twice";
         expect(eq(nAnswers.size(), kRequests)) << "a reply carried an id no thread sent";
