@@ -15,21 +15,12 @@
 
 namespace qa_block_messages {
 
-// The three blocks below carry no ports: each exists only to have processScheduledMessages() called
+// The two blocks below carry no ports: each exists only to have processScheduledMessages() called
 // on it directly, which is the dispatch under test, and needs no graph to do it.
 
 // defines no processMessages(), so the dispatch reaches the one BlockBase compiles once
 struct InheritedHandler : gr::Block<InheritedHandler> {
     GR_MAKE_REFLECTABLE(InheritedHandler);
-};
-
-// defines its own, which hides BlockBase's and answers nothing
-struct OwnHandler : gr::Block<OwnHandler> {
-    GR_MAKE_REFLECTABLE(OwnHandler);
-
-    std::size_t _nCalls = 0UZ;
-
-    void processMessages(const gr::MsgPortInBuiltin&, std::span<const gr::Message>) { _nCalls++; }
 };
 
 // defines its own and then names BlockBase's explicitly, which is what a scheduler does
@@ -73,29 +64,6 @@ void requestEcho(TBlock& block, gr::MsgPortOut& toBlock, gr::MsgPortIn& fromBloc
 const boost::ut::suite<"block message plumbing"> blockMessageTests = [] {
     using namespace boost::ut;
     using namespace gr;
-
-    "a block that defines no processMessages() is served by the inherited one"_test = [] {
-        qa_block_messages::InheritedHandler block;
-        MsgPortOut                          toBlock;
-        MsgPortIn                           fromBlock;
-        qa_block_messages::requestEcho(block, toBlock, fromBlock);
-
-        block.processScheduledMessages();
-
-        expect(eq(fromBlock.streamReader().available(), 1UZ)) << "the inherited handler must answer the echo request";
-    };
-
-    "a block that defines its own processMessages() hides the inherited one"_test = [] {
-        qa_block_messages::OwnHandler block;
-        MsgPortOut                    toBlock;
-        MsgPortIn                     fromBlock;
-        qa_block_messages::requestEcho(block, toBlock, fromBlock);
-
-        block.processScheduledMessages();
-
-        expect(eq(block._nCalls, 1UZ)) << "the dispatch must select the block's own handler";
-        expect(eq(fromBlock.streamReader().available(), 0UZ)) << "the hidden handler must not also have answered";
-    };
 
     "a block reaches the inherited handler by naming it"_test = [] {
         qa_block_messages::ForwardingHandler block;

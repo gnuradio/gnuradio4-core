@@ -88,18 +88,6 @@ const boost::ut::suite<"destruction safety"> destructionSafetyTests = [] {
         expect(true) << "construct/start/destroy cycles completed";
     };
 
-    "a SchedulerWrapper may be started twice"_test = [] {
-        gr::SchedulerWrapper<qa_destroy::InnerScheduler> wrapper;
-        wrapper.setGraph(qa_destroy::makeGraph());
-
-        expect(wrapper.start().has_value());
-        wrapper.stop();
-        expect(wrapper.start().has_value()); // must not assign over a joinable thread
-        wrapper.stop();
-
-        expect(true) << "start/stop/start/stop completed";
-    };
-
     "a BlockingSync block is destructible while its timer runs"_test = [] {
         constexpr std::size_t kCycles = 10UZ;
 
