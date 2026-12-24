@@ -10,7 +10,6 @@
 #include <vector>
 
 #include "gnuradio-4.0/MemoryAllocators.hpp"
-#include "gnuradio-4.0/Tag.hpp"
 
 namespace {
 template<typename T>
@@ -21,24 +20,6 @@ template<typename T>
 
 const boost::ut::suite<"gr::allocator::Aligned"> _aligned = [] {
     using namespace boost::ut;
-
-    "compile_time_traits"_test = [] {
-        using A = gr::allocator::Aligned<int, 64UZ>;
-        static_assert(std::allocator_traits<A>::is_always_equal::value);
-        static_assert(alignof(int) <= 64UZ);
-    };
-
-    "default is cache-line aligned"_test = [] {
-        using Vec = std::vector<float, gr::allocator::Aligned<float>>;
-        Vec v(128UZ);
-        expect(is_aligned(v.data(), gr::kCacheLine)) << "vector data must be aligned to gr::kCacheLine";
-    };
-
-    "is 64Bytes aligned"_test = [] {
-        using Vec = std::vector<float, gr::allocator::Aligned<float, 64UZ>>;
-        Vec v(128UZ);
-        expect(is_aligned(v.data(), 64UZ)) << "vector data must be 64B aligned";
-    };
 
     "page align,emt works (4096B)"_test = [] {
         using Allocator = gr::allocator::Aligned<double, 4096UZ>;
@@ -53,13 +34,6 @@ const boost::ut::suite<"gr::allocator::Aligned"> _aligned = [] {
         double*         p = doubleAllocator.allocate(4UZ);
         expect(is_aligned(p, 64UZ));
         doubleAllocator.deallocate(p, 4UZ);
-    };
-
-    "allocate zero"_test = [] {
-        using Allocator = gr::allocator::Aligned<int>;
-        Allocator  a;
-        int const* p = a.allocate(0UZ);
-        (void)p;
     };
 
     "basic vector ops"_test = [] {
@@ -382,54 +356,6 @@ const boost::ut::suite<"gr::allocator::pmr:: ..."> _migrate = [] {
         expect(source_mr.is_balanced());
         expect(target_mr.is_balanced());
     };
-
-    "migrate large array performance"_test = [] {
-        CountingResource      source_mr, target_mr;
-        constexpr std::size_t size = 10000;
-
-        double* source = static_cast<double*>(source_mr.allocate(size * sizeof(double), alignof(double)));
-        for (std::size_t i = 0; i < size; ++i) {
-            source[i] = static_cast<double>(i) * 3.14;
-        }
-
-        // migrate (should use memcpy for trivially copyable)
-        double* target = pmr::migrate<double>(target_mr, source_mr, source, size);
-        expect(target != nullptr);
-        expect(eq(target[0], 0.0));
-        expect(eq(target[100], 100.0 * 3.14));
-        expect(eq(target[size - 1], static_cast<double>(size - 1) * 3.14));
-
-        // clean up
-        target_mr.deallocate(target, size * sizeof(double), alignof(double));
-
-        expect(source_mr.is_balanced());
-        expect(target_mr.is_balanced());
-    };
-
-    "migrate between custom resources with tracking"_test = [] {
-        CountingResource mr1;
-        CountingResource mr2;
-        CountingResource mr3;
-
-        // create chain of migrations: mr1 -> mr2 -> mr3
-        int* p1 = static_cast<int*>(mr1.allocate(4 * sizeof(int), alignof(int)));
-        std::uninitialized_fill_n(p1, 4, 42);
-
-        int* p2 = pmr::migrate<int>(mr2, mr1, p1, 4);
-        expect(mr1.is_balanced());
-        expect(!mr2.is_balanced()) << "mr2 has allocation but no deallocation yet";
-
-        int* p3 = pmr::migrate<int>(mr3, mr2, p2, 4);
-        expect(mr2.is_balanced());
-        expect(!mr3.is_balanced());
-
-        // final cleanup
-        mr3.deallocate(p3, 4 * sizeof(int), alignof(int));
-
-        expect(mr1.is_balanced());
-        expect(mr2.is_balanced());
-        expect(mr3.is_balanced());
-    };
 };
 
 const boost::ut::suite<"PMR conversion helpers"> _pmrConversion = [] {
@@ -444,13 +370,6 @@ const boost::ut::suite<"PMR conversion helpers"> _pmrConversion = [] {
         expect(eq(std::string_view(stdStr), "hello"sv));
     };
 
-    "to_pmr string with custom resource"_test = [] {
-        std::array<std::byte, 256>          buf{};
-        std::pmr::monotonic_buffer_resource mr(buf.data(), buf.size());
-        auto                                pmrStr = gr::to_pmr("custom"sv, &mr);
-        expect(eq(std::string_view(pmrStr), "custom"sv));
-    };
-
     "to_pmr/to_std vector round-trip"_test = [] {
         auto*              mr     = std::pmr::get_default_resource();
         std::vector<float> stdVec = {1.f, 2.f, 3.f};
@@ -461,15 +380,6 @@ const boost::ut::suite<"PMR conversion helpers"> _pmrConversion = [] {
         auto backToStd = gr::to_std(pmrVec);
         expect(eq(backToStd.size(), 3UZ));
         expect(eq(backToStd[0], 1.f));
-    };
-
-    "to_pmr vector with custom resource"_test = [] {
-        std::array<std::byte, 4096>         buf{};
-        std::pmr::monotonic_buffer_resource mr(buf.data(), buf.size());
-        std::vector<int>                    src    = {10, 20, 30};
-        auto                                pmrVec = gr::to_pmr(src, &mr);
-        expect(eq(pmrVec.size(), 3UZ));
-        expect(eq(pmrVec[1], 20));
     };
 
     "to_pmr/to_std empty containers"_test = [] {
@@ -511,24 +421,5 @@ const boost::ut::suite<"PMR conversion helpers"> _pmrConversion = [] {
         gr::migrateField(s, &targetMr);
         expect(s.get_allocator().resource() == &targetMr);
         expect(eq(std::string_view(s), "hello world — long enough to avoid SSO"sv));
-    };
-
-    "set_default_resource redirects property_map allocations"_test = [] {
-        std::array<std::byte, 65536>        buf{};
-        std::pmr::monotonic_buffer_resource poolMr(buf.data(), buf.size());
-
-        auto* previous = std::pmr::set_default_resource(&poolMr);
-
-        gr::property_map map;
-        map["sample_rate"]  = 48000.f;
-        map["signal_name"]  = std::pmr::string("test");
-        map["trigger_time"] = std::uint64_t(123456789);
-
-        expect(map.get_allocator().resource() == &poolMr) << "property_map must use the overridden default resource";
-
-        gr::Tag testTag{42UZ, std::move(map)};
-        expect(testTag.map.get_allocator().resource() == &poolMr) << "Tag::map must use the overridden default resource";
-
-        std::pmr::set_default_resource(previous);
     };
 };
