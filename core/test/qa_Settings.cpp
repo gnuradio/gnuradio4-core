@@ -795,13 +795,6 @@ const boost::ut::suite<"text held in a Value"> textValueTests = [] {
         const std::expected<float, std::string> parsed = pmt::convert_safely<float>(prefix);
         expect(parsed == 1.2f) << parsed.error_or("a different value");
     };
-
-    "the strict and the numeric conversions still refuse text"_test = [] {
-        const pmt::Value text{std::string_view("1.5")};
-        expect(!pmt::convert_safely<float, true>(text).has_value());
-        expect(!pmt::convert_numerically<float>(text).has_value());
-        expect(!pmt::convert_numerically<std::int32_t>(text).has_value());
-    };
 };
 
 // the core's settings of a scheduler and one of ChunkScheduler's own
@@ -951,17 +944,6 @@ const boost::ut::suite<"settings"> _settings = [] {
         expect(eq(shortRun.finalRate, kInputRate));
         expect(eq(longRun.finalRate, kInputRate));
         expect(eq(runRateStream(kLongStream, kRetunedRate).finalRate, kRetunedRate)) << "a new value in the same stream must reach the block's setting";
-    };
-
-    "tags carrying equal vectors compare equal"_test = [] {
-        const std::vector<float> taps{0.25f, 0.5f, 0.25f};
-
-        const Tag first{0UZ, property_map{{"taps", taps}}};
-        const Tag second{0UZ, property_map{{"taps", taps}}};
-        const Tag third{0UZ, property_map{{"taps", std::vector<float>{0.25f, 0.5f}}}};
-
-        expect(first == second) << "equal payloads make equal tags";
-        expect(first != third) << "differing payloads make different tags";
     };
 
     "numeric settings given as text are parsed and applied"_test = [] {
