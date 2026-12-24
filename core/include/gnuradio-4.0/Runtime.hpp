@@ -107,8 +107,11 @@ public:
     /// takes.
     [[nodiscard]] std::set<std::string> writableMembers() const;
 
-    [[nodiscard]] property_map metaInformation() const;
     [[nodiscard]] property_map typeDeclarations() const;
+
+    /// Read a copy or replace the block's application data. The caller synchronizes access across handles and graph saves.
+    [[nodiscard]] property_map                      metaInformation() const;
+    [[nodiscard]] std::expected<void, RuntimeError> setMetaInformation(property_map metadata);
 
     /// The names `RuntimeGraph::connect()` accepts for the block's ports. An element of a port collection is named
     /// `base#index`, such as `in#1`.

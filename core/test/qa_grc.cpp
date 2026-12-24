@@ -904,6 +904,30 @@ connections:
         checkMetadata(*loaded->blocks()[1], "monitor");
     };
 
+    "blank meta_information keeps recipe defaults and a scalar is refused"_test = [] {
+        const RecipeAssetRoot assets;
+        auto                  loader = recipeLoader({assets.path.string()});
+        const auto            loaded = gr::loadGrc(loader, R"yaml(blocks:
+  - id: qa::GainRecipe
+    parameters:
+      name: inherited
+      gain_factor: !!float32 1.0
+    meta_information:
+)yaml");
+        const property_map    defaults{{"role", "demod"}};
+        expect(onlyBlock(*loaded).metaInformation() == defaults);
+
+        const auto refused = refusalOf([&] {
+            std::ignore = gr::loadGrc(loader, R"yaml(blocks:
+  - id: qa::Scale
+    parameters:
+      name: scale
+    meta_information: invalid
+)yaml");
+        });
+        expect(refused.contains("meta_information") && refused.contains("must be a map")) << refused;
+    };
+
     "a recipe's parameter record round-trips through a saved graph"_test = [] {
         const RecipeAssetRoot assets;
         auto                  loader = recipeLoader({assets.path.string()});
@@ -983,7 +1007,9 @@ connections:
 
         const auto [oldBlock, composite] = graph.replaceBlock(replacement->uniqueName(), "qa::GainRecipe", {{"name", std::string("demod")}, {"gain_factor", 3.5f}});
 
-        expect(composite->metaInformation() == metadata);
+        property_map expected = metadata;
+        expected.emplace("role", "demod");
+        expect(composite->metaInformation() == expected);
         expect(composite->graph() != nullptr) << "the recipe must come back as a composite";
         if (composite->graph() == nullptr || composite->graph()->blocks().empty()) {
             expect(false) << "the composite carries no interior block";
@@ -1034,7 +1060,9 @@ connections:
         expect(eq(graph.blocks().size(), nBlocksBefore));
         expect(eq(blockNames(graph), namesBefore)) << "the block to be replaced left the graph";
 
-        const auto [oldBlock, composite] = graph.replaceBlock(replacedName, "qa::GainRecipe", {{"name", std::string("demod")}, {"gain_factor", 3.5f}, {"disconnect_on_done", false}});
+        graph.blocks().back()->metaInformation()["role"] = std::string("monitor");
+        const auto [oldBlock, composite]                 = graph.replaceBlock(replacedName, "qa::GainRecipe", {{"name", std::string("demod")}, {"gain_factor", 3.5f}, {"disconnect_on_done", false}});
+        expect(composite->metaInformation().at("role") == pmt::Value(std::string("monitor")));
         expect(eq(std::string(oldBlock->uniqueName()), replacedName)) << "a recipe with settings it takes replaces the block";
         expect(eq(graph.blocks().size(), nBlocksBefore));
         expect(!disconnectsOnDone(*composite)) << "a setting the recipe does not export is in force once the recipe is in the graph";

@@ -478,6 +478,14 @@ public:
     [[nodiscard]] virtual property_map&       metaInformation()       = 0;
     [[nodiscard]] virtual const property_map& metaInformation() const = 0;
 
+    /// Instance keys take precedence over defaults supplied by the block or recipe.
+    void mergeMetaInformation(const property_map& overrides) {
+        auto& metadata = metaInformation();
+        for (const auto& [key, value] : overrides) {
+            metadata.insert_or_assign(key, value);
+        }
+    }
+
     /**
      * @brief process-wide unique name
      * N.B. can be used to disambiguate in case user provided the same 'name()' for several blocks.

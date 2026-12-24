@@ -411,15 +411,12 @@ inline LoadedBlocks loadGraphFromMap(PluginLoader& loader, gr::Graph& resultGrap
             currentBlock = std::make_shared<GraphWrapper<gr::Graph>>(gr::Graph(loader, parameters));
         }
 
-        if (const auto metadata = grcBlock.find(serialization_fields::BLOCK_META_INFORMATION); metadata != grcBlock.end()) {
+        if (const auto metadata = grcBlock.find(serialization_fields::BLOCK_META_INFORMATION); metadata != grcBlock.end() && metadata->second.has_value()) {
             const auto* map = metadata->second.get_if<property_map>();
             if (map == nullptr) {
                 throw gr::exception(std::format("meta_information for '{}' must be a map", blockName));
             }
-            auto& blockMetadata = currentBlock->metaInformation();
-            for (const auto& [key, value] : *map) {
-                blockMetadata.insert_or_assign(key, value);
-            }
+            currentBlock->mergeMetaInformation(*map);
         }
 
         if (!deferred.empty() && !currentBlock->typeDeclarations().contains("ui_constraints::type")) {
