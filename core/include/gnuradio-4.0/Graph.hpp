@@ -727,9 +727,7 @@ public:
             return std::unexpected(Error(std::format("{}.{} can not be connected to {}.{} -- different domains {} and {}", sourceBlock, sourcePort, destinationBlock, destinationPort, sourcePortRef.domain(), destinationPortRef.domain())));
         }
 
-        const bool        isArithmeticLike       = sourcePortRef.isArithmeticLikeValueType();
-        const std::size_t sanitizedMinBufferSize = minBufferSize == undefined_size ? graph::defaultMinBufferSize(isArithmeticLike) : minBufferSize;
-        Edge              newEdge(*sourceBlockIt, sourcePort, *destinationBlockIt, destinationPort, sanitizedMinBufferSize, weight, std::string(edgeName));
+        Edge newEdge(*sourceBlockIt, sourcePort, *destinationBlockIt, destinationPort, minBufferSize, weight, std::string(edgeName));
         if (auto free = checkInputFree(newEdge, PortType::MESSAGE); !free) {
             return std::unexpected(free.error());
         }
@@ -849,10 +847,6 @@ public:
         EdgeParameters       parameters = {},                                                                            //
         std::source_location location   = std::source_location::current()) {
 
-        auto       srcPortResult    = sourceBlock->dynamicOutputPort(sourcePort);
-        const bool isArithmeticLike = srcPortResult ? srcPortResult.value()->isArithmeticLikeValueType() : true;
-        parameters.minBufferSize    = parameters.minBufferSize == undefined_size ? graph::defaultMinBufferSize(isArithmeticLike) : parameters.minBufferSize;
-
         Edge newEdge(sourceBlock, std::move(sourcePort),  //
             destinationBlock, std::move(destinationPort), //
             std::move(parameters));
@@ -900,16 +894,11 @@ public:
         static_assert(!std::is_same_v<void, DestinationPortDescriptor>);
         static_assert(std::is_same_v<typename SourcePortDescriptor::inner_value_type, typename DestinationPortDescriptor::inner_value_type>);
 
-        struct Result {
-            PortDefinition definition;
-            bool           isArithmeticLike;
-        };
-
-        auto getPortDefinition = [&](const auto& ports, std::string_view portString) -> std::expected<Result, Error> {
+        auto getPortDefinition = [&](const auto& ports, std::string_view portString) -> std::expected<PortDefinition, Error> {
             auto info = detail::parsePort(portString);
 
-            std::size_t                  currentIndex = 0UZ;
-            std::expected<Result, Error> result       = std::unexpected(Error("Not found"));
+            std::size_t                          currentIndex = 0UZ;
+            std::expected<PortDefinition, Error> result       = std::unexpected(Error("Not found"));
 
             gr::meta::tuple_for_each(
                 [&currentIndex, &result, &info]<typename PortOrCollection>(const PortOrCollection& portOrCollection) {
@@ -919,10 +908,7 @@ public:
                                 result = std::unexpected(Error("This is a port, not a collection of ports"));
 
                             } else {
-                                result = Result{
-                                    PortDefinition(currentIndex, meta::invalid_index), //
-                                    portOrCollection.kIsArithmeticLikeValueType,       //
-                                };
+                                result = PortDefinition(currentIndex, meta::invalid_index);
                             }
                         }
                     } else if constexpr (traits::block::detail::array_traits<PortOrCollection>::is_array) {
@@ -931,10 +917,7 @@ public:
                             assert(!portOrCollection[0].metaInfo.name.value.empty());
                             if (portOrCollection[0].metaInfo.name == info.portName) {
                                 if (info.portIndex < arraySize) {
-                                    result = Result{
-                                        PortDefinition(currentIndex, info.portIndex),   //
-                                        portOrCollection[0].kIsArithmeticLikeValueType, //
-                                    };
+                                    result = PortDefinition(currentIndex, info.portIndex);
                                 } else {
                                     result = std::unexpected(Error("Index out of range"));
                                 }
@@ -964,12 +947,8 @@ public:
             return std::unexpected(destinationPortDefinition.error());
         }
 
-        const bool        isArithmeticLike       = sourcePortDefinition->isArithmeticLike;
-        const std::size_t sanitizedMinBufferSize = parameters.minBufferSize == undefined_size ? graph::defaultMinBufferSize(isArithmeticLike) : parameters.minBufferSize;
-
-        parameters.minBufferSize = sanitizedMinBufferSize;
-        Edge newEdge(sourceBlockModel.value(), sourcePortDefinition->definition,  //
-            destinationBlockModel.value(), destinationPortDefinition->definition, //
+        Edge newEdge(sourceBlockModel.value(), *sourcePortDefinition,  //
+            destinationBlockModel.value(), *destinationPortDefinition, //
             std::move(parameters));
         if (auto free = checkInputFree(newEdge, PortType::ANY, location); !free) {
             return free;
@@ -1073,16 +1052,15 @@ public:
             }
         }
 
+        const auto        sourcePort  = refEdge._sourceBlock->dynamicOutputPort(refEdge._sourcePortDefinition);
+        const std::size_t defaultSize = graph::defaultMinBufferSize(!sourcePort || sourcePort.value()->isArithmeticLikeValueType());
+
         std::size_t maxSize = 0UZ;
-        graph::forEachEdge<block::Category::All>(*this, [&refEdge, &maxSize](const Edge& e) {
+        graph::forEachEdge<block::Category::All>(*this, [&refEdge, &maxSize, defaultSize](const Edge& e) {
             if (refEdge.hasSameSourcePort(e)) {
-                std::size_t minBufferSize = e.minBufferSize();
-                if (minBufferSize != undefined_size) {
-                    maxSize = std::max(maxSize, e.minBufferSize());
-                }
+                maxSize = std::max(maxSize, e.minBufferSize() == undefined_size ? defaultSize : e.minBufferSize());
             }
         });
-        assert(maxSize != undefined_size);
         return maxSize;
     }
 
@@ -1614,7 +1592,8 @@ inline void printFeedbackLoop(const FeedbackLoop& loop, std::size_t loopIdx = 0U
 
     std::size_t edgeIdx = 0UZ;
     for (const auto& edge : loop.edges) {
-        std::println("  [{}] {} -> {} (buffer: {}, weight: {})", edgeIdx++, edge.sourceBlock()->name(), edge.destinationBlock()->name(), edge.minBufferSize(), edge.weight());
+        const std::string size = edge.state() == Edge::EdgeState::Connected ? std::format("{}", edge.bufferSize()) : "not connected";
+        std::println("  [{}] {} -> {} (buffer: {}, weight: {})", edgeIdx++, edge.sourceBlock()->name(), edge.destinationBlock()->name(), size, edge.weight());
     }
 
     std::println("  Recommended priming: {} samples\n", calculateLoopPrimingSize(loop, location));
