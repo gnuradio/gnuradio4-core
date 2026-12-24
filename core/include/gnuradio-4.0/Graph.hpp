@@ -669,6 +669,9 @@ public:
 
     std::optional<Message> propertyCallbackInspectBlock([[maybe_unused]] std::string_view propertyName, Message message);
 
+    // The block's own inputs and the inputs that its outputs feed are disconnected: the samples, tags and messages queued
+    // there are dropped, as at the input of an edge that removeEdgeBySourcePort() removes. A source of the block then waits
+    // on its other readers alone, also while the caller holds the block
     std::expected<std::shared_ptr<BlockModel>, Error> removeBlockByName(std::string_view uniqueName) {
         auto it = std::ranges::find_if(_blocks, [&uniqueName](const auto& block) { return block->uniqueName() == uniqueName; });
 
@@ -676,6 +679,16 @@ public:
             return std::unexpected(Error(std::format("Block {} was not found in {}", uniqueName, this->unique_name)));
         }
 
+        for (const Edge& edge : _edges) {
+            if (edge.sourceBlock() != *it && edge.destinationBlock() != *it) {
+                continue;
+            }
+            const auto output = edge.sourceBlock()->dynamicOutputPort(edge.sourcePortDefinition());
+            const auto input  = edge.destinationBlock()->dynamicInputPort(edge.destinationPortDefinition());
+            if (output.has_value() && input.has_value() && output.value()->isConnected() && input.value()->isConnected()) {
+                std::ignore = input.value()->disconnect();
+            }
+        }
         std::erase_if(_edges, [&it](const Edge& edge) { //
             return edge.sourceBlock() == *it || edge.destinationBlock() == *it;
         });
