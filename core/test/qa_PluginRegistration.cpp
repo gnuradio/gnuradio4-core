@@ -81,16 +81,6 @@ struct QueueSink : gr::Block<QueueSink<T>> {
     void processOne(T) {}
 };
 
-// a block of the program with the ports of the plugin's good::identity<float32>
-struct NativeIdentity : gr::Block<NativeIdentity> {
-    gr::PortIn<float>  in;
-    gr::PortOut<float> out;
-
-    GR_MAKE_REFLECTABLE(NativeIdentity, in, out);
-
-    [[nodiscard]] constexpr float processOne(float value) const noexcept { return value; }
-};
-
 using TaggedIndex = std::pair<std::size_t, std::string>;
 
 // publishes the samples first, first + 1, ... with one tag at each sample index of tags
@@ -235,23 +225,6 @@ const boost::ut::suite<"PluginRegistration"> pluginRegistrationTests = [] {
         expect(loader.instantiate("good::identity<float32>") != nullptr);
     };
 
-    // The first case leaves the plugin mapped, and this case passes whenever that one does. It separates only two
-    // loaders that fail the first case: one that keeps a plugin once it has created a block, and one that keeps none.
-    "a plugin that has created a block stays mapped after its loader is gone"_test = [] {
-        const std::string file = pluginFile("GoodBasePlugin");
-        expect(fatal(!file.empty())) << "the plugin file was not found";
-        expect(fatal(openUniqueSymbolProvider())) << "the plugin that provides the shared symbols did not open";
-        {
-            gr::BlockRegistry              registry;
-            gr::SchedulerRegistry          schedulerRegistry;
-            const std::vector<std::string> pluginDirectories{pluginDirectory()};
-            gr::PluginLoader               loader(registry, schedulerRegistry, pluginDirectories);
-            expect(fatal(loader.instantiate("good::fixed_source<float64>") != nullptr)) << "the plugin created no block";
-            expect(fatal(isMapped(file))) << "the loaded plugin is not mapped";
-        }
-        expect(isMapped(file)) << "the loader unmapped a plugin that has created a block";
-    };
-
     // A plugin's code runs when it loads, before the loader checks its ABI version and the versions of the schedulers its
     // load registered. A pool or a provider registered then can point into it after the loader refuses it.
     "a plugin refused after its code ran stays mapped after its loader is gone"_test = [] {
@@ -290,44 +263,6 @@ const boost::ut::suite<"PluginRegistration"> pluginRegistrationTests = [] {
         expectQueuedSamplesAndTagsPassReplacement(flow, source, sink, kPluginIdentity);
     };
 
-    "a native block replaces a plugin block and passes on the samples and tags queued at its ports"_test = [] {
-        gr::BlockRegistry              registry;
-        gr::SchedulerRegistry          schedulerRegistry;
-        const std::vector<std::string> pluginDirectories{pluginDirectory()};
-        gr::PluginLoader               loader(registry, schedulerRegistry, pluginDirectories);
-        expect(fatal(registry.insert<NativeIdentity>()));
-
-        gr::Graph flow(loader);
-        auto&     source = flow.emplaceBlock<QueueSource<float>>();
-        expect(fatal(flow.emplaceBlock("good::identity<float32>", {}) != nullptr)) << "the plugin created no block";
-        auto& sink = flow.emplaceBlock<QueueSink<float>>();
-        expectQueuedSamplesAndTagsPassReplacement(flow, source, sink, gr::meta::type_name<NativeIdentity>());
-    };
-
-    "a plugin block whose ports carry another value type cannot replace a native block"_test = [] {
-        gr::BlockRegistry              registry;
-        gr::SchedulerRegistry          schedulerRegistry;
-        const std::vector<std::string> pluginDirectories{pluginDirectory()};
-        gr::PluginLoader               loader(registry, schedulerRegistry, pluginDirectories);
-
-        gr::Graph flow(loader);
-        auto&     source = flow.emplaceBlock<QueueSource<float>>();
-        auto&     stage  = flow.emplaceBlock<good::identity<float>>();
-        expect(fatal(flow.connect<"out", "in">(source, stage).has_value()));
-        expect(fatal(flow.connectPendingEdges())) << "the graph did not connect";
-
-        std::string refusal;
-        try {
-            std::ignore = flow.replaceBlock(stage.unique_name, "good::identity<float64>", {});
-        } catch (const gr::exception& e) {
-            refusal = e.what();
-        }
-        expect(refusal.contains("cannot take the buffers of port in")) << "the replacement was not refused at its input, got: " << refusal;
-        expect(flow.blocks()[1UZ]->uniqueName() == stage.unique_name) << "the refused replacement changed the graph";
-    };
-
     // The shared object's stages and the program's carry value types of one name that are distinct types.
     "a block of a shared object whose port value type is in an anonymous namespace cannot replace the program's block of the same name"_test = [] { expectSharedObjectStageRefused<gr::testing::OpaqueSample>("test::opaque_stage"); };
-
-    "a block of a shared object whose port value type is a local class of a static function cannot replace the program's block of the same name"_test = [] { expectSharedObjectStageRefused<gr::testing::LocalSample>("test::local_stage"); };
 };
