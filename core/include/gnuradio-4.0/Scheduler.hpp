@@ -7,6 +7,7 @@
 #include <deque>
 #include <functional>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <queue>
 #include <set>
@@ -425,7 +426,8 @@ protected:
         _watchdogGeneration.notify_all();
     }
 
-    // retires the watchdogs and waits until each has returned. A watchdog wakes at once on its retirement.
+    // retires the watchdogs and waits until the pool has destroyed the task of each. A watchdog wakes at once on its
+    // retirement.
     void retireWatchdogs() {
         stopWatchdogs();
         for (std::size_t n = gr::atomic_ref(_nWatchdogsRunning).load_acquire(); n != 0UZ; n = gr::atomic_ref(_nWatchdogsRunning).load_acquire()) {
@@ -2097,14 +2099,19 @@ protected:
         std::ignore = _nRunningJobs->addAndGet(nWorkers);
         _nRunningJobs->notify_all();
 
-        // keep outside of the lambda, as ~SchedulerBase() might finish before watchdog even starts
+        // The count rises before the task is queued: ~SchedulerBase() can run before the watchdog starts. The queued task
+        // owns the count. A pool that shuts down destroys its queued tasks without running them, and the count drops
+        // then too.
+        constexpr auto uncount = [](SchedulerBase* scheduler) {
+            gr::atomic_ref(scheduler->_nWatchdogsRunning).fetch_sub(1UZ);
+            gr::atomic_ref(scheduler->_nWatchdogsRunning).notify_all();
+        };
         gr::atomic_ref(_nWatchdogsRunning).fetch_add(1UZ);
+        std::unique_ptr<SchedulerBase, decltype(uncount)> counted(this);
 
         try {
-            ioThreadPool->execute([this, generation] { this->runWatchDog(settings.watchdog_timeout.value, settings.timeout_inactivity_count.value, generation); });
-        } catch (...) { // a rejected task would strand both counts and spin waitDone() and ~SchedulerBase() forever
-            gr::atomic_ref(_nWatchdogsRunning).fetch_sub(1UZ);
-            gr::atomic_ref(_nWatchdogsRunning).notify_all();
+            ioThreadPool->execute([counted = std::move(counted), generation] { counted->runWatchDog(counted->settings.watchdog_timeout.value, counted->settings.timeout_inactivity_count.value, generation); });
+        } catch (...) { // a rejected task would strand the job count and spin waitDone() and ~SchedulerBase() forever
             std::ignore = _nRunningJobs->subAndGet(nWorkers);
             _nRunningJobs->notify_all();
             throw;
@@ -2494,11 +2501,6 @@ protected:
     }
 
     void runWatchDog(std::size_t timeOut_ms, std::size_t timeOut_count, std::size_t generation) {
-        on_scope_exit _ = [this] {
-            gr::atomic_ref(_nWatchdogsRunning).fetch_sub(1UZ);
-            gr::atomic_ref(_nWatchdogsRunning).notify_all();
-        };
-
         auto thisName = gr::meta::shorten_type_name(this->unique_name);
         gr::thread_pool::thread::setThreadName(std::format("WatchDog-{}", thisName));
 
