@@ -1167,6 +1167,9 @@ public:
         std::lock_guard lock(_ringsMutex);
         if constexpr (kIsInput) {
             countUnreadTagsAsDropped();
+            if constexpr (kPortType == PortType::MESSAGE) { // the messages this input had not read are lost with its reader
+                gr::message::droppedMessageCount().fetch_add(_ioHandler->available(), std::memory_order_relaxed);
+            }
         }
         _hasRings.store(false, std::memory_order_relaxed);
         _ioHandler.reset();
