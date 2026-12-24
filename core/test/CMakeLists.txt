@@ -268,6 +268,9 @@ set_tests_properties(qa_SchedulerLifecycle PROPERTIES RUN_SERIAL TRUE)
 # a thread that outlives a case stalls the case's wait on the thread count
 set_tests_properties(qa_thread_pool_limit PROPERTIES TIMEOUT 60)
 
+# a program that does not end at its exit stalls the test
+set_tests_properties(qa_GraphAtExit PROPERTIES TIMEOUT 60)
+
 # the cases time a parked worker's wake on the wall clock
 add_ut_test(qa_SchedulerNestedProgress)
 set_tests_properties(qa_SchedulerNestedProgress PROPERTIES TIMEOUT 60)
