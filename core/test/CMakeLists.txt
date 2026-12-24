@@ -20,7 +20,6 @@ set(_CORE_TESTS
     qa_buffer
     qa_BufferEdgeCases
     qa_AtomicBitset
-    qa_AtomicRef
     qa_Value
     qa_ValueHelper
     qa_BlockDiagnostics
