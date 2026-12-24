@@ -387,6 +387,14 @@ property_map BlockHandle::typeDeclarations() const { return _model ? modelOf(_mo
 
 property_map BlockHandle::metaInformation() const { return _model ? modelOf(_model)->metaInformation() : property_map{}; }
 
+std::expected<void, RuntimeError> BlockHandle::setMetaInformation(property_map metadata) {
+    if (!_model) {
+        return std::unexpected(localError("empty block handle", "BlockHandle::setMetaInformation"));
+    }
+    modelOf(_model)->metaInformation() = std::move(metadata);
+    return {};
+}
+
 std::vector<std::string> BlockHandle::inputPortNames() const { return _model ? portNamesOf(*modelOf(_model), true) : std::vector<std::string>{}; }
 
 std::vector<std::string> BlockHandle::outputPortNames() const { return _model ? portNamesOf(*modelOf(_model), false) : std::vector<std::string>{}; }

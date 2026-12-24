@@ -78,7 +78,7 @@ std::pair<std::shared_ptr<BlockModel>, std::shared_ptr<BlockModel>> Graph::repla
     if (!newBlock) {
         throw gr::exception(std::format("Can not create block {}", type));
     }
-    newBlock->metaInformation() = replaced->metaInformation();
+    newBlock->mergeMetaInformation(replaced->metaInformation());
     newBlock->init(_progress, this->compute_domain); // a setting can size a port collection
 
     // Each port of the replaced block that an edge names pairs with one port of the new block. All pairs are checked

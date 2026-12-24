@@ -196,8 +196,15 @@ runs in the caller's process and cannot contain a crash or a hang.
 
 #### Graph compatibility
 
-`BlockHandle::metaInformation()` returns a copy of the instance's opaque application
-data. Applications must synchronize access to the underlying `BlockModel` map.
+`BlockHandle::metaInformation()` returns a copy of the instance's application data.
+To store layout, edit the copy and pass it to `BlockHandle::setMetaInformation()`,
+which replaces the whole map. Applications must synchronize access to the underlying
+`BlockModel` map, including graph saves.
+
+When loading or replacing a block, the graph entry or replaced block overrides
+matching keys from the recipe and keeps the other defaults. A blank
+`meta_information:` supplies no overrides.
+
 Graph files preserve `meta_information` independently of executable settings. Even
 `description` and `<key>::visible` from older files round-trip as application data
 and cannot override declarations. Inspection with `BlockSerializationFlags::StaticData`
