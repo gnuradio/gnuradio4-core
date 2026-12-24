@@ -745,8 +745,9 @@ public:
         return displaced;
     }
 
-    // an empty destination removes every edge fanning out from the source port. The edges share the port's ring, so a
-    // removal that tears the port down connects the kept edges whose inputs were connected again
+    // An empty destination removes every edge fanning out from the source port. The input of a removed edge is
+    // disconnected: the samples, tags and messages queued there are dropped. The kept edges keep the port's ring and what
+    // their inputs hold.
     std::expected<std::size_t, Error> removeEdgeBySourcePort(std::string_view sourceBlock, std::string_view sourcePort, std::string_view destinationBlock = {}, std::string_view destinationPort = {}) {
         auto sourceBlockIt = std::ranges::find_if(_blocks, [&sourceBlock](const auto& block) { return block->uniqueName() == sourceBlock; });
         if (sourceBlockIt == _blocks.end()) {
@@ -787,37 +788,13 @@ public:
             return std::unexpected(Error(std::format("No edge from {}.{} in {}", sourceBlock, sourcePort, this->unique_name)));
         }
 
-        // A kept stream edge whose record is Connected and whose input is connected holds one of the port's readers.
-        // Message records do not count. A message input reads only the source connected last, and addEdge() can list a
-        // second edge into it, which connect() and emplaceEdge() refuse. A WaitingToBeConnected record with a connected
-        // input may read this port or another one. emplaceEdge() connects the two ports and leaves the record waiting.
-        // addEdge() records an edge into a taken stream input without a check. The input reads its old source until the
-        // next start. The port is torn down when a requested input is connected and the port has more readers than the
-        // kept edges hold. Otherwise only the matching records are erased, and the port's readers keep their buffer.
-        const auto inputConnected = [&](const Edge& edge) {
-            const auto* input = resolvedInput(edge);
-            return input != nullptr && input->isConnected();
-        };
-        const auto streamInput = [&](const Edge& edge) {
-            const auto* input = resolvedInput(edge);
-            return input != nullptr && port::decodePortType(input->portMaskInfo()) == PortType::STREAM;
-        };
-        const auto keptReader              = [&](const Edge& edge) { return sharesSourcePort(edge) && !isRequestedEdge(edge) && edge.state() == Edge::EdgeState::Connected && streamInput(edge) && inputConnected(edge); };
-        const bool requestedInputConnected = std::ranges::any_of(_edges, [&](const Edge& edge) { return isRequestedEdge(edge) && inputConnected(edge); });
-        const bool holdsReader             = requestedInputConnected && sourcePortRef.nReaders() > static_cast<std::size_t>(std::ranges::count_if(_edges, keptReader));
-
-        // The teardown releases the port's ring, and the first kept edge connected below makes a new one. A kept edge
-        // whose input was connected reads the new ring. A kept edge whose input was not connected stays as it is: a
-        // stopped block that released its input would never read the ring, and the ring would hold the source.
-        std::vector<const DynamicPort*> readingInputs;
-        if (holdsReader) {
-            for (const Edge& edge : _edges) {
-                if (sharesSourcePort(edge) && !isRequestedEdge(edge) && inputConnected(edge)) {
-                    readingInputs.push_back(resolvedInput(edge));
-                }
-            }
-            if (auto result = sourcePortRef.disconnect(); !result) {
-                return std::unexpected(Error(std::format("Block {} sourcePortRef could not be disconnected {}: {}", sourceBlock, this->unique_name, result.error().message)));
+        // addEdge() can list an edge into an input that reads another source. That input keeps its source
+        bool released = false;
+        for (const Edge& edge : _edges) {
+            auto* input = isRequestedEdge(edge) ? resolvedInput(edge) : nullptr;
+            if (input != nullptr && input->readsFrom(sourcePortRef)) {
+                std::ignore = input->disconnect();
+                released    = true;
             }
         }
 
@@ -825,12 +802,7 @@ public:
         const auto nRemoved      = static_cast<std::size_t>(std::ranges::distance(first, last));
         _edges.erase(first, last);
 
-        if (holdsReader) {
-            for (Edge& edge : _edges) {
-                if (sharesSourcePort(edge) && std::ranges::contains(readingInputs, resolvedInput(edge)) && applyEdgeConnection(edge) != Edge::EdgeState::Connected) {
-                    std::print("Edge could not be connected {}\n", edge);
-                }
-            }
+        if (released) {
             sizeUnconnectedOptionalOutputs(**sourceBlockIt);
         }
 

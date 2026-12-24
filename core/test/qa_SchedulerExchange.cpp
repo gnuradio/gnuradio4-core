@@ -1166,10 +1166,10 @@ const boost::ut::suite<"scheduler graph exchange"> schedulerExchangeTests = [] {
         std::ignore = scheduler.changeStateTo(REQUESTED_STOP);
         expect(qa_exchange::awaitState(scheduler, STOPPED)) << "the scheduler did not stop";
     };
-    // A source feeds a stage that ends, a counting sink and a sink. The stage releases its input when it stops. The
-    // removal of the sink's edge gives the source's output a new ring. If the removal connected the stage's input to
-    // that ring, the stage would never read it, the source would stop after one ring, and the counting sink would take
-    // at most one ring after the reply. The case asks for more than two rings.
+    // A source feeds a stage that ends, a counting sink and a sink. The stage releases its input when it stops. If the
+    // removal of the sink's edge connected the stage's input again, the stage would never read the source's ring, the
+    // source would stop after one ring, and the counting sink would take at most one ring after the reply. The case asks
+    // for more than two rings.
     "a RemoveEdge of one fan-out edge leaves the input of a stopped sibling released, and the running sibling receives"_test = [] {
         qa_exchange::gStagePassed   = 0UZ;
         qa_exchange::gFanOutSamples = 0UZ;
