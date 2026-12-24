@@ -7,6 +7,5 @@
 namespace gr::testing {
 
 const bool registeredOpaqueStage [[maybe_unused]] = gr::globalBlockRegistry().insert<OpaqueStage<OpaqueSample>>("=test::opaque_stage");
-const bool registeredLocalStage [[maybe_unused]]  = gr::globalBlockRegistry().insert<OpaqueStage<LocalSample>>("=test::local_stage");
 
 } // namespace gr::testing

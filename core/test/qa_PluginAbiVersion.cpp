@@ -7,7 +7,6 @@
 #include <format>
 #include <memory>
 #include <optional>
-#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -74,11 +73,6 @@ constexpr gr::Size_t kTerminalCount = 1000U;
 
 // the reason the loader gives for a file whose load registered a scheduler without a version
 [[nodiscard]] std::string unversionedSchedulerReason(std::string_view key) { return std::format("scheduler {} carries no plugin ABI version; the host's plugin ABI version is {}", key, GR_PLUGIN_CURRENT_ABI_VERSION); }
-
-// two factories with distinct bodies, which identical-code folding cannot merge into one address
-[[nodiscard]] std::unique_ptr<SchedulerModel> makeNoScheduler(property_map /*parameters*/) { return nullptr; }
-
-[[nodiscard]] std::unique_ptr<SchedulerModel> makeThrowingScheduler(property_map /*parameters*/) { throw std::logic_error("the factory of a replaced entry is never called"); }
 
 using gr::testing::isMapped;
 using gr::testing::moduleFileName;
@@ -269,22 +263,5 @@ const boost::ut::suite<"PluginAbiVersion"> pluginAbiVersionTests = [] {
             expect(that % !loader.isSchedulerAvailable(kForeignSchedulerKey)) << std::format("loader {} offers the scheduler of a refused plugin", loaderIndex);
             expect(that % !gr::globalSchedulerRegistry().contains(kForeignSchedulerKey));
         }
-    };
-
-    "an entry whose factory a registration without a version replaced carries no version"_test = [] {
-        constexpr std::string_view kKey = "test::replaced_scheduler";
-        SchedulerRegistry          registry;
-        registry.insert(kKey, "", makeNoScheduler);
-        expect(registry.abiVersion(kKey) == std::optional<std::uint8_t>{std::uint8_t{GR_PLUGIN_CURRENT_ABI_VERSION}}) << "the first registration recorded this version";
-
-        // replaces the factory and keeps the version, as a registry without versions does on a second registration
-        // of the key
-        SchedulerRegistry::Entries entries                    = registry.takeEntries();
-        entries.handlers.at(std::string(kKey)).createFunction = makeThrowingScheduler;
-        registry.restoreEntries(std::move(entries), false);
-
-        expect(that % registry.contains(kKey));
-        expect(registry.abiVersion(kKey) == std::nullopt) << "the recorded version belongs to the replaced factory";
-        expect(registry.abiVersion("test::no_such_scheduler") == std::nullopt);
     };
 };

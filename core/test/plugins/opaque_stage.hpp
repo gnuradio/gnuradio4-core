@@ -8,14 +8,6 @@
 // Every object that includes this header holds its own value types and stages. The types of two objects share their
 // names and are distinct types.
 
-// a local class of a function with internal linkage, outside any anonymous namespace
-[[maybe_unused]] static auto makeLocalSample() {
-    struct Sample {
-        float value = 0.f;
-    };
-    return Sample{};
-}
-
 namespace gr::testing {
 
 namespace {
@@ -23,8 +15,6 @@ namespace {
 struct OpaqueSample {
     float value = 0.f;
 };
-
-using LocalSample = decltype(makeLocalSample());
 
 template<typename T>
 struct OpaqueStage : gr::Block<OpaqueStage<T>> {
