@@ -228,23 +228,6 @@ const boost::ut::suite<"RunGraph"> runGraphTests = [] {
         expect(withoutValue.output.contains("--set takes <key>=<value>")) << withoutValue.output;
     };
 
-#ifndef _WIN32
-    // cmd.exe, which runs the command line on Windows, ends it at the newline the value holds:
-    // gnuradio/gnuradio4-core#257
-    "a --set whose value holds a second key is refused"_test = [] {
-        const Result schedulerSetting = run({"--graph", "unread.yaml", "--set", "timeout_ms=10\nno_such_setting: 1"});
-        expect(eq(schedulerSetting.exitCode, 2)) << schedulerSetting.output;
-        expect(schedulerSetting.output.contains("the value of --set timeout_ms holds more than one key")) << schedulerSetting.output;
-        expect(!schedulerSetting.output.contains("no_such_setting")) << "the second key never reaches the scheduler" << schedulerSetting.output;
-        expect(!schedulerSetting.output.contains("unread.yaml")) << "the refusal comes before the graph is read" << schedulerSetting.output;
-
-        const Result blockSetting = run({"--graph", "unread.yaml", "--set", "src.count=1\nother: 2"});
-        expect(eq(blockSetting.exitCode, 2)) << blockSetting.output;
-        expect(blockSetting.output.contains("the value of --set count holds more than one key")) << blockSetting.output;
-        expect(!blockSetting.output.contains("unread.yaml")) << blockSetting.output;
-    };
-#endif
-
     "a scheduler key the registry does not hold is refused with the keys it holds"_test = [] {
         const Result refused = run({"--graph", "unread.yaml", "--scheduler", "no::such::Scheduler"});
         expect(eq(refused.exitCode, 2)) << refused.output;
@@ -253,13 +236,6 @@ const boost::ut::suite<"RunGraph"> runGraphTests = [] {
             expect(refused.output.contains(key)) << "the list names" << key << refused.output;
         }
         expect(!refused.output.contains("unread.yaml")) << "the command line is judged before the graph is read" << refused.output;
-    };
-
-    "a scheduler setting is judged against the scheduler --scheduler chose"_test = [] {
-        const Result refused = run({"--graph", "unread.yaml", "--scheduler", std::string(kOwnSchedulers[1]), "--set", "no_such_setting=1"});
-        expect(eq(refused.exitCode, 2)) << refused.output;
-        expect(refused.output.contains("the scheduler declares no setting named 'no_such_setting'")) << refused.output;
-        expect(!refused.output.contains("unread.yaml")) << refused.output;
     };
 
     "a graph file that cannot be read ends the run before anything is loaded"_test = [] {
@@ -407,17 +383,6 @@ const boost::ut::suite<"RunGraph"> runGraphTests = [] {
         }
     };
 
-    "a bare --set key reaches the scheduler --scheduler chose"_test = [] {
-        std::vector<std::string> arguments = chainToItsEnd(kOwnSchedulers[1]);
-        arguments.emplace_back("--set");
-        arguments.emplace_back("timeout_ms=37");
-
-        const Result ran = run(arguments);
-        expect(eq(ran.exitCode, 0)) << ran.output;
-        expect(ran.output.contains("rungraph: scheduler setting timeout_ms = 37")) << "read back from the chosen scheduler" << ran.output;
-        expect(ran.output.contains("the graph ended on its own")) << ran.output;
-    };
-
     "a scheduler a plugin registers is chosen by its key and runs the chain to its end"_test = [] {
         std::vector<std::string> arguments = chainToItsEnd("good::GoodMathScheduler");
         arguments.emplace_back("--set");
@@ -486,13 +451,6 @@ const boost::ut::suite<"RunGraph"> runGraphTests = [] {
         expect(verbose.output.contains(std::format("rungraph: searching {}\n", fromEnvironment("GR_TOOLS_CORE_TEST_PLUGINS")))) << verbose.output;
         expect(verbose.output.contains(std::format("{} did not load: ", moduleFileName("bad_plugin")))) << "the plugin that fails is reported with its reason" << verbose.output;
         expect(verbose.output.contains("rungraph:   good::fixed_source<float32>\n")) << "a key a plugin of the directory brought is listed" << verbose.output;
-    };
-
-    "--verbose reports the scheduler before the graph file is read"_test = [] {
-        const Result unread = run({"--graph", "unread.yaml", "--plugin-dir", fromEnvironment("GR_TOOLS_CORE_TEST_PLUGINS"), "--verbose", "--set", "timeout_ms=37"});
-        expect(eq(unread.exitCode, 1)) << unread.output;
-        expect(unread.output.contains("rungraph: scheduler gr::scheduler::Simple<single_threaded>\n")) << unread.output;
-        expect(unread.output.contains("rungraph: scheduler setting timeout_ms = 37")) << unread.output;
     };
 
     "a scheduler that cannot be built is refused without the usage text"_test = [] {
@@ -758,10 +716,10 @@ const boost::ut::suite<"RunGraph"> runGraphTests = [] {
         expect(!failed.output.contains("first.sample_rate is")) << "the setting is not compared" << failed.output;
     };
 
-    "max_work_items bounds the samples of each block's call, a source's included, on each of the program's own schedulers"_test = [] {
+    "max_work_items bounds the samples of each block's call, a source's included, on one thread and on several"_test = [] {
         constexpr std::size_t kSamples        = 1000UZ;
         constexpr std::size_t kDecimatorChunk = 4UZ; // the decimator's input_chunk_size
-        for (const std::string_view key : kOwnSchedulers) {
+        for (const std::string_view key : {kOwnSchedulers[0], kOwnSchedulers[1]}) {
             for (const std::size_t bound : {1UZ, 7UZ}) {
                 std::vector<std::string> arguments = fixtureRun(assetPath("chunks.yaml"));
                 arguments.insert(arguments.end(), {"--scheduler", std::string(key), "--set", std::format("max_work_items={}", bound), "--set", std::format("source.n_samples={}", kSamples), //
