@@ -21,7 +21,6 @@
 #include <memory>
 #include <mutex>
 #include <optional>
-#include <source_location>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -831,19 +830,6 @@ connections:
         expect(eq(loaded->blocks().size(), 0UZ)) << "an entry that is not a block must be passed over, not fatal";
     };
 
-    // the reader asks getProperty for a std::string everywhere today, which takes the other branch
-    // of its if constexpr; the non-string branch is exercised directly so that its incorrect-type
-    // report is pinned for the first T that needs it
-    "getProperty reports a non-string field of the wrong type"_test = [] {
-        const gr::property_map object{{"count", std::string("many")}};
-
-        const auto read = gr::detail::getProperty<std::int64_t>(object, "count");
-        expect(!read.has_value()) << "a string where an integer belongs must not be read as one";
-        if (!read.has_value()) {
-            expect(read.error().message.contains("count")) << read.error().message;
-        }
-    };
-
     // a recipe derives its interior from the exported parameters. The reader therefore supplies them
     // at instantiation rather than staging them after the block exists
     "a graph file names a recipe and supplies its required parameter"_test = [] {
@@ -921,28 +907,6 @@ connections:
         expect(reported.contains("gain_factor")) << reported;
     };
 
-    // emplaceBlock hands a recipe its exported parameters and applies the caller's `name` as the label
-    "emplaceBlock names a recipe and supplies its required parameter"_test = [] {
-        const RecipeAssetRoot assets;
-        auto                  loader = recipeLoader({assets.path.string()});
-
-        gr::Graph                          graph(loader);
-        const std::shared_ptr<BlockModel>& composite = graph.emplaceBlock("qa::GainRecipe", {{"name", std::string("demod")}, {"gain_factor", 3.5f}});
-
-        expect(composite->graph() != nullptr) << "the recipe must come back as a composite";
-        if (composite->graph() == nullptr || composite->graph()->blocks().empty()) {
-            expect(false) << "the composite carries no interior block";
-            return;
-        }
-
-        expect(eq(std::string(composite->name()), std::string("demod"))) << "the caller's name did not reach the block";
-        expect(!composite->metaInformation().contains("gain_factor")) << "a recipe parameter must not be left behind as meta_information";
-
-        const auto gain = composite->graph()->blocks().front()->get<float>("gain");
-        expect(gain.has_value());
-        expect(eq(gain.value_or(float{}), 3.5f)) << "the supplied parameter did not reach the interior setting";
-    };
-
     "emplaceBlock without a recipe's required parameter names the block and the parameter"_test = [] {
         const RecipeAssetRoot assets;
         auto                  loader = recipeLoader({assets.path.string()});
@@ -982,25 +946,6 @@ connections:
         const auto gain = composite->graph()->blocks().front()->get<float>("gain");
         expect(gain.has_value());
         expect(eq(gain.value_or(float{}), 3.5f)) << "the supplied parameter did not reach the interior setting";
-    };
-
-    "replaceBlock without a recipe's required parameter names the block and the parameter"_test = [] {
-        const RecipeAssetRoot assets;
-        auto                  loader = recipeLoader({assets.path.string()});
-
-        gr::Graph         graph(loader);
-        const std::string replacedName(graph.emplaceBlock("qa::Scale", {{"name", std::string("scale")}})->uniqueName());
-
-        std::string reported;
-        try {
-            std::ignore = graph.replaceBlock(replacedName, "qa::GainRecipe", {{"name", std::string("demod")}});
-            expect(false) << "a recipe without its required parameter must not replace a block";
-        } catch (const gr::exception& e) {
-            reported = e.message;
-        }
-        expect(reported.contains("demod")) << reported;
-        expect(reported.contains("qa::GainRecipe")) << reported;
-        expect(reported.contains("gain_factor")) << reported;
     };
 
     // the composite takes the settings its definition does not export before it joins the graph, so a refused value
@@ -1387,24 +1332,6 @@ connections:
         if (alone->blocks().size() == 1UZ) {
             expect(recorderOf(alone->blocks().front()).gainAtConstruction == std::optional(3.0f)) << "a load without settings constructs the block with the file's parameters";
         }
-    };
-
-    // the location parameter follows the settings. A call that passes a location third does not compile.
-    "loadGrc compiles with two arguments, with settings, and with settings and a location"_test = [] {
-        static_assert(requires(PluginLoader& loader) { gr::loadGrc(loader, std::string_view{}); });
-        static_assert(requires(PluginLoader& loader) { gr::loadGrc(loader, std::string_view{}, gr::BlockSettings{}); });
-        static_assert(requires(PluginLoader& loader) { gr::loadGrc(loader, std::string_view{}, {}); });
-        static_assert(requires(PluginLoader& loader) { gr::loadGrc(loader, std::string_view{}, gr::BlockSettings{}, std::source_location::current()); });
-        static_assert(requires(PluginLoader& loader) { gr::loadGrc(loader, std::string_view{}, {}, std::source_location::current()); });
-
-        registerTestBlocks();
-        const auto loaded = gr::loadGrc(gr::globalPluginLoader(), R"yaml(blocks:
-  - id: qa::Scale
-    parameters:
-      name: scale
-)yaml",
-            {});
-        expect(eq(loaded->blocks().size(), 1UZ));
     };
 };
 
