@@ -257,7 +257,11 @@ set(_CORE_DEADLOCK_TESTS
     qa_SettingsStatus
     qa_reader_writer_lock)
 if(GR_ENABLE_BLOCK_REGISTRY)
-  list(APPEND _CORE_DEADLOCK_TESTS qa_grc)
+  list(
+    APPEND
+    _CORE_DEADLOCK_TESTS
+    qa_ErasedRuntime
+    qa_grc)
 endif()
 set_tests_properties(${_CORE_DEADLOCK_TESTS} PROPERTIES TIMEOUT 120)
 
