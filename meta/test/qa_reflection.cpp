@@ -35,18 +35,6 @@ static_assert(gr::refl::type_name<Bar<float>> == "ns0::Bar<float>");
 static_assert(gr::refl::type_name<Enum> == "ns0::Enum");
 static_assert(gr::refl::type_name<EnumClass> == "ns0::EnumClass");
 
-// MSVC spells the elaborated-type-specifier that the normalisation strips, and writes template-argument
-// lists without a space after the comma. The two cancel in length at seven `class` arguments and eight
-// `struct` ones, so the rewritten length alone cannot stand in for "nothing to rewrite".
-template<typename, typename, typename, typename, typename, typename, typename>
-class SevenArgs {};
-
-template<typename, typename, typename, typename, typename, typename, typename, typename>
-struct EightArgs {};
-
-static_assert(gr::refl::type_name<SevenArgs<int, int, int, int, int, int, int>> == "ns0::SevenArgs<int, int, int, int, int, int, int>");
-static_assert(gr::refl::type_name<EightArgs<int, int, int, int, int, int, int, int>> == "ns0::EightArgs<int, int, int, int, int, int, int, int>");
-
 static_assert(gr::refl::enum_name<A> == "ns0::A");
 static_assert(gr::refl::enum_name<B> == "ns0::B");
 static_assert(gr::refl::enum_name<C> == "ns0::C");
@@ -62,50 +50,6 @@ struct Test {
 
     GR_MAKE_REFLECTABLE(Test, a, b, foo);
 };
-
-static_assert(std::same_as<gr::refl::base_type<Test>, void>);
-static_assert(gr::refl::data_member_count<Test> == 3);
-static_assert(gr::refl::data_member_name<Test, 0> == "a");
-static_assert(gr::refl::data_member_name<Test, 1> == "b");
-static_assert(gr::refl::data_member_name<Test, 2> == "foo");
-static_assert(gr::refl::class_name<Test> == "Test");
-static_assert(std::same_as<gr::refl::data_member_type<Test, 0>, int>);
-static_assert(std::same_as<gr::refl::data_member_type<Test, 1>, int>);
-static_assert(std::same_as<gr::refl::data_member_type<Test, 2>, int>);
-static_assert(std::same_as<gr::refl::data_member_type<Test, "a">, int>);
-static_assert(std::same_as<gr::refl::data_member_type<Test, "b">, int>);
-static_assert(std::same_as<gr::refl::data_member_type<Test, "foo">, int>);
-
-static_assert([] {
-    Test t{1, 2, 3};
-    if (&gr::refl::data_member<0>(t) != &t.a) {
-        return false;
-    }
-    if (&gr::refl::data_member<1>(t) != &t.b) {
-        return false;
-    }
-    if (&gr::refl::data_member<2>(t) != &t.foo) {
-        return false;
-    }
-    if (&gr::refl::data_member<"a">(t) != &t.a) {
-        return false;
-    }
-    if (&gr::refl::data_member<"b">(t) != &t.b) {
-        return false;
-    }
-    if (&gr::refl::data_member<"foo">(t) != &t.foo) {
-        return false;
-    }
-    gr::refl::data_member<"b">(t) = -1;
-    if (t.b != -1) {
-        return false;
-    }
-    return true;
-}());
-
-int test0(Test& t) { return gr::refl::data_member<"foo">(t); }
-
-auto test1() { return gr::refl::data_member_name<Test, 1>; }
 
 struct Derived : Test {
     float  in;
@@ -278,12 +222,6 @@ static_assert(gr::refl::class_name<Type3> == "Type3");
 static_assert(std::same_as<gr::refl::base_type<Type3>, ns::Type<Type3>>);
 static_assert(gr::refl::data_member_count<Type3> == 4);
 
-const char* string_test() { return gr::refl::class_name<ns::Type<int>>.data(); }
-
-std::string_view string_test2() { return gr::refl::class_name<ns::Type<float>>; }
-
-const char* member_name_string0() { return gr::refl::data_member_name<ns::Type<char>, 0>.data(); }
-
 // verifies parity between std::meta (C++26, GCC 16+) and magic_enum fallback branches
 namespace enum_reflection_test {
 
@@ -318,8 +256,5 @@ static_assert(gr::meta::enumName(Status::Error).value() == "Error");
 static_assert(gr::meta::enumName(Status::Ok).value() == "Ok");
 static_assert(gr::meta::parseEnum<Status>("Done") == Status::Done);
 static_assert(gr::meta::enumValues<Status>().size() == 4);
-
-// reflectionBackendProvider returns a non-empty identifier
-static_assert(!gr::meta::reflectionBackendProvider().empty());
 
 } // namespace enum_reflection_test

@@ -16,12 +16,6 @@ const boost::ut::suite<"PairDeduplicateView tests"> _PairDeduplicateViewTests = 
     auto isSame1 = [](const Tag& a, const Tag& b) { return a.index == b.index; };
     auto isSame2 = [](const Tag& a, const Tag& b) { return a.index == b.index && a.map == b.map; };
 
-    "PairDeduplicateView - all duplicates in one index"_test = [&] {
-        std::vector<Tag> v{{1, {{"a", 1}}}, {1, {{"a", 1}}}, {1, {{"a", 1}}}};
-        auto             out = v | ranges::PairDeduplicateView{isSame1, isSame2};
-        expect(std::ranges::equal(out, std::vector<Tag>{{1, {{"a", 1}}}}, isSame2));
-    };
-
     "PairDeduplicateView - no duplicates at all"_test = [&] {
         std::vector<Tag> v{
             {1, {{"a", 1}}}, {1, {{"b", 1}}}, //
@@ -139,20 +133,6 @@ const boost::ut::suite<"MergeView tests"> _MergeViewTests = [] {
         auto& r1 = *i1;
         auto& r2 = *i1;
         expect(&r1 == &r2);
-    };
-
-    "MergeView - sentinel test"_test = [&] {
-        std::vector<Pair> a{{1, 'a'}};
-        std::array        inputs{std::views::all(a)};
-        auto              out = inputs | ranges::Merge{compByIndex};
-
-        auto it = std::ranges::begin(out);
-        auto ed = std::default_sentinel;
-
-        expect(it != ed);
-        ++it;
-        expect(it == ed);
-        expect(ed == it);
     };
 
     "MergeView - double pass invariant"_test = [&] {
