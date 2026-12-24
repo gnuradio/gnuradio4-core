@@ -1099,6 +1099,35 @@ connections:
         expect(reported.contains("second/out")) << reported;
     };
 
+    "a saved graph names the size of an edge that has one, and no size for the others"_test = [] {
+        registerTestBlocks();
+        PluginLoader& loader = gr::globalPluginLoader();
+
+        gr::Graph flow;
+        auto&     source = flow.emplaceBlock<RampSource>({{"name", std::string("source")}, {"n_samples", 64U}});
+        auto&     scale  = flow.emplaceBlock<Scale>({{"name", std::string("scale")}});
+        auto&     sink   = flow.emplaceBlock<RecordingSink>({{"name", std::string("edge-size-sink")}});
+        expect(flow.connect<"out", "in">(source, scale).has_value());
+        expect(flow.connect<"out", "in">(scale, sink, gr::EdgeParameters{.minBufferSize = 8192UZ}).has_value());
+        expect(fatal(flow.connectPendingEdges())) << "the graph did not connect";
+
+        const std::string dump  = gr::saveGrc(loader, flow);
+        const auto        saved = pmt::yaml::deserialize(dump);
+        expect(fatal(saved.has_value())) << "a dump this writer produced must parse";
+        const auto* connections = saved->at("connections").get_if<Tensor<pmt::Value>>();
+        expect(fatal(connections != nullptr && connections->size() == 2UZ));
+        const auto* unsized = (*connections)[0].get_if<Tensor<pmt::Value>>();
+        const auto* sized   = (*connections)[1].get_if<Tensor<pmt::Value>>();
+        expect(fatal(unsized != nullptr && sized != nullptr));
+        expect(eq(unsized->size(), 4UZ)) << "the saved edge names a size that nobody chose";
+        expect(eq(sized->size(), 5UZ)) << "the saved edge lost its size";
+
+        const auto loaded = gr::loadGrc(loader, dump);
+        expect(fatal(eq(loaded->edges().size(), 2UZ)));
+        expect(eq(loaded->edges()[0].minBufferSize(), gr::undefined_size));
+        expect(eq(loaded->edges()[1].minBufferSize(), 8192UZ));
+    };
+
     "a saved graph carries the listed edge and not the refused second edge into its input"_test = [] {
         registerTestBlocks();
         PluginLoader& loader = gr::globalPluginLoader();

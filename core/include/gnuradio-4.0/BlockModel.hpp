@@ -63,7 +63,7 @@ struct hash<gr::PortDefinition> {
 namespace gr {
 
 struct EdgeParameters {
-    std::size_t                minBufferSize = undefined_size;
+    std::size_t                minBufferSize = undefined_size; // in samples; undefined_size: 65536, or 64 items of a type that is no sample
     std::int32_t               weight        = 0;
     std::string                name          = "unnamed edge";
     std::pmr::memory_resource* dataResource  = nullptr; // nullptr: the buffer's default, double-mapped where the platform and the sample type allow it; a MirroredMemoryResource gives a trivially copyable sample type a ring with no copy at its end
@@ -133,6 +133,7 @@ struct Edge {
     [[nodiscard]] PortDefinition                               destinationPortDefinition() const noexcept { return _destinationPortDefinition; }
     [[nodiscard]] constexpr EdgeState                          state() const noexcept { return _state; }
 
+    // the size in samples that the caller asked for, or undefined_size when it named none
     [[nodiscard]] constexpr std::size_t      minBufferSize() const noexcept { return _minBufferSize; }
     [[nodiscard]] constexpr std::int32_t     weight() const noexcept { return _weight; }
     [[nodiscard]] constexpr std::string_view name() const noexcept { return _name; }
@@ -1191,10 +1192,11 @@ struct std::formatter<gr::Edge> {
     auto format(const gr::Edge& e, FormatContext& ctx) const {
         auto getName = [this](const std::shared_ptr<gr::BlockModel>& block) { return (formatSpecifier == 'l') ? block->uniqueName() : block->name(); };
 
-        return std::format_to(ctx.out(), "{}/{} ⟶ (name: '{}', size: {:2}, weight: {:2}, state: {}) ⟶ {}/{}", //
-            getName(e._sourceBlock), e._sourcePortDefinition,                                                 // src
-            e._name, e._minBufferSize, e._weight, gr::meta::enumName(e._state).value_or(""),                  // edge
-            getName(e._destinationBlock), e._destinationPortDefinition);                                      // dst
+        const std::string size = e._minBufferSize == gr::undefined_size ? std::string("unset") : std::format("{:2}", e._minBufferSize);
+        return std::format_to(ctx.out(), "{}/{} ⟶ (name: '{}', size: {}, weight: {:2}, state: {}) ⟶ {}/{}", //
+            getName(e._sourceBlock), e._sourcePortDefinition,                                               // src
+            e._name, size, e._weight, gr::meta::enumName(e._state).value_or(""),                            // edge
+            getName(e._destinationBlock), e._destinationPortDefinition);                                    // dst
     }
 };
 
