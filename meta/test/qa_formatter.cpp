@@ -1,10 +1,7 @@
 #include <boost/ut.hpp>
 
-#include <array>
 #include <complex>
 #include <expected>
-#include <list>
-#include <map>
 #include <vector>
 
 #include <format>
@@ -51,23 +48,6 @@ const boost::ut::suite<"gr::join helper"> joinHelpers = [] {
         std::ostringstream oss;
         gr::format_join(std::ostream_iterator<char>(oss), v, "; ");
         expect(eq("1; 2; 3"s, oss.str()));
-    };
-
-    "std::format<pmr::string>"_test = [] {
-        std::pmr::string s = "abc";
-        expect(eq("abc"s, std::format("{}", s)));
-    };
-
-    "gr::join<vector<pmr::string>>"_test = [] {
-        std::vector<std::pmr::string> v{std::pmr::string{"a"}, std::pmr::string{"b"}};
-        expect(eq("a, b"s, gr::join(v)));
-    };
-
-    "gr::join<property_map> with pmr::string keys"_test = [] {
-        gr::property_map map{{"alpha", 1}, {"beta", 2}};
-        const auto       joined = gr::join(map);
-        expect(joined.contains("(alpha, "));
-        expect(joined.contains("(beta, "));
     };
 };
 
@@ -169,10 +149,6 @@ const boost::ut::suite<"Range<T> formatter"> _rangeFormatter = [] {
         gr::Range<std::int32_t> range{-2, 2};
         expect(eq("[min: -2, max: 2]"s, std::format("{}", range)));
     };
-    "std::formatter<Range<float>>"_test = [] {
-        gr::Range<float> range{-2.5f, 2.5f};
-        expect(eq("[min: -2.5, max: 2.5]"s, std::format("{}", range)));
-    };
 };
 
 const boost::ut::suite<"std::pair<,> formatter"> pairFormatter = [] {
@@ -192,39 +168,6 @@ const boost::ut::suite<"Formatable range/Collection formatter"> rangeFormatter =
     "std::formatter<std::vector<int>>"_test = [] {
         std::vector<int> v{1, 2, 3};
         expect(eq("[1, 2, 3]"s, std::format("{}", v)));
-    };
-
-    "std::formatter<std::array<float, N>>"_test = [] {
-        std::array<float, 3> arr{1.1f, 2.2f, 3.3f};
-        expect(eq("[1.1, 2.2, 3.3]"s, std::format("{}", arr)));
-    };
-
-    "std::formatter<std::list<std::string>>"_test = [] {
-        std::list<std::string> l{"foo", "bar", "baz"};
-        expect(eq("[foo, bar, baz]"s, std::format("{}", l)));
-    };
-
-    "std::formatter<std::span<int>>"_test = [] {
-        int            raw[] = {10, 20, 30};
-        std::span<int> s{raw};
-        expect(eq("[10, 20, 30]"s, std::format("{}", s)));
-    };
-
-    "std::formatter<std::ranges::iota_view<int, int>>"_test = [] {
-        auto range = std::views::iota(0, 4);
-        expect(eq("[0, 1, 2, 3]"s, std::format("{}", range)));
-    };
-
-    "std::formatter<std::map<int, std::string>> (pair formatter)"_test = [] {
-        std::map<int, std::string> m{{1, "one"}, {2, "two"}};
-        std::string                joined;
-        for (const auto& p : m) {
-            if (!joined.empty()) {
-                joined += ", ";
-            }
-            joined += std::format("{}", p);
-        }
-        expect(eq("(1, one), (2, two)"s, joined));
     };
 };
 

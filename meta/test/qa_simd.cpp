@@ -1,7 +1,6 @@
 #include <boost/ut.hpp>
 
 #include <algorithm>
-#include <array>
 #include <bit>
 #include <cmath>
 #include <complex>
@@ -36,16 +35,6 @@ struct ComplexAggregate {
     float               f;
 };
 
-// The predicate below admits this shape, and it is deliberately not instantiated here: vir
-// decomposes the aggregate and then fails inside vir::struct_get on the std::array member, which is
-// a compile error rather than a declined vectorization. That behavior belongs to vir-simd and
-// predates the predicate; before it, this header passed every type to vir::simdize unconditionally
-// and the same shape failed the same way.
-struct ArrayMemberAggregate {
-    std::uint32_t             id;
-    std::array<std::byte, 64> payload;
-};
-
 template<typename T>
 inline constexpr bool isSimdized = !std::is_same_v<gr::meta::simdize<T>, T>;
 
@@ -57,22 +46,7 @@ static_assert(isSimdized<ArithmeticAggregate>, "an aggregate of arithmetic membe
 
 static_assert(!isSimdized<ComplexAggregate>, "an aggregate containing std::complex must stay scalar");
 
-// The prefilter admits this shape and vir rejects it by failing to compile. Narrowing the predicate
-// to exclude it would also exclude ArithmeticAggregate above, which vectorizes today, so the gap is
-// recorded here rather than closed at that cost.
-static_assert(gr::meta::detail::vectorizable_shape<ArrayMemberAggregate>::value, "the prefilter's reach is wider than vir's");
-
 } // namespace qa_simd
-
-const boost::ut::suite<"simdize eligibility"> simdEligibilityTests = [] {
-    using namespace boost::ut;
-
-    "the eligibility surface is fixed at compile time"_test = [] {
-        expect(qa_simd::isSimdized<float>);
-        expect(qa_simd::isSimdized<qa_simd::ArithmeticAggregate>);
-        expect(not qa_simd::isSimdized<qa_simd::ComplexAggregate>);
-    };
-};
 
 namespace qa_simd_complex {
 

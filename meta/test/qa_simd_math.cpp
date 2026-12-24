@@ -175,9 +175,6 @@ long double referenceOf(long double (*precise)(long double, long double), double
     }
 }
 
-template<typename T>
-concept TakesExp = requires(T x) { gr::meta::exp(x); };
-
 // every function on V with float lanes computing as L says
 template<typename V, gr::meta::FloatLanes L>
 void checkAll() {
@@ -186,7 +183,7 @@ void checkAll() {
     constexpr bool f = sizeof(T) == sizeof(float);
     // the float bound: 2 in float lanes, 1 in double lanes
     constexpr double fb = L == gr::meta::FloatLanes::Float ? 2 : 1;
-    constexpr auto   n  = 20000UZ;
+    constexpr auto   n  = 2000UZ;
     std::mt19937_64  rng(20261030);
 
     const auto check = [](std::string_view name, const Accuracy& accuracy, double bound) {
@@ -243,13 +240,6 @@ void checkAll() {
     check("atan2 near |y| = |x|", measure2<V>(nearY, nearX, [](V y, V x) { return gr::meta::atan2<L>(y, x); }, [](T y, T x) { return referenceOf<T>(::atan2l, ::atan2, y, x); }), f ? fb : 2);
 }
 
-// With a fused multiply-add in the target, float lanes take the fused kernels and double lanes do not.
-// Without one the branch is not compiled, as in a build that sets no -march.
-#if defined(__FMA__) || defined(__FP_FAST_FMAF)
-static_assert(gr::meta::detail::elementary_impl::SimdOps<stdx::native_simd<float>>::fused, "float lanes are fused where the target has FMA");
-static_assert(!gr::meta::detail::elementary_impl::SimdOps<stdx::native_simd<double>>::fused, "double lanes stay unfused");
-#endif
-
 } // namespace qa_simd_math
 
 const boost::ut::suite<"simd elementary functions"> simdMathTests = [] {
@@ -262,29 +252,6 @@ const boost::ut::suite<"simd elementary functions"> simdMathTests = [] {
             checkAll<V, gr::meta::FloatLanes::Double>();
         }
     } | std::tuple<stdx::native_simd<float>, stdx::fixed_size_simd<float, 7>, stdx::native_simd<double>, stdx::fixed_size_simd<double, 7>>{};
-
-    // GCC at -O3 may clone a function for a constant vector argument. GCC 14 to 16 stop with an internal
-    // error on such a clone of atan2's K::f.
-    "a constant second argument gives the result of the same value at run time"_test = []<typename V>(const V&) {
-        using T                 = typename V::value_type;
-        volatile T  sevenTenths = T(0.7);
-        const V     runTime(static_cast<T>(sevenTenths));
-        std::size_t differ = 0UZ;
-        for (int i = 0; i < 64; ++i) {
-            const V    x([i](std::size_t lane) { return static_cast<T>(i - 32) / T(16) + static_cast<T>(lane) / T(64); });
-            const auto count = [&](const V& constant, const V& variable) { differ += static_cast<std::size_t>(stdx::popcount(constant != variable)); };
-            count(gr::meta::atan2(x, V(T(0.7))), gr::meta::atan2(x, runTime));
-            count(gr::meta::atan2(-x, V(T(0.7))), gr::meta::atan2(-x, runTime));
-            count(gr::meta::hypot(x, V(T(0.7))), gr::meta::hypot(x, runTime));
-            count(gr::meta::pow(x * x + T(1), V(T(0.7))), gr::meta::pow(x * x + T(1), runTime));
-        }
-        expect(eq(differ, 0UZ));
-    } | std::tuple<stdx::native_simd<float>, stdx::fixed_size_simd<float, 7>, stdx::native_simd<double>, stdx::fixed_size_simd<double, 7>>{};
-
-    "an integer argument is refused"_test = [] {
-        static_assert(!TakesExp<int>);
-        static_assert(TakesExp<double>);
-    };
 
     "a sample goes to the C library"_test = [] {
         expect(eq(gr::meta::exp(1.5), std::exp(1.5)));

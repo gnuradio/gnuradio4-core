@@ -560,8 +560,6 @@ requires std::is_enum_v<E>
     return result;
 }
 
-[[nodiscard]] constexpr std::string_view reflectionBackendProvider() noexcept { return "std::meta"; }
-
 } // namespace gr::meta
 
 #else // fallback: magic_enum with optional gr::meta::detail::EnumTraits<E> override for hot enums
@@ -630,8 +628,6 @@ requires std::is_enum_v<E>
         return result;
     }
 }
-
-[[nodiscard]] constexpr std::string_view reflectionBackendProvider() noexcept { return "magic_enum"; }
 
 } // namespace gr::meta
 

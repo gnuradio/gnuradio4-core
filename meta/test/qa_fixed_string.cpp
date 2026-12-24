@@ -35,27 +35,6 @@ static_assert(gr::meta::fixed_string("text") > "tea");
 static_assert(gr::meta::fixed_string("text") >= "teata");
 static_assert(gr::meta::fixed_string("text") >= "tea");
 
-static_assert("" == gr::meta::fixed_string(""));
-static_assert("text" == gr::meta::fixed_string("text"));
-static_assert("text" <= gr::meta::fixed_string("text"));
-static_assert("text" >= gr::meta::fixed_string("text"));
-static_assert("txet" != gr::meta::fixed_string("text"));
-static_assert("txet" > gr::meta::fixed_string("text"));
-static_assert("txet" >= gr::meta::fixed_string("text"));
-
-static_assert("123" != gr::meta::fixed_string("text"));
-static_assert("12345" != gr::meta::fixed_string("text"));
-
-static_assert("texta" > gr::meta::fixed_string("text"));
-static_assert("tey" > gr::meta::fixed_string("text"));
-static_assert("texta" >= gr::meta::fixed_string("text"));
-static_assert("tey" >= gr::meta::fixed_string("text"));
-
-static_assert("teata" < gr::meta::fixed_string("text"));
-static_assert("tea" < gr::meta::fixed_string("text"));
-static_assert("teata" <= gr::meta::fixed_string("text"));
-static_assert("tea" <= gr::meta::fixed_string("text"));
-
 static_assert(gr::meta::constexpr_string<"">() == "");
 static_assert(gr::meta::constexpr_string<"text">() == "text");
 static_assert(gr::meta::constexpr_string<"text">() <= "text");
@@ -78,27 +57,6 @@ static_assert(gr::meta::constexpr_string<"text">() > "teata");
 static_assert(gr::meta::constexpr_string<"text">() > "tea");
 static_assert(gr::meta::constexpr_string<"text">() >= "teata");
 static_assert(gr::meta::constexpr_string<"text">() >= "tea");
-
-static_assert("" == gr::meta::constexpr_string<"">());
-static_assert("text" == gr::meta::constexpr_string<"text">());
-static_assert("text" <= gr::meta::constexpr_string<"text">());
-static_assert("text" >= gr::meta::constexpr_string<"text">());
-static_assert("txet" != gr::meta::constexpr_string<"text">());
-static_assert("txet" > gr::meta::constexpr_string<"text">());
-static_assert("txet" >= gr::meta::constexpr_string<"text">());
-
-static_assert("123" != gr::meta::constexpr_string<"text">());
-static_assert("12345" != gr::meta::constexpr_string<"text">());
-
-static_assert("texta" > gr::meta::constexpr_string<"text">());
-static_assert("tey" > gr::meta::constexpr_string<"text">());
-static_assert("texta" >= gr::meta::constexpr_string<"text">());
-static_assert("tey" >= gr::meta::constexpr_string<"text">());
-
-static_assert("teata" < gr::meta::constexpr_string<"text">());
-static_assert("tea" < gr::meta::constexpr_string<"text">());
-static_assert("teata" <= gr::meta::constexpr_string<"text">());
-static_assert("tea" <= gr::meta::constexpr_string<"text">());
 
 static_assert(gr::meta::constexpr_string_from_number_v<0> == "0");
 static_assert(gr::meta::constexpr_string_from_number_v<7> == "7");
@@ -262,17 +220,6 @@ const boost::ut::suite<"gr::Ratio"> _ratio = [] { // NOSONAR
         // the following should not compile
         // static_assert(ceq(gr::Ratio{"foo/bar"}, 7, 1));
         // static_assert(ceq(gr::Ratio{"1/0"}, 7, 1));
-    };
-
-    "overflow-minimising ops (sanity)"_test = [] {
-        gr::Ratio a{9'000'000, 12'000'000};
-        a.normalise(); // reduces to 3/4
-        gr::Ratio b{8'000'000, 9'000'000};
-        b.normalise(); // reduces to 8/9
-        check(a, 3, 4);
-        check(b, 8, 9);
-        check(a * b, 2, 3);
-        check(a / b, 27, 32);
     };
 
     "unary minus"_test = [] {

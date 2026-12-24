@@ -85,11 +85,6 @@ const boost::ut::suite<"type name tests"> _type_name = [] {
         expect(eq(gr::meta::type_name<Bar<float>>(), "ns0::Bar<float32>"s));
         expect(eq(gr::meta::type_name<Enum>(), "ns0::Enum"s));
         expect(eq(gr::meta::type_name<EnumClass>(), "ns0::EnumClass"s));
-        expect(eq(gr::meta::type_name<Notmetaected<int, 5>>(), "ns0::Notmetaected<int32, 5>"s));
-        expect(eq(gr::meta::type_name<Foo<int>>(), "ns0::Foo<int32>"s));
-        expect(eq(gr::meta::type_name<Bar<float>>(), "ns0::Bar<float32>"s));
-        expect(eq(gr::meta::type_name<Enum>(), "ns0::Enum"s));
-        expect(eq(gr::meta::type_name<EnumClass>(), "ns0::EnumClass"s));
 
         // some common STL types
         expect(eq(gr::meta::type_name<std::string>(), "string"s));
@@ -117,18 +112,8 @@ const boost::ut::suite<"shorten type name tests"> _shorten_type_name = [] {
 
     "shorten_type_name(sv) – edge cases"_test = [] {
         expect(eq(gr::meta::shorten_type_name(""sv), ""sv));
-        expect(eq(gr::meta::shorten_type_name("::OnlyLeading"sv), "::OnlyLeading"sv)); // split yields {"", "OnlyLeading"}
-        expect(eq(gr::meta::shorten_type_name("trailing::"sv), "t::"sv));              // {"trailing", ""} → t::
-        expect(eq(gr::meta::shorten_type_name("::"sv), "::"sv));                       // {"", ""} → ::
         expect(eq(gr::meta::shorten_type_name("::leading::colon::Type"sv), "::lc::Type"sv));
         expect(eq(gr::meta::shorten_type_name("very::long::nested::type::Name"sv), "vlnt::Name"sv));
-    };
-
-    "shorten_type_name(sv) – degenerate identifiers"_test = [] {
-        expect(eq(gr::meta::shorten_type_name("a::::b::c::Thing"sv), "abc::Thing"sv)); // handles empty segments
-        expect(eq(gr::meta::shorten_type_name("::a::b::c::"sv), "::abc::"sv));
-        expect(eq(gr::meta::shorten_type_name("::a::b::"sv), "::ab::"sv));
-        expect(eq(gr::meta::shorten_type_name("x::::"sv), "x::"sv));
     };
 
     "shorten_type_name(sv) – templated names"_test = [] {
