@@ -276,7 +276,7 @@ const boost::ut::suite<"block diagnostics"> _blockDiagnostics = [] {
 
         const auto  deadline = std::chrono::steady_clock::now() + kReportDeadline;
         std::string reported;
-        while (reported.empty() && std::chrono::steady_clock::now() < deadline) {
+        while (!reported.contains('\n') && std::chrono::steady_clock::now() < deadline) { // stderr may write a line in pieces
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
             reported = capture.text();
         }
@@ -311,7 +311,7 @@ const boost::ut::suite<"block diagnostics"> _blockDiagnostics = [] {
 
         const auto  deadline = std::chrono::steady_clock::now() + kReportDeadline;
         std::string reported;
-        while (reported.empty() && std::chrono::steady_clock::now() < deadline) {
+        while (!reported.contains('\n') && std::chrono::steady_clock::now() < deadline) { // stderr may write a line in pieces
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
             reported = capture.text();
         }
