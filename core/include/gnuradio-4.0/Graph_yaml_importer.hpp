@@ -416,7 +416,10 @@ inline LoadedBlocks loadGraphFromMap(PluginLoader& loader, gr::Graph& resultGrap
             if (map == nullptr) {
                 throw gr::exception(std::format("meta_information for '{}' must be a map", blockName));
             }
-            currentBlock->metaInformation() = *map;
+            auto& blockMetadata = currentBlock->metaInformation();
+            for (const auto& [key, value] : *map) {
+                blockMetadata.insert_or_assign(key, value);
+            }
         }
 
         if (!deferred.empty() && !currentBlock->typeDeclarations().contains("ui_constraints::type")) {

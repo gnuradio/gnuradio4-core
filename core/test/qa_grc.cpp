@@ -344,6 +344,8 @@ blocks:
   - id: SUBGRAPH
     parameters:
       name: gain_recipe
+    meta_information:
+      role: demod
     exported_parameters:
       - name: gain_factor
         type: float32
@@ -870,6 +872,36 @@ connections:
         const auto gain = composite->graph()->blocks().front()->get<float>("gain");
         expect(gain.has_value());
         expect(eq(gain.value_or(float{}), 3.5f)) << "the supplied parameter did not reach the interior setting";
+    };
+
+    "graph entries extend and override recipe root metadata"_test = [] {
+        const RecipeAssetRoot assets;
+        auto                  loader = recipeLoader({assets.path.string()});
+        const auto            loaded = gr::loadGrc(loader, R"yaml(blocks:
+  - id: qa::GainRecipe
+    parameters:
+      name: inherited
+      gain_factor: !!float32 1.0
+    meta_information:
+      note: mine
+  - id: qa::GainRecipe
+    parameters:
+      name: overridden
+      gain_factor: !!float32 1.0
+    meta_information:
+      note: mine
+      role: monitor
+)yaml");
+        expect(fatal(eq(loaded->blocks().size(), 2UZ)));
+        const auto checkMetadata = [](const BlockModel& block, std::string_view expectedRole) {
+            const auto& meta = block.metaInformation();
+            const auto  role = meta.find("role");
+            const auto  note = meta.find("note");
+            expect(role != meta.end() && role->second == pmt::Value(std::string(expectedRole))) << block.name();
+            expect(note != meta.end() && note->second == pmt::Value(std::string("mine"))) << block.name();
+        };
+        checkMetadata(*loaded->blocks()[0], "demod");
+        checkMetadata(*loaded->blocks()[1], "monitor");
     };
 
     "a recipe's parameter record round-trips through a saved graph"_test = [] {
