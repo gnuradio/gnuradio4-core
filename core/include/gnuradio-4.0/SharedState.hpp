@@ -21,7 +21,8 @@ class double_mapped_memory_resource;
 
 namespace gr::message {
 
-// messages dropped because the destination ring was full -- process-global diagnostic counter
+// messages dropped because the destination ring was full, or left unread at an input that disconnect() released --
+// process-global diagnostic counter
 GNURADIO_EXPORT std::atomic<std::size_t>& droppedMessageCount() noexcept;
 
 } // namespace gr::message

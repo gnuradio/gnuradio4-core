@@ -1915,6 +1915,35 @@ const boost::ut::suite<"graph editing"> graphEditTests = [] {
         expect(!flow.removeEdgeBySourcePort(source.unique_name, "out", sinkA.unique_name, "in").has_value()) << "removing an absent edge reported success";
     };
 
+    "removing one edge of a fan-out drops the samples queued at its input, and the sibling processes its own once"_test = [] {
+        using enum gr::lifecycle::State;
+        constexpr std::size_t kQueued = 100UZ;
+
+        gr::Graph flow;
+        auto&     source  = flow.emplaceBlock<qa_edit::Source>();
+        auto&     removed = flow.emplaceBlock<qa_edit::Sink>();
+        auto&     kept    = flow.emplaceBlock<qa_edit::Sink>();
+        expect(flow.connect<"out", "in">(source, removed).has_value());
+        expect(flow.connect<"out", "in">(source, kept).has_value());
+        expect(fatal(flow.connectPendingEdges()));
+        {
+            auto written = source.out.streamWriter().reserve<gr::SpanReleasePolicy::ProcessAll>(kQueued);
+            std::ranges::fill(written, 1.0f);
+        }
+        expect(fatal(eq(removed.in.streamReader().available(), kQueued)));
+
+        expect(fatal(flow.removeEdgeBySourcePort(source.unique_name, "out", removed.unique_name, "in").has_value()));
+        for (const auto& sink : {qa_edit::blockModel(flow, removed.unique_name), qa_edit::blockModel(flow, kept.unique_name)}) {
+            expect(sink->changeStateTo(INITIALISED).has_value());
+            expect(sink->changeStateTo(RUNNING).has_value());
+            for (std::size_t call = 0UZ; call < 3UZ; ++call) {
+                std::ignore = sink->work(std::numeric_limits<std::size_t>::max());
+            }
+        }
+        expect(eq(removed._nReceived, 0UZ)) << "the sink processed samples of the removed edge";
+        expect(eq(kept._nReceived, kQueued)) << "the kept sibling did not process each queued sample once";
+    };
+
     "an edge removed before a first run carries nothing when the graph runs"_test = [] {
         gr::Graph flow;
         auto&     source  = flow.emplaceBlock<qa_edit::FiniteSource>();
@@ -2109,10 +2138,12 @@ const boost::ut::suite<"graph editing"> graphEditTests = [] {
         expect(fatal(eq(flow.edges().size(), 3UZ)));
         expect(fatal(eq(first.eventsOut.nReaders(), 1UZ))) << "the shared message input reads the source connected last";
 
-        const auto nRemoved = flow.removeEdgeBySourcePort(first.unique_name, "eventsOut", removed.unique_name, "eventsIn");
+        const std::size_t nDropped = gr::message::droppedMessageCount().load();
+        const auto        nRemoved = flow.removeEdgeBySourcePort(first.unique_name, "eventsOut", removed.unique_name, "eventsIn");
         expect(fatal(nRemoved.has_value())) << "the removal was refused: " << (nRemoved.has_value() ? std::string{} : nRemoved.error().message);
         expect(eq(*nRemoved, 1UZ));
         expect(!removed.eventsIn.isConnected()) << "the removed message edge still reads its source";
+        expect(eq(gr::message::droppedMessageCount().load() - nDropped, 1UZ)) << "the unread message of the removed edge is not counted as dropped";
     };
 
     "the RemoveEdge message removes an edge of a graph before its first run"_test = [] {

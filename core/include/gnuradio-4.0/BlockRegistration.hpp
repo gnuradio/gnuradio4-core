@@ -44,8 +44,8 @@
 // The layout of `InternalPortBuffers` and the `DynamicPort` model's entries are part of the plugin ABI: a connection
 // passes the output's writers through the model to the input port.
 // The layout of `CircularBuffer`'s shared state crosses the boundary with the stream ring. The host asks a plugin's
-// port through a virtual call whether that ring is host-accessible.
-#define GR_PLUGIN_CURRENT_ABI_VERSION 18
+// port through virtual calls whether that ring is host-accessible and for the identity that tells one ring from another.
+#define GR_PLUGIN_CURRENT_ABI_VERSION 19
 
 namespace gr {
 

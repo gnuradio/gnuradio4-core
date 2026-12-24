@@ -7,7 +7,9 @@
 #include <atomic>
 #include <chrono>
 #include <complex>
+#include <cstddef>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <set>
@@ -317,6 +319,8 @@ struct InternalPortBuffers {
     void*               tagHandler;
     detail::RuntimeType streamHandlerType{}; // type of the writer behind streamHandler
     detail::RuntimeType tagHandlerType{};    // type of the writer behind tagHandler
+
+    std::shared_ptr<const void> ringIdentity{}; // the output's, for as long as it keeps its ring; each connected input holds it
 };
 
 /**
@@ -858,6 +862,7 @@ private:
     mutable std::optional<TagIoType> _tagIoHandler;
     mutable std::atomic<bool>        _hasRings{false};
     mutable std::mutex               _ringsMutex;
+    std::shared_ptr<const void>      _ringIdentity; // made at an output's first connection, held by the inputs connected to its ring
 
     [[nodiscard]] bool hasRings() const noexcept { return _hasRings.load(std::memory_order_acquire); }
 
@@ -928,7 +933,7 @@ private:
 public:
     constexpr Port() noexcept = default;
     explicit Port(std::int16_t priority_, std::size_t min_samples_ = 0UZ, std::size_t max_samples_ = SIZE_MAX) noexcept : priority{priority_}, min_samples(min_samples_), max_samples(max_samples_) {}
-    constexpr Port(Port&& other) noexcept : priority{other.priority}, min_samples(other.min_samples), max_samples(other.max_samples), metaInfo(std::move(other.metaInfo)), _ioHandler(std::move(other._ioHandler)), _tagIoHandler(std::move(other._tagIoHandler)), _hasRings(other.hasRings()) {}
+    constexpr Port(Port&& other) noexcept : priority{other.priority}, min_samples(other.min_samples), max_samples(other.max_samples), metaInfo(std::move(other.metaInfo)), _ioHandler(std::move(other._ioHandler)), _tagIoHandler(std::move(other._tagIoHandler)), _hasRings(other.hasRings()), _ringIdentity(std::move(other._ringIdentity)) {}
     Port(const Port&)                                = delete;
     auto            operator=(const Port&)           = delete;
     constexpr Port& operator=(Port&& other) noexcept = delete;
@@ -946,7 +951,14 @@ public:
     [[nodiscard]] InternalPortBuffers writerHandlerInternal() noexcept
     requires(kIsOutput)
     {
-        return {static_cast<void*>(std::addressof(ioHandler())), static_cast<void*>(std::addressof(tagIoHandler())), detail::runtimeTypeOf<WriterType>(), detail::runtimeTypeOf<TagWriterType>()};
+        void* streamHandler = std::addressof(ioHandler());
+        void* tagHandler    = std::addressof(tagIoHandler());
+
+        std::lock_guard lock(_ringsMutex);
+        if (_ringIdentity == nullptr) {
+            _ringIdentity = std::make_shared<const std::byte>();
+        }
+        return {streamHandler, tagHandler, detail::runtimeTypeOf<WriterType>(), detail::runtimeTypeOf<TagWriterType>(), _ringIdentity};
     }
 
     [[nodiscard]] std::expected<void, Error> updateReaderInternal(InternalPortBuffers buffer_writer_handler_other)
@@ -962,7 +974,7 @@ public:
         }
         auto typed_buffer_writer     = static_cast<WriterType*>(buffer_writer_handler_other.streamHandler);
         auto typed_tag_buffer_writer = static_cast<TagWriterType*>(buffer_writer_handler_other.tagHandler);
-        setBuffer(typed_buffer_writer->buffer(), typed_tag_buffer_writer->buffer());
+        setBuffer(typed_buffer_writer->buffer(), typed_tag_buffer_writer->buffer(), std::move(buffer_writer_handler_other.ringIdentity));
         return {};
     }
 
@@ -1020,6 +1032,13 @@ public:
         } else {
             return true;
         }
+    }
+
+    /// the same for an output and every input that connect() put on its ring, whatever the buffer type; nullptr for a port
+    /// that connect() has not connected since it got its ring, or that has no ring
+    [[nodiscard]] std::shared_ptr<const void> ringIdentity() const noexcept {
+        std::lock_guard lock(_ringsMutex);
+        return _ringIdentity;
     }
 
     [[nodiscard]] std::any defaultValue() const noexcept { return default_value; }
@@ -1081,8 +1100,9 @@ public:
         return port_buffers{ioHandler().buffer(), tagIoHandler().buffer()};
     }
 
-    void setBuffer(gr::BufferLike auto streamBuffer, gr::BufferLike auto tagBuffer) noexcept {
+    void setBuffer(gr::BufferLike auto streamBuffer, gr::BufferLike auto tagBuffer, std::shared_ptr<const void> ringIdentity = {}) noexcept {
         std::lock_guard lock(_ringsMutex);
+        _ringIdentity = std::move(ringIdentity);
         if constexpr (kIsInput) {
             countUnreadTagsAsDropped();
             _ioHandler    = streamBuffer.new_reader();
@@ -1167,10 +1187,14 @@ public:
         std::lock_guard lock(_ringsMutex);
         if constexpr (kIsInput) {
             countUnreadTagsAsDropped();
+            if constexpr (kPortType == PortType::MESSAGE) { // the messages this input had not read are lost with its reader
+                gr::message::droppedMessageCount().fetch_add(_ioHandler->available(), std::memory_order_relaxed);
+            }
         }
         _hasRings.store(false, std::memory_order_relaxed);
         _ioHandler.reset();
         _tagIoHandler.reset();
+        _ringIdentity.reset();
         return {};
     }
 
@@ -1377,11 +1401,12 @@ private:
     // that its rings are built. The type is the pair of handler types. A null type means that the port offers no
     // handlers to exchange.
     struct Handlers {
-        void*               stream   = nullptr;
-        void*               tags     = nullptr;
-        std::atomic<bool>*  hasRings = nullptr;
-        detail::RuntimeType type{};
-        bool                spansInUse                = false; // a span of either handler is outstanding
+        void*                        stream       = nullptr;
+        void*                        tags         = nullptr;
+        std::atomic<bool>*           hasRings     = nullptr;
+        std::shared_ptr<const void>* ringIdentity = nullptr;
+        detail::RuntimeType          type{};
+        bool                         spansInUse       = false; // a span of either handler is outstanding
         void (*exchange)(Handlers, Handlers) noexcept = nullptr;
     };
 
@@ -1389,8 +1414,9 @@ private:
     // A wrapper compiled without the interface offers no handlers.
     struct GNURADIO_EXPORT HandlerAccess {
         virtual ~HandlerAccess();
-        [[nodiscard]] virtual Handlers handlers() noexcept               = 0;
-        [[nodiscard]] virtual bool     isHostAccessible() const noexcept = 0; // of the ring that the stream handler holds
+        [[nodiscard]] virtual Handlers                    handlers() noexcept               = 0;
+        [[nodiscard]] virtual bool                        isHostAccessible() const noexcept = 0; // of the ring that the stream handler holds
+        [[nodiscard]] virtual std::shared_ptr<const void> ringIdentity() const noexcept     = 0;
     };
 
     [[nodiscard]] Handlers handlers() noexcept {
@@ -1409,10 +1435,11 @@ private:
                 using Tags            = decltype(TPortType::_tagIoHandler);
                 using Pair            = std::pair<Stream, Tags>;
                 const bool spansInUse = _value.hasRings() && (_value._ioHandler->hasOutstandingSpans() || _value._tagIoHandler->hasOutstandingSpans());
-                return {std::addressof(_value._ioHandler), std::addressof(_value._tagIoHandler), std::addressof(_value._hasRings), detail::runtimeTypeOf<Pair>(), spansInUse, //
+                return {std::addressof(_value._ioHandler), std::addressof(_value._tagIoHandler), std::addressof(_value._hasRings), std::addressof(_value._ringIdentity), detail::runtimeTypeOf<Pair>(), spansInUse, //
                     [](Handlers first, Handlers second) noexcept {
                         std::swap(*static_cast<Stream*>(first.stream), *static_cast<Stream*>(second.stream));
                         std::swap(*static_cast<Tags*>(first.tags), *static_cast<Tags*>(second.tags));
+                        first.ringIdentity->swap(*second.ringIdentity);
                         const bool firstHasRings = first.hasRings->load(std::memory_order_acquire);
                         first.hasRings->store(second.hasRings->load(std::memory_order_acquire), std::memory_order_release);
                         second.hasRings->store(firstHasRings, std::memory_order_release);
@@ -1426,6 +1453,14 @@ private:
                 return _value.isHostAccessible();
             } else {
                 return true;
+            }
+        }
+
+        [[nodiscard]] std::shared_ptr<const void> ringIdentity() const noexcept override {
+            if constexpr (requires { _value.ringIdentity(); }) {
+                return _value.ringIdentity();
+            } else {
+                return nullptr;
             }
         }
 
@@ -1596,6 +1631,17 @@ public:
     [[nodiscard]] std::size_t nReaders() const { return _accessor->nReaders(); }
     [[nodiscard]] std::size_t nWriters() const { return _accessor->nWriters(); }
     [[nodiscard]] std::size_t bufferSize() const { return _accessor->bufferSize(); }
+
+    /// true when connect() put this input on the ring that the given output writes; an input wired through setBuffer() has
+    /// no identity and gives false
+    [[nodiscard]] bool readsFrom(const DynamicPort& output) const noexcept {
+        const auto identityOf = [](const DynamicPort& port) {
+            const auto* access = dynamic_cast<const HandlerAccess*>(port._accessor.get());
+            return access != nullptr ? access->ringIdentity() : nullptr;
+        };
+        const std::shared_ptr<const void> identity = identityOf(*this);
+        return identity != nullptr && identity == identityOf(output);
+    }
 
     /// false when the port's stream ring is in memory that the host may not access
     [[nodiscard]] bool isHostAccessible() const noexcept {
