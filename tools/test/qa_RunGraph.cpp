@@ -716,10 +716,10 @@ const boost::ut::suite<"RunGraph"> runGraphTests = [] {
         expect(!failed.output.contains("first.sample_rate is")) << "the setting is not compared" << failed.output;
     };
 
-    "max_work_items bounds the samples of each block's call, a source's included, on one thread and on several"_test = [] {
+    "max_work_items bounds the samples of each block's call, a source's included, on each of the program's own schedulers"_test = [] {
         constexpr std::size_t kSamples        = 1000UZ;
         constexpr std::size_t kDecimatorChunk = 4UZ; // the decimator's input_chunk_size
-        for (const std::string_view key : {kOwnSchedulers[0], kOwnSchedulers[1]}) {
+        for (const std::string_view key : kOwnSchedulers) {
             for (const std::size_t bound : {1UZ, 7UZ}) {
                 std::vector<std::string> arguments = fixtureRun(assetPath("chunks.yaml"));
                 arguments.insert(arguments.end(), {"--scheduler", std::string(key), "--set", std::format("max_work_items={}", bound), "--set", std::format("source.n_samples={}", kSamples), //
