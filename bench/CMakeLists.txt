@@ -39,7 +39,3 @@ function(add_benchmark BM_NAME)
   append_compiler_flags(${BM_NAME})
   target_link_libraries(${BM_NAME} PRIVATE gnuradio4::gnuradio-options ut gnuradio4::ut-benchmark)
 endfunction()
-
-if(ENABLE_TESTING)
-  add_benchmark(bm_example)
-endif()
