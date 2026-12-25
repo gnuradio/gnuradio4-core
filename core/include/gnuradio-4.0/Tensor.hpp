@@ -240,6 +240,20 @@ struct TensorBase {
     }
     static constexpr std::size_t checked_size(std::span<const std::size_t> ex) { return product(ex); }
 
+    // throws when the number of extents exceeds kMaxRank or differs from the rank in the type. A fully static view stores
+    // no extents and is not checked.
+    static constexpr void checkRank([[maybe_unused]] std::size_t givenRank) {
+        if constexpr (sizeof...(Ex) == 0UZ) {
+            if (givenRank > detail::kMaxRank) {
+                throw std::runtime_error("Tensor: rank too large");
+            }
+        } else if constexpr (!detail::all_static_v<Ex...>) {
+            if (givenRank != sizeof...(Ex)) {
+                throw std::runtime_error("Tensor: rank mismatch");
+            }
+        }
+    }
+
     constexpr void bounds_check(std::span<const std::size_t> indices) const {
         if (indices.size() == 1) {
             if (indices[0] >= size()) {
@@ -316,8 +330,11 @@ struct TensorBase {
             return;
         }
 
-        _metaInfo.rank       = std::ranges::size(newExtents);
-        std::size_t new_size = product(std::span(newExtents.begin(), newExtents.end()));
+        const std::size_t newRank = std::ranges::size(newExtents);
+        checkRank(newRank);
+        const std::size_t new_size = product(std::span(newExtents.begin(), newExtents.end()));
+
+        _metaInfo.rank = newRank;
         std::ranges::copy_n(std::ranges::begin(newExtents), static_cast<std::ptrdiff_t>(_metaInfo.rank), _metaInfo.extents.begin());
         recomputeStrides();
         _data.assign(new_size, value);
@@ -592,14 +609,16 @@ struct TensorBase {
     void reshape(const Range& newExtents)
     requires((sizeof...(Ex) == 0UZ) || ((Ex == std::dynamic_extent) && ...))
     {
+        const std::size_t newRank = std::ranges::size(newExtents);
+        checkRank(newRank);
         const std::size_t newN = product(std::span(newExtents));
         if (newN != size()) {
             throw std::runtime_error("TensorBase::reshape: size mismatch");
         }
         if constexpr (sizeof...(Ex) == 0UZ) {
-            _metaInfo.rank = std::ranges::size(newExtents);
+            _metaInfo.rank = newRank;
         }
-        std::ranges::copy_n(std::ranges::begin(newExtents), static_cast<std::ptrdiff_t>(std::ranges::size(newExtents)), _metaInfo.extents.begin());
+        std::ranges::copy_n(std::ranges::begin(newExtents), static_cast<std::ptrdiff_t>(newRank), _metaInfo.extents.begin());
         recomputeStrides();
     }
 
@@ -1485,6 +1504,10 @@ struct TensorView : TensorBase<T, false, Ex...> {
     // construct from pointer, extents, and strides
     template<typename ExtentRange, typename StrideRange>
     TensorView(T* data, const ExtentRange& extents, const StrideRange& strides) {
+        base_t::checkRank(static_cast<std::size_t>(extents.size()));
+        if (static_cast<std::size_t>(strides.size()) != static_cast<std::size_t>(extents.size())) {
+            throw std::runtime_error("TensorView: number of strides differs from number of extents");
+        }
         if constexpr (sizeof...(Ex) == 0UZ) {
             base_t::_metaInfo.rank = static_cast<std::size_t>(extents.size());
         }
@@ -1498,6 +1521,7 @@ struct TensorView : TensorBase<T, false, Ex...> {
     // construct from pointer and extents (compute default strides)
     template<typename ExtentRange>
     TensorView(T* data, const ExtentRange& extents) {
+        base_t::checkRank(static_cast<std::size_t>(extents.size()));
         if constexpr (sizeof...(Ex) == 0UZ) {
             base_t::_metaInfo.rank = extents.size();
         }
@@ -1511,6 +1535,7 @@ struct TensorView : TensorBase<T, false, Ex...> {
     template<typename U, std::size_t... VEx>
     requires(std::same_as<std::remove_const_t<T>, std::remove_const_t<U>> && !std::is_const_v<U>)
     TensorView(const TensorView<U, VEx...>& other) {
+        base_t::checkRank(other.rank());
         if constexpr (sizeof...(Ex) == 0UZ) {
             base_t::_metaInfo.rank = other.rank();
         }
@@ -1528,6 +1553,7 @@ struct TensorView : TensorBase<T, false, Ex...> {
     template<typename U, std::size_t... TEx>
     requires(std::same_as<std::remove_const_t<T>, std::remove_const_t<U>>)
     explicit TensorView(Tensor<U, TEx...>& tensor) {
+        base_t::checkRank(tensor.rank());
         if constexpr (sizeof...(Ex) == 0UZ) {
             base_t::_metaInfo.rank = tensor.rank();
         }
@@ -1550,6 +1576,7 @@ struct TensorView : TensorBase<T, false, Ex...> {
     template<typename U, std::size_t... VEx>
     requires(std::is_const_v<T> && std::same_as<std::remove_const_t<T>, std::remove_const_t<U>>)
     TensorView& operator=(TensorView<U, VEx...>& other) {
+        base_t::checkRank(other.rank());
         if constexpr (sizeof...(Ex) == 0UZ) {
             base_t::_metaInfo.rank = other.rank();
         }
