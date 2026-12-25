@@ -1547,6 +1547,142 @@ struct ThreadMarkProbe : gr::Block<ThreadMarkProbe> {
 };
 #endif
 
+constexpr std::string_view kOverlapPoolName = "qa_overlap_cpu";
+
+// the calls of an interpolator and of the sink it feeds, each on a thread of its own
+struct OverlapProbe {
+    std::atomic<bool>        sinkInCall{false};   // the sink holds a call
+    std::atomic<bool>        writerInCall{false}; // the interpolator wrote during such a call
+    std::atomic<std::size_t> nRead{0UZ};          // the samples of the sink's finished calls
+};
+
+struct OverlapSource : gr::Block<OverlapSource> {
+    gr::PortOut<float> out;
+
+    GR_MAKE_REFLECTABLE(OverlapSource, out);
+
+    std::size_t _nLeft = 1UZ << 17U;
+
+    gr::work::Status processBulk(gr::OutputSpanLike auto& outSpan) {
+        const std::size_t nPublish = std::min(outSpan.size(), _nLeft);
+        std::ranges::fill_n(outSpan.begin(), static_cast<std::ptrdiff_t>(nPublish), 1.0f);
+        outSpan.publish(nPublish);
+        _nLeft -= nPublish;
+        return _nLeft == 0UZ ? gr::work::Status::DONE : gr::work::Status::OK;
+    }
+};
+
+// repeats each sample four times. It writes when the sink has read everything or holds a call.
+struct OverlapInterpolator : gr::Block<OverlapInterpolator, gr::Resampling<1U, 4U, true>> {
+    gr::PortIn<float>  in;
+    gr::PortOut<float> out;
+
+    GR_MAKE_REFLECTABLE(OverlapInterpolator, in, out);
+
+    OverlapProbe* _probe    = nullptr;
+    std::size_t   _nWritten = 0UZ;
+
+    gr::work::Status processBulk(gr::InputSpanLike auto& inSpan, gr::OutputSpanLike auto& outSpan) {
+        const bool sinkInCall = _probe->sinkInCall.load(std::memory_order_acquire);
+        if (!sinkInCall && _nWritten > _probe->nRead.load(std::memory_order_acquire)) {
+            std::ignore = inSpan.consume(0UZ);
+            outSpan.publish(0UZ);
+            return gr::work::Status::INSUFFICIENT_OUTPUT_ITEMS;
+        }
+        for (std::size_t i = 0UZ; i < outSpan.size(); ++i) {
+            outSpan[i] = inSpan[i / 4UZ];
+        }
+        std::ignore = inSpan.consume(inSpan.size());
+        outSpan.publish(outSpan.size());
+        _nWritten += outSpan.size();
+        if (sinkInCall) {
+            _probe->writerInCall.store(true, std::memory_order_release);
+        }
+        return gr::work::Status::OK;
+    }
+};
+
+// Holds a call until the interpolator writes. The bound ends the call when the interpolator has no room. The scheduler
+// can call a block that waited without a limit, and one such write fills the ring. The sink therefore holds up to three
+// calls.
+struct OverlapSink : gr::Block<OverlapSink> {
+    gr::PortIn<float> in;
+
+    GR_MAKE_REFLECTABLE(OverlapSink, in);
+
+    OverlapProbe* _probe      = nullptr;
+    std::size_t   _nHeld      = 0UZ;
+    bool          _overlapped = false;
+
+    gr::work::Status processBulk(std::span<const float> inSpan) {
+        if (!_overlapped && _nHeld < 3UZ) {
+            ++_nHeld;
+            _probe->sinkInCall.store(true, std::memory_order_release);
+            _overlapped = awaitCondition([this] { return _probe->writerInCall.load(std::memory_order_acquire); });
+            _probe->sinkInCall.store(false, std::memory_order_release);
+        }
+        _probe->nRead.fetch_add(inSpan.size(), std::memory_order_acq_rel);
+        return gr::work::Status::OK;
+    }
+};
+
+// takes 20000 samples a call and waits for them. Neither its ports nor its chunk size state that need.
+struct BatchSink : gr::Block<BatchSink> {
+    static constexpr std::size_t kBatch = 20000UZ;
+
+    gr::PortIn<float> in;
+
+    GR_MAKE_REFLECTABLE(BatchSink, in);
+
+    std::size_t _nReceived = 0UZ;
+
+    gr::work::Status processBulk(gr::InputSpanLike auto& inSpan) {
+        if (inSpan.size() < kBatch) {
+            std::ignore = inSpan.consume(0UZ);
+            return gr::work::Status::INSUFFICIENT_INPUT_ITEMS;
+        }
+        std::ignore = inSpan.consume(kBatch);
+        _nReceived += kBatch;
+        return gr::work::Status::OK;
+    }
+};
+
+// passes its samples on in the batches that it gets
+struct BatchCopy : gr::Block<BatchCopy> {
+    gr::PortIn<float>  in;
+    gr::PortOut<float> out;
+
+    GR_MAKE_REFLECTABLE(BatchCopy, in, out);
+
+    [[nodiscard]] constexpr float processOne(float sample) const noexcept { return sample; }
+};
+
+struct MinimumSink : gr::Block<MinimumSink> {
+    gr::PortIn<float, gr::RequiredSamples<4096UZ>> in;
+
+    GR_MAKE_REFLECTABLE(MinimumSink, in);
+
+    std::size_t _nReceived = 0UZ;
+
+    void processOne(float) { ++_nReceived; }
+};
+
+// a decimator by two whose output states a minimum
+struct MinimumDecimator : gr::Block<MinimumDecimator, gr::Resampling<2U, 1U, true>> {
+    gr::PortIn<float>                                in;
+    gr::PortOut<float, gr::RequiredSamples<20000UZ>> out;
+
+    GR_MAKE_REFLECTABLE(MinimumDecimator, in, out);
+
+    std::size_t _largestCall = 0UZ;
+
+    gr::work::Status processBulk(std::span<const float> inSpan, std::span<float> outSpan) {
+        _largestCall = std::max(_largestCall, inSpan.size());
+        std::ranges::fill(outSpan, 1.0f);
+        return gr::work::Status::OK;
+    }
+};
+
 } // namespace qa_sched
 
 const boost::ut::suite<"scheduler pause lifecycle"> schedulerLifecycleTests = [] {
@@ -2769,6 +2905,85 @@ const boost::ut::suite<"stop requested before RUNNING"> preRunningStopTests = []
         expect(eq(source._nEmitted, qa_sched::kSamplesBeforeTerminal)) << "runAndWait() returned without running the graph";
         expect(eq(sink._nReceived, qa_sched::kSamplesBeforeTerminal)) << "the sink did not receive the second run's samples";
         qa_sched::gSourceGate.store(false, std::memory_order_release);
+    };
+};
+
+const boost::ut::suite<"blocks on different threads"> overlapTests = [] {
+    using namespace boost::ut;
+
+    // the interpolator's part of its output ring counts in output samples: a quarter of the ring is a sixteenth of it
+    // in input samples
+    "an interpolator writes while the block that reads it on another thread is in a call"_test = [] {
+        auto                   pool = qa_sched::fixedPool(qa_sched::kOverlapPoolName, 3U);
+        qa_sched::OverlapProbe probe;
+
+        gr::Graph flow;
+        auto&     source       = flow.emplaceBlock<qa_sched::OverlapSource>();
+        auto&     interpolator = flow.emplaceBlock<qa_sched::OverlapInterpolator>();
+        auto&     sink         = flow.emplaceBlock<qa_sched::OverlapSink>();
+        interpolator._probe    = &probe;
+        sink._probe            = &probe;
+        expect(flow.connect<"out", "in">(source, interpolator).has_value());
+        expect(flow.connect<"out", "in">(interpolator, sink).has_value());
+
+        qa_sched::TestScheduler scheduler({{"poolName", std::string(qa_sched::kOverlapPoolName)}});
+        expect(scheduler.exchange(std::move(flow)).has_value());
+        expect(scheduler.runAndWait().has_value());
+        expect(sink._overlapped) << "the interpolator found no room while the sink was in its call";
+    };
+
+    "a block that waits for more samples than its limit receives every sample"_test = [] {
+        constexpr std::size_t kSamples = 2UZ * qa_sched::BatchSink::kBatch;
+        auto                  pool     = qa_sched::fixedPool(qa_sched::kOverlapPoolName, 2U);
+
+        gr::Graph flow;
+        auto&     source = flow.emplaceBlock<qa_sched::OverlapSource>();
+        auto&     sink   = flow.emplaceBlock<qa_sched::BatchSink>();
+        source._nLeft    = kSamples;
+        expect(flow.connect<"out", "in">(source, sink).has_value());
+
+        qa_sched::TestScheduler scheduler({{"poolName", std::string(qa_sched::kOverlapPoolName)}});
+        expect(scheduler.exchange(std::move(flow)).has_value());
+        expect(scheduler.runAndWait().has_value());
+        expect(eq(sink._nReceived, kSamples));
+    };
+
+    // the ring holds the whole stream, and a quarter of the ring would leave a rest of 2616 samples
+    "a block that feeds a stated minimum passes a last batch on whole"_test = [] {
+        constexpr std::size_t kSamples = 19000UZ;
+        auto                  pool     = qa_sched::fixedPool(qa_sched::kOverlapPoolName, 2U);
+
+        gr::Graph flow;
+        auto&     source = flow.emplaceBlock<qa_sched::OverlapSource>();
+        auto&     copy   = flow.emplaceBlock<qa_sched::BatchCopy>();
+        auto&     sink   = flow.emplaceBlock<qa_sched::MinimumSink>();
+        source._nLeft    = kSamples;
+        expect(flow.connect<"out", "in">(source, copy).has_value());
+        expect(flow.connect<"out", "in">(copy, sink).has_value());
+
+        qa_sched::TestScheduler scheduler({{"poolName", std::string(qa_sched::kOverlapPoolName)}});
+        expect(scheduler.exchange(std::move(flow)).has_value());
+        expect(scheduler.runAndWait().has_value());
+        expect(eq(sink._nReceived, kSamples));
+    };
+
+    "a block that states a minimum keeps to max_work_items"_test = [] {
+        constexpr std::size_t kMaxWork = 45000UZ; // 20000 outputs need 40000 inputs
+        auto                  pool     = qa_sched::fixedPool(qa_sched::kOverlapPoolName, 3U);
+
+        gr::Graph flow;
+        auto&     source    = flow.emplaceBlock<qa_sched::OverlapSource>();
+        auto&     decimator = flow.emplaceBlock<qa_sched::MinimumDecimator>();
+        auto&     sink      = flow.emplaceBlock<qa_sched::CountingSink>();
+        source._nLeft       = 1UZ << 20U;
+        expect(flow.connect<"out", "in">(source, decimator).has_value());
+        expect(flow.connect<"out", "in">(decimator, sink).has_value());
+
+        qa_sched::TestScheduler scheduler({{"poolName", std::string(qa_sched::kOverlapPoolName)}, {"max_work_items", std::uint64_t{kMaxWork}}});
+        expect(scheduler.exchange(std::move(flow)).has_value());
+        expect(scheduler.runAndWait().has_value());
+        expect(gt(decimator._largestCall, 0UZ));
+        expect(le(decimator._largestCall, kMaxWork));
     };
 };
 
