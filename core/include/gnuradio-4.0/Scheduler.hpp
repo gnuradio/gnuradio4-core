@@ -542,6 +542,160 @@ protected:
         return std::min(std::max(nThreads - nBusy, 1UZ), std::max(nBlocks, 1UZ));
     }
 
+    // The number of calls that fill a ring between two threads. A call that takes a whole ring leaves the block on the
+    // other thread without room or samples until the call ends, and the two blocks take turns.
+    static constexpr std::size_t kCallsPerRing = 4UZ;
+
+    // Each time a block has made this many calls in a row without work, it is called again without its limit. A block can
+    // wait for more samples or more room than the limit allows. At this count an idle block gets few extra calls.
+    static constexpr std::size_t kEmptyCallsPerRepeat = 16UZ;
+
+    struct CallLimit {
+        std::size_t nSamples    = 0UZ;   // the argument of work() in input samples, 0 for a block without a limit
+        std::size_t nEmptyCalls = 0UZ;   // the calls in a row that did no work
+        bool        needsMore   = false; // a call without the limit did work, and no call with the limit did since
+    };
+
+    // the argument of work() that limits a block's call, in input samples, by the block's unique name. A min_samples that
+    // a block raises above it during the run still moves whole. Each start sets the entries before it dispatches the workers.
+    std::map<std::string, std::size_t, std::less<>> _callLimits;
+
+    // Limits each block that shares a ring with a block on another thread to a part of the smallest such ring. The job
+    // lists tell the threads apart. These have no limit:
+    //  - a block whose rings all stay inside one job list
+    //  - a block whose chunk exceeds its part of the ring
+    //  - a block with a port whose min_samples exceeds one chunk when the run starts, and every block connected to it
+    //    through stream edges. The split of a last batch could leave fewer samples than that, and the end of the stream
+    //    drops them.
+    //  - every block connected to a sub-scheduler through stream edges, and every block inside one. Neither side sees a
+    //    minimum on the other.
+    //  - an asynchronous port, whose samples the argument of work() does not count
+    //  - a block added during the run. An edge connected during the run changes no limit. Both count at the next start.
+    void setCallLimits() {
+        _callLimits.clear();
+        if (settings::detail::settingsOf(*this).schedulerLink() != nullptr) { // nested in another scheduler
+            return;
+        }
+        std::unordered_map<const BlockModel*, std::size_t> jobListOf;
+        for (std::size_t i = 0UZ; i < _executionOrder->size(); ++i) {
+            for (const std::shared_ptr<BlockModel>& block : (*_executionOrder)[i]) {
+                jobListOf.emplace(block.get(), i);
+            }
+        }
+
+        struct Stream {
+            std::shared_ptr<BlockModel> writer;
+            std::shared_ptr<BlockModel> reader;
+            DynamicPort*                output;
+            DynamicPort*                input;
+            std::size_t                 ringSize;
+        };
+        std::vector<Stream> streams;
+        graph::forEachEdge<TransparentBlockGroup>(
+            *_graph,
+            [&streams](const Edge& edge) {
+                const auto output = edge.sourceBlock()->dynamicOutputPort(edge.sourcePortDefinition());
+                const auto input  = edge.destinationBlock()->dynamicInputPort(edge.destinationPortDefinition());
+                if (edge.edgeType() == PortType::STREAM && output.has_value() && input.has_value()) {
+                    auto [writer, reader] = edgeEndpoints(edge);
+                    streams.push_back({std::move(writer), std::move(reader), *output, *input, edge.bufferSize()});
+                }
+            },
+            Edge::EdgeState::Connected);
+
+        const auto chunksOf = [](const BlockModel& block) {
+            const gr::Ratio ratio = block.resamplingRatio();
+            return std::pair{static_cast<std::size_t>(std::max(ratio.numerator, std::int32_t{1})), static_cast<std::size_t>(std::max(ratio.denominator, std::int32_t{1}))};
+        };
+        const auto needsWholeBatches = [&chunksOf](BlockModel& block) {
+            if (block.blockCategory() != NormalBlock) {
+                return block.blockCategory() == ScheduledBlockGroup;
+            }
+            const auto [inputChunk, outputChunk] = chunksOf(block);
+            return std::ranges::any_of(block.minInputRequirements(), [chunk = inputChunk](std::size_t n) { return n > chunk; }) //
+                   || std::ranges::any_of(block.minOutputRequirements(), [chunk = outputChunk](std::size_t n) { return n > chunk; });
+        };
+
+        // the blocks that state a minimum and the sub-schedulers, then every block connected to one of them
+        std::unordered_set<const BlockModel*> unlimited;
+        for (const Stream& stream : streams) {
+            for (const std::shared_ptr<BlockModel>& block : {stream.writer, stream.reader}) {
+                if (needsWholeBatches(*block)) {
+                    unlimited.insert(block.get());
+                }
+            }
+        }
+        for (std::size_t nBefore = 0UZ; nBefore != unlimited.size();) {
+            nBefore = unlimited.size();
+            for (const Stream& stream : streams) {
+                if (unlimited.contains(stream.writer.get()) || unlimited.contains(stream.reader.get())) {
+                    unlimited.insert({stream.writer.get(), stream.reader.get()});
+                }
+            }
+        }
+
+        const auto limitCalls = [this, &chunksOf, &unlimited](BlockModel& block, DynamicPort& port, PortDirection direction, std::size_t ringSize) {
+            if (block.blockCategory() != NormalBlock || !port.isSynchronous() || unlimited.contains(&block)) {
+                return;
+            }
+            const auto [inputChunk, outputChunk] = chunksOf(block);
+            const std::size_t nChunks            = ringSize / kCallsPerRing / (direction == PortDirection::INPUT ? inputChunk : outputChunk);
+            if (nChunks == 0UZ) {
+                return;
+            }
+            const std::size_t limit = std::min(nChunks, std::numeric_limits<std::size_t>::max() / inputChunk) * inputChunk;
+            const auto [entry, _]   = _callLimits.try_emplace(std::string(block.uniqueName()), limit);
+            entry->second           = std::min(entry->second, limit);
+        };
+        for (const Stream& stream : streams) {
+            const auto writerList = jobListOf.find(stream.writer.get());
+            const auto readerList = jobListOf.find(stream.reader.get());
+            if (writerList != jobListOf.end() && readerList != jobListOf.end() && writerList->second == readerList->second) {
+                continue;
+            }
+            limitCalls(*stream.writer, *stream.output, PortDirection::OUTPUT, stream.ringSize);
+            limitCalls(*stream.reader, *stream.input, PortDirection::INPUT, stream.ringSize);
+        }
+    }
+
+    // the limit of each listed block, at the same positions
+    [[nodiscard]] std::vector<CallLimit> callLimits(const std::vector<std::shared_ptr<BlockModel>>& blocks) const {
+        std::vector<CallLimit> limits;
+        limits.reserve(blocks.size());
+        for (const std::shared_ptr<BlockModel>& block : blocks) {
+            const auto entry = _callLimits.find(block->uniqueName());
+            limits.push_back({.nSamples = entry == _callLimits.end() ? 0UZ : entry->second, .nEmptyCalls = 0UZ, .needsMore = false});
+        }
+        return limits;
+    }
+
+    // Calls the block with its limit, or with max_work_items when that is smaller. After each kEmptyCallsPerRepeat calls in
+    // a row without work, it makes the call again with max_work_items alone. It does so for every call without work once
+    // the block has made more than kIdleSpinIterations of them in a row, and also once such a repeat did work, until a call
+    // with the limit does work.
+    work::Result callWithLimit(BlockModel& block, CallLimit& limit) {
+        const std::size_t maxWorkItems = settings.max_work_items;
+        if (limit.nSamples == 0UZ || (maxWorkItems != 0UZ && maxWorkItems <= limit.nSamples)) {
+            return block.work(maxWorkItems);
+        }
+        const work::Result limited = block.work(limit.nSamples);
+        if (limited.performed_work > 0UZ || limited.status == work::Status::DONE || limited.status == work::Status::ERROR) {
+            limit.nEmptyCalls = 0UZ;
+            limit.needsMore   = false;
+            return limited;
+        }
+        ++limit.nEmptyCalls;
+        if (!limit.needsMore && limit.nEmptyCalls % kEmptyCallsPerRepeat != 0UZ && limit.nEmptyCalls <= kIdleSpinIterations) {
+            return limited;
+        }
+        const work::Result repeated = block.work(maxWorkItems);
+        if (repeated.performed_work > 0UZ) {
+            limit.nEmptyCalls = 0UZ;
+            limit.needsMore   = true;
+        }
+        return repeated;
+    }
+
     // waits until every worker count except the caller's own is released. A lifecycle command sent as a message can
     // run on one of the scheduler's workers. That worker holds its own count until it leaves poolWorker() at its next
     // generation check.
@@ -1736,15 +1890,17 @@ protected:
         std::this_thread::sleep_for(std::min(kMaxIdleSleep, std::chrono::microseconds(static_cast<std::chrono::microseconds::rep>(1UZ << shift))));
     }
 
-    // a block whose work() returns ERROR ends the traversal, and the first such block since the start names the run's error
-    work::Result traverseBlockListOnce(const std::vector<std::shared_ptr<BlockModel>>& blocks) {
-        const std::size_t requestedWorkAllBlocks = settings.max_work_items;
-        std::size_t       performedWorkAllBlocks = 0UZ;
-        bool              unfinishedBlocksExist  = false; // i.e. at least one block returned OK, INSUFFICIENT_INPUT_ITEMS, or INSUFFICIENT_OUTPU_ITEMS
-        bool              exportedBlockMoved     = false;
-        bool              nestedGraphMoved       = false;
-        for (auto& currentBlock : blocks) {
-            const auto [requested_work, performed_work, status] = currentBlock->work(requestedWorkAllBlocks);
+    // a block whose work() returns ERROR ends the traversal, and the first such block since the start names the run's
+    // error. limits holds the result of callLimits() for the blocks. Without it max_work_items alone bounds each call.
+    work::Result traverseBlockListOnce(const std::vector<std::shared_ptr<BlockModel>>& blocks, std::span<CallLimit> limits = {}) {
+        assert(limits.empty() || limits.size() == blocks.size());
+        std::size_t performedWorkAllBlocks = 0UZ;
+        bool        unfinishedBlocksExist  = false; // i.e. at least one block returned OK, INSUFFICIENT_INPUT_ITEMS, or INSUFFICIENT_OUTPU_ITEMS
+        bool        exportedBlockMoved     = false;
+        bool        nestedGraphMoved       = false;
+        for (std::size_t i = 0UZ; i < blocks.size(); ++i) {
+            const std::shared_ptr<BlockModel>& currentBlock     = blocks[i];
+            const auto [requested_work, performed_work, status] = limits.empty() ? currentBlock->work(settings.max_work_items) : callWithLimit(*currentBlock, limits[i]);
             const block::Category category                      = currentBlock->blockCategory();
             // a sub-scheduler reports work when its own graph moved samples since the previous call. That work is
             // progress for the watchdog only. The idle backoff and the park count the work of this graph's blocks.
@@ -1793,9 +1949,10 @@ protected:
     }
 
     // makes one traversal of the blocks through callAsWork(). A scheduler that supplies its own poolWorker() makes each
-    // traversal through this helper.
-    std::optional<work::Result> traverseBlockListAsWork(const std::vector<std::shared_ptr<BlockModel>>& blocks) {
-        return callAsWork([this, &blocks] { return traverseBlockListOnce(blocks); });
+    // traversal through this helper. It passes the result of callLimits() for its blocks, and calls callLimits() again
+    // when its list changes.
+    std::optional<work::Result> traverseBlockListAsWork(const std::vector<std::shared_ptr<BlockModel>>& blocks, std::span<CallLimit> limits = {}) {
+        return callAsWork([this, &blocks, limits] { return traverseBlockListOnce(blocks, limits); });
     }
 
     // makes the call as a work() call of this scheduler and returns its result. stop(), pause(), resume() and graph edits
@@ -2085,6 +2242,7 @@ protected:
         }
 
         assert(_executionOrder != nullptr && !_executionOrder->empty());
+        setCallLimits();
         constexpr bool    singleThreaded = executionPolicy() == ExecutionPolicy::single_threaded || executionPolicy() == ExecutionPolicy::single_threaded_blocking;
         auto              jobListsCopy   = _executionOrder;
         const std::size_t nWorkers       = singleThreaded ? 1UZ : jobListsCopy->size();
@@ -2296,6 +2454,7 @@ protected:
             localBlockList.reserve(blocks.size());
             std::ranges::copy(blocks, std::back_inserter(localBlockList));
         }
+        std::vector<CallLimit> localCallLimits = callLimits(localBlockList); // cleared when a block joins the list
 
         {
             std::lock_guard workersLock(_workersInLoopMutex);
@@ -2344,7 +2503,9 @@ protected:
                 // Cleaning zombies has low priority, so uses process_stream_to_message_ratio (a different ratio could be introduced)
                 std::ignore              = callAsWork([&] {
                     cleanupZombieBlocks(localBlockList);
-                    adoptBlocks(runnerID, localBlockList);
+                    if (adoptBlocks(runnerID, localBlockList) > 0UZ) {
+                        localCallLimits.clear();
+                    }
                     const std::size_t nHandledBefore = gr::detail::handledMessageSpans();
                     std::ranges::for_each(localBlockList, &BlockModel::processScheduledMessages);
                     if (gr::detail::handledMessageSpans() != nHandledBefore) {
@@ -2366,11 +2527,15 @@ protected:
             }
 
             if (activeState == RUNNING) {
-                const std::optional<work::Result> result = callAsWork([this, &localBlockList, &nWithdrawnSeen] {
+                const std::optional<work::Result> result = callAsWork([this, &localBlockList, &localCallLimits, &nWithdrawnSeen, &idleIterations] {
                     if (gr::atomic_ref(_nWithdrawnBlocks).load_acquire() != nWithdrawnSeen) {
                         nWithdrawnSeen = dropWithdrawnBlocks(localBlockList);
                     }
-                    return traverseBlockListOnce(localBlockList);
+                    if (localCallLimits.size() != localBlockList.size()) {
+                        localCallLimits = callLimits(localBlockList);
+                        idleIterations  = 0UZ; // the counts of empty calls start again, and a sleeping worker would reach a repeat late
+                    }
+                    return traverseBlockListOnce(localBlockList, localCallLimits);
                 });
                 if (result.has_value()) {
                     if (result->status == work::Status::DONE) {
@@ -2378,7 +2543,11 @@ protected:
                         // keeps the worker in its loop
                         const auto closed = callAsWork([&] {
                             cleanupZombieBlocks(localBlockList);
-                            const bool done = adoptBlocks(runnerID, localBlockList) == 0UZ && closeAdoptionListIfEmpty(runnerID);
+                            const std::size_t nAdopted = adoptBlocks(runnerID, localBlockList);
+                            if (nAdopted > 0UZ) {
+                                localCallLimits.clear();
+                            }
+                            const bool done = nAdopted == 0UZ && closeAdoptionListIfEmpty(runnerID);
                             return work::Result{0UZ, 0UZ, done ? work::Status::DONE : work::Status::OK};
                         });
                         if (closed && closed->status == work::Status::DONE) {
