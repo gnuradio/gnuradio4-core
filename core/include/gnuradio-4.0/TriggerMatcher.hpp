@@ -148,7 +148,7 @@ inline void verifyFilterState(std::string_view matchCriteria, property_map& stat
         return;
     }
 
-    state[key::kFilter] = std::string(matchCriteria);
+    state.erase(std::pmr::string(key::kFilter)); // stored again once the criteria are parsed
 
     // default config
     state[key::kStartDefined]         = false;
@@ -166,6 +166,7 @@ inline void verifyFilterState(std::string_view matchCriteria, property_map& stat
     reset(state);
 
     if (matchCriteria.empty()) {
+        state[key::kFilter] = ""s;
         return;
     }
     std::string_view criteria = matchCriteria;
@@ -244,6 +245,7 @@ inline void verifyFilterState(std::string_view matchCriteria, property_map& stat
     const auto startDefined      = checked_access_ptr<bool, false>{state[key::kStartDefined].get_if<bool>()};
     const auto stopDefined       = checked_access_ptr<bool, false>{state[key::kStopDefined].get_if<bool>()};
     state[key::kIsSingleTrigger] = startDefined != nullptr && stopDefined != nullptr && (*startDefined xor *stopDefined);
+    state[key::kFilter]          = std::string(matchCriteria);
 }
 
 [[nodiscard]] inline trigger::MatchResult filter(std::string_view filterDefinition, const Tag& tag, property_map& filterState) {
