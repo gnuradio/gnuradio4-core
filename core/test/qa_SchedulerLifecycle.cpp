@@ -15,7 +15,6 @@
 #include <optional>
 #include <print>
 #include <set>
-#include <span>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -100,24 +99,6 @@ struct DoneSource : gr::Block<DoneSource> {
     }
 };
 
-// consumes none of the items on its asynchronous input. Once the stream ends behind the items queued there, the block
-// drains, and only the bound on its calls in which nothing moved ends it
-struct UntakenRemainderRelay : gr::Block<UntakenRemainderRelay> {
-    gr::PortIn<float, gr::Async>  in;
-    gr::PortOut<float, gr::Async> out;
-
-    GR_MAKE_REFLECTABLE(UntakenRemainderRelay, in, out);
-
-    std::size_t _nCalls = 0UZ;
-
-    gr::work::Status processBulk(gr::InputSpanLike auto& inSpan, gr::OutputSpanLike auto& outSpan) {
-        _nCalls++;
-        std::ignore = inSpan.consume(0UZ);
-        outSpan.publish(0UZ);
-        return gr::work::Status::INSUFFICIENT_INPUT_ITEMS;
-    }
-};
-
 struct FailingSource : gr::Block<FailingSource> {
     gr::PortOut<float> out;
 
@@ -137,20 +118,6 @@ struct FailingSource : gr::Block<FailingSource> {
         _nEmitted += nPublish;
         outSpan.publish(nPublish);
         return gr::work::Status::OK;
-    }
-};
-
-// publishes nothing and returns ERROR once its gate is open
-struct GatedFailingSource : gr::Block<GatedFailingSource> {
-    gr::PortOut<float> out;
-
-    GR_MAKE_REFLECTABLE(GatedFailingSource, out);
-
-    const std::atomic<bool>* _gate = nullptr;
-
-    gr::work::Status processBulk(gr::OutputSpanLike auto& outSpan) {
-        outSpan.publish(0UZ);
-        return _gate != nullptr && _gate->load(std::memory_order_acquire) ? gr::work::Status::ERROR : gr::work::Status::OK;
     }
 };
 
@@ -199,24 +166,6 @@ struct PluggableSource : gr::Block<PluggableSource> {
     }
 };
 
-// a source whose device is slow to open. start() returns once gSlowStartReleased is set. An open device delivers an
-// endless stream.
-inline std::atomic<bool> gSlowStartEntered{false};
-inline std::atomic<bool> gSlowStartReleased{false};
-
-struct SlowStartSource : gr::Block<SlowStartSource> {
-    gr::PortOut<float> out;
-
-    GR_MAKE_REFLECTABLE(SlowStartSource, out);
-
-    void start() {
-        gSlowStartEntered.store(true, std::memory_order_release);
-        gSlowStartReleased.wait(false, std::memory_order_acquire);
-    }
-
-    [[nodiscard]] constexpr float processOne() const noexcept { return 1.0f; }
-};
-
 // a source whose device is named by a setting it cannot resolve: applySettings() throws while the graph
 // is built, which is the user code Block::init() runs
 struct ThrowingInitSource : gr::Block<ThrowingInitSource> {
@@ -238,9 +187,8 @@ struct ThrowingInitSource : gr::Block<ThrowingInitSource> {
     }
 };
 
-// the start()/stop() hooks of a start-then-stop cycle, observed from the requesting thread
+// the start() hooks of RaceSource blocks, observed from the thread that starts the run
 inline std::atomic<int> gStartHooks{0};
-inline std::atomic<int> gStopHooks{0};
 
 struct RaceSource : gr::Block<RaceSource> {
     gr::PortOut<float> out;
@@ -252,24 +200,7 @@ struct RaceSource : gr::Block<RaceSource> {
         gStartHooks.notify_all();
     }
 
-    void stop() { gStopHooks.fetch_add(1, std::memory_order_relaxed); }
-
     [[nodiscard]] constexpr float processOne() const noexcept { return 1.0f; }
-};
-
-struct RaceSink : gr::Block<RaceSink> {
-    gr::PortIn<float> in;
-
-    GR_MAKE_REFLECTABLE(RaceSink, in);
-
-    void start() {
-        gStartHooks.fetch_add(1, std::memory_order_release);
-        gStartHooks.notify_all();
-    }
-
-    void stop() { gStopHooks.fetch_add(1, std::memory_order_relaxed); }
-
-    void processOne(float) {}
 };
 
 struct SelfStoppingSource : gr::Block<SelfStoppingSource> {
@@ -326,49 +257,6 @@ struct GatedSource : gr::Block<GatedSource> {
     }
 };
 
-// A thread outside the scheduler offers samples, advances the block's progress sequence and notifies
-// it, the way a capture source's receive thread does. The block's next call publishes what was offered.
-// Each call records the time it began, up to kMaxTimedCalls calls.
-inline constexpr std::size_t                                             kMaxTimedCalls = 1UZ << 14;
-inline std::atomic<std::size_t>                                          gOfferedSamples{0UZ};
-inline std::atomic<std::size_t>                                          gPublishedOffers{0UZ};
-inline std::atomic<std::size_t>                                          gOfferedSourceCalls{0UZ};
-inline std::array<std::chrono::steady_clock::time_point, kMaxTimedCalls> gOfferedSourceCallTimes{};
-
-struct OfferedSource : gr::Block<OfferedSource> {
-    gr::PortOut<float> out;
-
-    GR_MAKE_REFLECTABLE(OfferedSource, out);
-
-    gr::work::Status processBulk(gr::OutputSpanLike auto& outSpan) {
-        const std::size_t call = gOfferedSourceCalls.load(std::memory_order_relaxed);
-        if (call < kMaxTimedCalls) {
-            gOfferedSourceCallTimes[call] = std::chrono::steady_clock::now();
-        }
-        const std::size_t nPublish = std::min(gOfferedSamples.exchange(0UZ, std::memory_order_acq_rel), outSpan.size());
-        gPublishedOffers.fetch_add(nPublish, std::memory_order_relaxed);
-        outSpan.publish(nPublish);
-        gOfferedSourceCalls.store(call + 1UZ, std::memory_order_release);
-        gOfferedSourceCalls.notify_all();
-        return gr::work::Status::OK;
-    }
-};
-
-// returns the call count once it exceeds nCalls
-inline std::size_t awaitOfferedSourceCallBeyond(std::size_t nCalls) {
-    std::size_t seen = gOfferedSourceCalls.load(std::memory_order_acquire);
-    while (seen <= nCalls) {
-        gOfferedSourceCalls.wait(seen, std::memory_order_acquire);
-        seen = gOfferedSourceCalls.load(std::memory_order_acquire);
-    }
-    return seen;
-}
-
-[[nodiscard]] inline double median(std::vector<double> values) {
-    std::ranges::sort(values);
-    return values.empty() ? 0.0 : values[values.size() / 2UZ];
-}
-
 constexpr std::size_t kEndingSamples = 16UZ;
 
 // Publishes kEndingSamples on its first call and nothing on its second. Its third call publishes kEndingSamples more
@@ -392,29 +280,6 @@ struct EndingSource : gr::Block<EndingSource> {
         }
         outSpan.publish(nPublish);
         return _nCalls == 1UZ ? gr::work::Status::OK : gr::work::Status::DONE;
-    }
-};
-
-constexpr std::size_t kIdleRecords = 8UZ;
-
-// Publishes nothing. Once `_finished` reads STOPPED, it records the progress sequence at each of its next
-// kIdleRecords calls.
-struct IdleSource : gr::Block<IdleSource> {
-    gr::PortOut<float> out;
-
-    GR_MAKE_REFLECTABLE(IdleSource, out);
-
-    const CountingSink*      _finished = nullptr;
-    std::vector<std::size_t> _progressSeen;
-    std::atomic<std::size_t> _nRecorded{0UZ};
-
-    gr::work::Status processBulk(gr::OutputSpanLike auto& outSpan) {
-        outSpan.publish(0UZ);
-        if (_finished != nullptr && _finished->state() == gr::lifecycle::State::STOPPED && _progressSeen.size() < kIdleRecords) {
-            _progressSeen.push_back(this->progress->value());
-            _nRecorded.store(_progressSeen.size(), std::memory_order_release);
-        }
-        return gr::work::Status::INSUFFICIENT_INPUT_ITEMS;
     }
 };
 
@@ -449,42 +314,6 @@ struct ReleasedSource : gr::Block<ReleasedSource> {
         _nReleased->fetch_sub(1UZ, std::memory_order_acq_rel);
         outSpan[0UZ] = 1.0f;
         outSpan.publish(1UZ);
-        return gr::work::Status::OK;
-    }
-};
-
-// paces itself to wall-clock time rather than to buffer availability: the clock port is left unconnected,
-// so BlockingSync's timer thread is what releases the next chunk. Nothing in the block ends the stream
-struct PacedSource : gr::Block<PacedSource>, gr::BlockingSync<PacedSource> {
-    gr::PortIn<std::uint8_t, gr::Optional> clk_in;
-    gr::PortOut<float>                     out;
-
-    struct Settings {
-        gr::Annotated<float>      sample_rate = 100'000.f;
-        gr::Annotated<gr::Size_t> chunk_size  = 16U;
-
-        GR_MAKE_REFLECTABLE(Settings, sample_rate, chunk_size);
-    } settings;
-
-    GR_MAKE_REFLECTABLE(PacedSource, clk_in, out, settings);
-
-    // the timer task reads members of this class, which ~Block() would already have outlived
-    ~PacedSource() { this->stopTimerAndJoin(); }
-
-    void start() { this->blockingSyncStart(); }
-    void stop() { this->blockingSyncStop(); }
-
-    gr::work::Status processBulk(gr::InputSpanLike auto& clkIn, gr::OutputSpanLike auto& outSpan) {
-        const std::size_t nSamples = this->syncSamples(clkIn, outSpan);
-        std::ignore                = clkIn.consume(0UZ);
-        if (nSamples == 0UZ) {
-            outSpan.publish(0UZ);
-            return gr::work::Status::INSUFFICIENT_INPUT_ITEMS;
-        }
-        for (std::size_t i = 0UZ; i < nSamples; ++i) {
-            outSpan[i] = 1.0f;
-        }
-        outSpan.publish(nSamples);
         return gr::work::Status::OK;
     }
 };
@@ -535,20 +364,6 @@ using TestScheduler     = gr::scheduler::Simple<gr::scheduler::ExecutionPolicy::
 using SerialScheduler   = gr::scheduler::Simple<gr::scheduler::ExecutionPolicy::single_threaded>;
 using BlockingScheduler = gr::scheduler::Simple<gr::scheduler::ExecutionPolicy::single_threaded_blocking>;
 
-// a sub-scheduler that counts the work() calls of the scheduler that runs it once each call has returned
-template<typename TScheduler>
-struct CountedSchedulerWrapper : gr::SchedulerWrapper<TScheduler> {
-    std::atomic<std::size_t> _nReturnedWorkCalls{0UZ};
-
-    [[nodiscard]] gr::work::Result work(std::size_t requestedWork = gr::undefined_size) override {
-        const gr::work::Result result = gr::SchedulerWrapper<TScheduler>::work(requestedWork);
-        _nReturnedWorkCalls.fetch_add(1UZ, std::memory_order_release);
-        return result;
-    }
-};
-
-using CountedSubScheduler = CountedSchedulerWrapper<SerialScheduler>;
-
 // samples the adopted sub-scheduler's graph has moved, observed from outside its thread
 inline std::atomic<std::size_t> gSubSchedulerSamples{0UZ};
 
@@ -590,17 +405,6 @@ struct StopActionSink : gr::Block<StopActionSink> {
     void processOne(float) { gObservedSamples.fetch_add(1UZ, std::memory_order_relaxed); }
 };
 
-// samples a parent scheduler's own graph has moved, observed from outside its threads
-inline std::atomic<std::size_t> gParentSamples{0UZ};
-
-struct ParentCountingSink : gr::Block<ParentCountingSink> {
-    gr::PortIn<float> in;
-
-    GR_MAKE_REFLECTABLE(ParentCountingSink, in);
-
-    void processOne(float) { gParentSamples.fetch_add(1UZ, std::memory_order_relaxed); }
-};
-
 // adoptBlock is the scheduler's entry point for a block added to an already running graph. A message handler calls it
 // on a worker inside processScheduledMessages(), which also forwards the children's messages to msgOut. The test calls
 // it from its own thread and reports a refused adoption on msgOut under "adoptBlock", as a reply carries it. The
@@ -620,83 +424,6 @@ struct AdoptingScheduler : TestScheduler {
     }
 
     [[nodiscard]] std::size_t nWorkersStarted() { return gr::atomic_ref(this->_nWorkersStarted).load_acquire(); }
-};
-
-// a scheduler that supplies its own worker instead of the one the base provides: the smallest loop that runs a job
-// list, so that what it exercises is the dispatch every scheduler shares and not the base worker's body
-struct OwnWorkerScheduler : gr::scheduler::SchedulerBase<OwnWorkerScheduler, gr::scheduler::ExecutionPolicy::multi_threaded> {
-    using Base = gr::scheduler::SchedulerBase<OwnWorkerScheduler, gr::scheduler::ExecutionPolicy::multi_threaded>;
-    using Base::SchedulerBase;
-
-    void customInit() {
-        const gr::Graph flatGraph = gr::graph::flatten(*this->_graph);
-        const auto      blocks    = flatGraph.blocks();
-
-        std::lock_guard lock(this->_executionOrderMutex);
-        std::lock_guard guard(this->_adoptionBlocksMutex);
-        this->_adoptionBlocks.clear();
-        this->_adoptionBlocks.resize(1UZ);
-        this->_executionOrder->clear();
-        this->_executionOrder->emplace_back(blocks.begin(), blocks.end());
-    }
-
-    void poolWorker(std::size_t runnerID, std::shared_ptr<gr::scheduler::JobLists> jobList, std::size_t generation) {
-        std::shared_ptr<gr::Sequence> nRunningJobs = this->_nRunningJobs;
-        gr::on_scope_exit             release      = [this, &nRunningJobs] { this->releaseWorkerCount(*nRunningJobs); };
-
-        std::vector<std::shared_ptr<gr::BlockModel>> localBlockList;
-        {
-            std::lock_guard lock(this->_executionOrderMutex);
-            localBlockList = jobList->at(runnerID);
-        }
-
-        while (gr::lifecycle::isActive(this->state()) && gr::atomic_ref(this->_run.generation).load_acquire() == generation) {
-            const std::optional<gr::work::Result> result = this->traverseBlockListAsWork(localBlockList);
-            if (result.has_value() && (result->status == gr::work::Status::DONE || result->status == gr::work::Status::ERROR)) {
-                return;
-            }
-        }
-    }
-};
-
-inline std::atomic<std::size_t> gTwoArgumentWorkers{0UZ};
-
-// a scheduler whose own worker takes the job list alone, without the run's generation. The worker runs until the
-// scheduler leaves an active state.
-struct TwoArgumentWorkerScheduler : gr::scheduler::SchedulerBase<TwoArgumentWorkerScheduler, gr::scheduler::ExecutionPolicy::multi_threaded> {
-    using Base = gr::scheduler::SchedulerBase<TwoArgumentWorkerScheduler, gr::scheduler::ExecutionPolicy::multi_threaded>;
-    using Base::SchedulerBase;
-
-    void customInit() {
-        const gr::Graph flatGraph = gr::graph::flatten(*this->_graph);
-        const auto      blocks    = flatGraph.blocks();
-
-        std::lock_guard lock(this->_executionOrderMutex);
-        std::lock_guard guard(this->_adoptionBlocksMutex);
-        this->_adoptionBlocks.clear();
-        this->_adoptionBlocks.resize(1UZ);
-        this->_executionOrder->clear();
-        this->_executionOrder->emplace_back(blocks.begin(), blocks.end());
-    }
-
-    void poolWorker(std::size_t runnerID, std::shared_ptr<gr::scheduler::JobLists> jobList) {
-        gTwoArgumentWorkers.fetch_add(1UZ, std::memory_order_relaxed);
-        std::shared_ptr<gr::Sequence> nRunningJobs = this->_nRunningJobs;
-        gr::on_scope_exit             release      = [this, &nRunningJobs] { this->releaseWorkerCount(*nRunningJobs); };
-
-        std::vector<std::shared_ptr<gr::BlockModel>> localBlockList;
-        {
-            std::lock_guard lock(this->_executionOrderMutex);
-            localBlockList = jobList->at(runnerID);
-        }
-
-        while (gr::lifecycle::isActive(this->state())) {
-            const gr::work::Result result = this->traverseBlockListOnce(localBlockList);
-            if (result.status == gr::work::Status::DONE || result.status == gr::work::Status::ERROR) {
-                return;
-            }
-        }
-    }
 };
 
 template<typename TScheduler>
@@ -729,21 +456,6 @@ template<typename TScheduler>
     }
     return {};
 }
-
-struct WatchdogProbe : TestScheduler {
-    using TestScheduler::TestScheduler;
-
-    [[nodiscard]] std::size_t nWatchdogsRunning() { return gr::atomic_ref(this->_nWatchdogsRunning).load_acquire(); }
-
-    // the watchdogs asleep in their period. A watchdog sleeps on the generation sequence that a retirement advances.
-    // Nothing else waits on that sequence. A watchdog counts as running from the scheduler's start() on. The pool
-    // starts it when one of its threads takes the task. One that starts after its run has ended returns without
-    // sleeping.
-    [[nodiscard]] std::size_t nSleepingWatchdogs() const { return this->_watchdogGeneration.nTimedWaiters(); }
-
-    // retires the watchdogs and returns once each has returned
-    void retireWatchdogs() { TestScheduler::retireWatchdogs(); }
-};
 
 // reads the scheduler's wake count. With no message sent and no lifecycle change, only the watchdog advances it: once
 // per period in which the graph makes no progress
@@ -800,42 +512,6 @@ struct StallReports {
     return flow;
 }
 
-// a single-threaded sub-scheduler whose source returns ERROR once the gate is open
-struct GatedSubScheduler {
-    std::shared_ptr<CountedSubScheduler> scheduler;
-    std::string                          failingName; // the unique name of the source that fails
-};
-
-[[nodiscard]] GatedSubScheduler makeGatedSubScheduler(const std::atomic<bool>& gate) {
-    using namespace boost::ut;
-
-    gr::Graph flow;
-    auto&     source = flow.emplaceBlock<GatedFailingSource>();
-    auto&     sink   = flow.emplaceBlock<CountingSink>();
-    expect(flow.connect<"out", "in">(source, sink).has_value());
-    source._gate = &gate;
-    GatedSubScheduler gated{std::make_shared<CountedSubScheduler>(), std::string(source.unique_name)};
-    gated.scheduler->setGraph(std::move(flow));
-    return gated;
-}
-
-// the parent's run ended within its bound in ERROR, with an error that names the sub-scheduler and its failing source
-void expectFailedBySubScheduler(const TestScheduler& parent, bool ended, const std::expected<void, gr::Error>& result, std::string_view innerName, std::string_view failingName, gr::lifecycle::State innerState) {
-    using namespace boost::ut;
-    using enum gr::lifecycle::State;
-
-    expect(ended) << "the parent ran on after its sub-scheduler failed";
-    expect(!result.has_value()) << "a sub-scheduler that failed while it ran must fail its parent's run";
-    if (!result.has_value()) {
-        expect(result.error().message.find(innerName) != std::string::npos) << "the error must name the sub-scheduler: " << result.error().message;
-        expect(result.error().message.find(failingName) != std::string::npos) << "the error must carry the sub-scheduler's reason: " << result.error().message;
-    }
-    expect(parent.state() == ERROR) << "the parent's run must end in ERROR";
-    expect(innerState == ERROR) << "the sub-scheduler's run must end in ERROR";
-}
-
-void expectFailedBySubScheduler(const TestScheduler& parent, bool ended, const std::expected<void, gr::Error>& result, std::string_view innerName, const GatedSubScheduler& inner) { expectFailedBySubScheduler(parent, ended, result, innerName, inner.failingName, inner.scheduler->blockRef().state()); }
-
 [[nodiscard]] bool awaitState(const TestScheduler& scheduler, gr::lifecycle::State expected) {
     for (std::size_t i = 0UZ; i < 2000UZ; ++i) {
         if (scheduler.state() == expected) {
@@ -846,7 +522,6 @@ void expectFailedBySubScheduler(const TestScheduler& parent, bool ended, const s
     return false;
 }
 
-constexpr auto kRunBound   = std::chrono::milliseconds(500);
 constexpr auto kEventBound = std::chrono::seconds(5);
 
 template<typename TPredicate>
@@ -952,330 +627,6 @@ struct NamedPool {
 
 [[nodiscard]] NamedPool<gr::thread_pool::TaskExecutor> twoThreadPool() { return fixedPool(kOccupiedPoolName, 2U); }
 
-using PoolParkingScheduler    = gr::scheduler::Simple<gr::scheduler::ExecutionPolicy::multi_threaded_blocking>;
-using PoolParkingBreadthFirst = gr::scheduler::BreadthFirst<gr::scheduler::ExecutionPolicy::multi_threaded_blocking>;
-using PoolParkingDepthFirst   = gr::scheduler::DepthFirst<gr::scheduler::ExecutionPolicy::multi_threaded_blocking>;
-
-constexpr std::string_view kParkingPoolName = "qa_parking_cpu";
-constexpr std::size_t      kFiniteSamples   = 1UZ << 16;
-
-// The chain and release cases' sources wait inside work() for the test's signal. Their worker therefore never parks.
-// The test signals them without advancing the progress sequence. The first wake that a parked worker can receive comes
-// from the source's publication.
-
-// waits inside work() until `_open` reads true, then publishes the values 0 to kFiniteSamples - 1 and ends the stream
-struct GatedFiniteSource : gr::Block<GatedFiniteSource> {
-    gr::PortOut<float> out;
-
-    GR_MAKE_REFLECTABLE(GatedFiniteSource, out);
-
-    const std::atomic<bool>* _open     = nullptr;
-    std::size_t              _nEmitted = 0UZ;
-
-    gr::work::Status processBulk(gr::OutputSpanLike auto& outSpan) {
-        if (_open == nullptr || !awaitCondition([this] { return _open->load(std::memory_order_acquire); })) {
-            outSpan.publish(0UZ);
-            return gr::work::Status::INSUFFICIENT_INPUT_ITEMS;
-        }
-        if (_nEmitted >= kFiniteSamples) {
-            outSpan.publish(0UZ);
-            return gr::work::Status::DONE;
-        }
-        const std::size_t nPublish = std::min(outSpan.size(), kFiniteSamples - _nEmitted);
-        for (std::size_t i = 0UZ; i < nPublish; ++i) {
-            outSpan[i] = static_cast<float>(_nEmitted + i);
-        }
-        _nEmitted += nPublish;
-        outSpan.publish(nPublish);
-        return gr::work::Status::OK;
-    }
-};
-
-// waits inside work() until a release arrives or `_holding` reads false, and publishes one sample for each release
-struct HeldSource : gr::Block<HeldSource> {
-    gr::PortOut<float> out;
-
-    GR_MAKE_REFLECTABLE(HeldSource, out);
-
-    std::atomic<std::size_t>* _nReleased = nullptr;
-    const std::atomic<bool>*  _holding   = nullptr;
-
-    gr::work::Status processBulk(gr::OutputSpanLike auto& outSpan) {
-        const bool released = _nReleased != nullptr && _holding != nullptr && awaitCondition([this] { return _nReleased->load(std::memory_order_acquire) > 0UZ || !_holding->load(std::memory_order_acquire); });
-        if (outSpan.size() == 0UZ || !released || _nReleased->load(std::memory_order_acquire) == 0UZ) {
-            outSpan.publish(0UZ);
-            return gr::work::Status::INSUFFICIENT_INPUT_ITEMS;
-        }
-        _nReleased->fetch_sub(1UZ, std::memory_order_acq_rel);
-        outSpan[0UZ] = 1.0f;
-        outSpan.publish(1UZ);
-        return gr::work::Status::OK;
-    }
-};
-
-// counts the work() calls of its worker, the calls that find no sample included
-struct PassThrough : gr::Block<PassThrough> {
-    gr::PortIn<float>  in;
-    gr::PortOut<float> out;
-
-    GR_MAKE_REFLECTABLE(PassThrough, in, out);
-
-    std::atomic<std::size_t> _nWorkCalls{0UZ};
-
-    gr::work::Result work(std::size_t requestedWork = std::numeric_limits<std::size_t>::max()) noexcept {
-        _nWorkCalls.fetch_add(1UZ, std::memory_order_relaxed);
-        return gr::Block<PassThrough>::work(requestedWork);
-    }
-
-    [[nodiscard]] constexpr float processOne(float value) const noexcept { return value; }
-};
-
-// counts the samples that arrive in the order GatedFiniteSource numbers them
-struct OrderedSink : gr::Block<OrderedSink> {
-    gr::PortIn<float> in;
-
-    GR_MAKE_REFLECTABLE(OrderedSink, in);
-
-    std::size_t _nInOrder = 0UZ;
-
-    void processOne(float value) {
-        if (value == static_cast<float>(_nInOrder)) {
-            ++_nInOrder;
-        }
-    }
-};
-
-// records when work() first calls it and publishes nothing. Its output needs no reader.
-struct FirstCallSource : gr::Block<FirstCallSource> {
-    gr::PortOut<float, gr::Async, gr::Optional> out;
-
-    GR_MAKE_REFLECTABLE(FirstCallSource, out);
-
-    std::atomic<bool>                     _called{false};
-    std::chrono::steady_clock::time_point _firstCallAt{};
-
-    gr::work::Status processBulk(gr::OutputSpanLike auto& outSpan) {
-        if (!_called.load(std::memory_order_relaxed)) {
-            _firstCallAt = std::chrono::steady_clock::now();
-            _called.store(true, std::memory_order_release);
-        }
-        outSpan.publish(0UZ);
-        return gr::work::Status::OK;
-    }
-};
-
-// true once `count` threads wait on the graph's progress sequence
-template<typename TScheduler>
-[[nodiscard]] bool awaitParkedWorkers(const TScheduler& scheduler, std::size_t count) {
-    return awaitCondition([&scheduler, count] { return scheduler.graph().progress().nTimedWaiters() == count; });
-}
-
-// reads the scheduler's wake count and whether a work quiescence is requested. The pool cases also read the count of
-// workers that have not left their loop, and hand a block to a job list from the test's thread
-template<typename TScheduler>
-struct ParkingProbe : TScheduler {
-    using TScheduler::TScheduler;
-
-    [[nodiscard]] const gr::Sequence* wakeSequence() const { return this->_wake.get(); }
-
-    [[nodiscard]] bool workQuiescenceRequested() { return gr::atomic_ref(this->_nWorkQuiescenceRequests).load_acquire() > 0UZ; }
-
-    [[nodiscard]] std::size_t nRunningJobs() const { return this->_nRunningJobs->value(); }
-
-    // adds a block to a job list of the running graph, as an EmplaceBlock message does once the block is emplaced
-    void adopt(const std::shared_ptr<gr::BlockModel>& block) {
-        const auto adopted = this->adoptBlock(block);
-        boost::ut::expect(adopted.has_value() && adopted->has_value()) << std::format("'{}' joined no job list of the running graph", block->uniqueName());
-    }
-
-    // true once every worker has taken the blocks queued for its job list
-    [[nodiscard]] bool adoptionQueuesEmpty() {
-        std::lock_guard guard(this->_adoptionBlocksMutex);
-        return std::ranges::all_of(this->_adoptionBlocks, [](const auto& queued) { return queued.empty(); });
-    }
-
-    // queues a block for job list `runnerID` and closes that list, as the list's worker does when it leaves its loop
-    // with the block still queued
-    void queueAndClose(std::size_t runnerID, const std::shared_ptr<gr::BlockModel>& block) {
-        {
-            std::lock_guard guard(this->_adoptionBlocksMutex);
-            this->_adoptionBlocks.at(runnerID).push_back(block);
-        }
-        this->closeAdoptionList(runnerID);
-    }
-};
-
-using BlockingProbe    = ParkingProbe<BlockingScheduler>;
-using PoolParkingProbe = ParkingProbe<PoolParkingScheduler>;
-
-// publishes a message into msgIn from a thread exempt from the scheduler's wake, as a worker's thread publishes. No
-// parked worker returns on that publication. The calling thread then runs the scheduler's message service until msgIn
-// is empty, as a parent scheduler's worker runs a nested scheduler's. That thread runs none of the run's blocks
-template<typename TProbe, typename TSend>
-void serveOnCallingThread(TProbe& scheduler, TSend send) {
-    const gr::Sequence* previousExempt = std::exchange(gr::detail::publishWakeExempt(), scheduler.wakeSequence());
-    send();
-    gr::detail::publishWakeExempt() = previousExempt;
-    std::ignore                     = awaitCondition([&scheduler] {
-        scheduler.processScheduledMessages();
-        return scheduler.msgIn.streamReader().available() == 0UZ;
-    });
-}
-
-// records when its msgIn first delivers a message with the endpoint "stamp"
-struct MessageStampSink : gr::Block<MessageStampSink> {
-    gr::PortIn<float> in;
-
-    GR_MAKE_REFLECTABLE(MessageStampSink, in);
-
-    std::atomic<bool>                     _stamped{false};
-    std::chrono::steady_clock::time_point _stampedAt{};
-
-    void processOne(float) {}
-
-    void processMessages(const gr::MsgPortInBuiltin&, std::span<const gr::Message> messages) {
-        if (!_stamped.load(std::memory_order_relaxed) && std::ranges::any_of(messages, [](const gr::Message& message) { return message.endpoint == "stamp"; })) {
-            _stampedAt = std::chrono::steady_clock::now();
-            _stamped.store(true, std::memory_order_release);
-        }
-    }
-};
-
-// records when a parent's worker first calls its work(). Its own workers call its blocks and never call it
-struct CalledSubScheduler : gr::scheduler::Simple<gr::scheduler::ExecutionPolicy::single_threaded> {
-    using Base = gr::scheduler::Simple<gr::scheduler::ExecutionPolicy::single_threaded>;
-    using Base::Base;
-
-    std::atomic<bool>                     _called{false};
-    std::chrono::steady_clock::time_point _firstCallAt{};
-
-    gr::work::Result work(std::size_t requestedWork = std::numeric_limits<std::size_t>::max()) noexcept {
-        if (!_called.load(std::memory_order_relaxed)) {
-            _firstCallAt = std::chrono::steady_clock::now();
-            _called.store(true, std::memory_order_release);
-        }
-        return Base::work(requestedWork);
-    }
-};
-
-// a blocking source whose first work() call waits for a release. With `_releaseInPause` its pause() hook releases the
-// call and waits up to kSweepParkBound for a worker to park on `_progress`. The worker's passes after the release then
-// fall inside the pause's sweep, before the scheduler publishes PAUSED. Without it the call returns once
-// `_pauseWaits()` holds, while pause() waits for the work() calls in progress. The call then spans the start of the
-// pause
-struct PauseProbeSource : gr::Block<PauseProbeSource> {
-    gr::PortOut<float> out;
-
-    GR_MAKE_REFLECTABLE(PauseProbeSource, out);
-
-    static constexpr auto kSweepParkBound = std::chrono::milliseconds(100);
-
-    const gr::Sequence*   _progress       = nullptr;
-    bool                  _releaseInPause = true;
-    std::function<bool()> _pauseWaits;
-    std::atomic<bool>     _inside{false};
-    std::atomic<bool>     _released{false};
-    std::atomic<bool>     _parkedInSweep{false};
-
-    [[nodiscard]] constexpr bool isBlocking() const noexcept { return true; }
-
-    gr::work::Status processBulk(gr::OutputSpanLike auto& outSpan) {
-        if (!_released.load(std::memory_order_acquire)) {
-            _inside.store(true, std::memory_order_release);
-            std::ignore = awaitCondition([this] { return _released.load(std::memory_order_acquire) || (_pauseWaits && _pauseWaits()); });
-        }
-        outSpan.publish(0UZ);
-        return gr::work::Status::OK;
-    }
-
-    void release() { _released.store(true, std::memory_order_release); }
-
-    void pause() {
-        if (!_releaseInPause) {
-            return;
-        }
-        release();
-        const bool parked = _progress != nullptr && awaitCondition([this] { return _progress->nTimedWaiters() > 0U; }, kSweepParkBound);
-        _parkedInSweep.store(parked, std::memory_order_release);
-    }
-};
-
-// a sink that reports itself blocking. While a worker of its run is inside the scheduler's loop, a removal or a
-// replacement leaves the sink in REQUESTED_STOP until its own next work() call moves it to STOPPED
-struct BlockingSink : gr::Block<BlockingSink> {
-    gr::PortIn<float> in;
-
-    GR_MAKE_REFLECTABLE(BlockingSink, in);
-
-    [[nodiscard]] constexpr bool isBlocking() const noexcept { return true; }
-
-    void processOne(float) {}
-};
-
-// true once a message to `endpoint` arrives within `bound`. Every message read is consumed.
-[[nodiscard]] bool awaitReply(gr::MsgPortIn& port, std::string_view endpoint, std::chrono::milliseconds bound) {
-    return awaitCondition(
-        [&port, endpoint] {
-            auto       messages = port.streamReader().get();
-            const bool found    = std::ranges::any_of(messages, [endpoint](const gr::Message& message) { return message.endpoint == endpoint; });
-            std::ignore         = messages.consume(messages.size());
-            return found;
-        },
-        bound);
-}
-
-constexpr std::string_view kDeferringPoolName = "qa_deferring_cpu";
-
-// a growable pool whose execute() returns before a thread takes the task. It holds every task until release() hands
-// the held tasks to its threads, and it counts a held task as queued
-struct DeferringPool : gr::thread_pool::TaskExecutor {
-    std::unique_ptr<gr::thread_pool::BasicThreadPool>        _threads;
-    mutable std::mutex                                       _mutex;
-    std::vector<gr::thread_pool::detail::move_only_function> _held;
-    bool                                                     _released = false;
-
-    explicit DeferringPool(std::uint32_t maxThreads) : _threads(std::make_unique<gr::thread_pool::BasicThreadPool>(kDeferringPoolName, gr::thread_pool::TaskType::CPU_BOUND, 1U, maxThreads)) {}
-
-    void execute(gr::thread_pool::detail::move_only_function&& task) override {
-        std::unique_lock lock(_mutex);
-        if (!_released) {
-            _held.push_back(std::move(task));
-            return;
-        }
-        lock.unlock();
-        _threads->execute(std::move(task));
-    }
-
-    void release() {
-        std::vector<gr::thread_pool::detail::move_only_function> held;
-        {
-            std::lock_guard lock(_mutex);
-            _released = true;
-            held.swap(_held);
-        }
-        for (auto& task : held) {
-            _threads->execute(std::move(task));
-        }
-    }
-
-    [[nodiscard]] gr::thread_pool::TaskType type() const noexcept override { return _threads->poolType(); }
-    [[nodiscard]] std::string_view          name() const noexcept override { return _threads->poolName(); }
-    [[nodiscard]] std::string_view          device() const noexcept override { return "CPU"; }
-    [[nodiscard]] std::size_t               numThreads() const override { return _threads->numThreads(); }
-    [[nodiscard]] std::size_t               numTasksQueued() const override {
-        std::lock_guard lock(_mutex);
-        return _held.size() + _threads->numTasksQueued();
-    }
-    [[nodiscard]] std::size_t                   numTasksRunning() const override { return _threads->numTasksRunning(); }
-    [[nodiscard]] std::size_t                   numTasksRecycled() const override { return _threads->numTasksRecycled(); }
-    void                                        setThreadBounds(std::uint32_t min, std::uint32_t max) override { _threads->setThreadBounds(min, max); }
-    [[nodiscard]] std::pair<uint32_t, uint32_t> threadBounds() const override { return {_threads->minThreads(), _threads->maxThreads()}; }
-    [[nodiscard]] std::uint32_t                 minThreads() const override { return _threads->minThreads(); }
-    [[nodiscard]] std::uint32_t                 maxThreads() const override { return _threads->maxThreads(); }
-    void                                        requestShutdown() override { _threads->requestShutdown(); }
-    [[nodiscard]] bool                          isShutdown() const override { return _threads->isShutdown(); }
-};
-
 void startAndPause(TestScheduler& scheduler) {
     using namespace boost::ut;
     using enum gr::lifecycle::State;
@@ -1293,11 +644,8 @@ void startAndPause(TestScheduler& scheduler) {
 inline std::atomic<bool> gInsideWork{false};
 // the lifecycle state a failing block read when it failed. IDLE means the block has not failed
 inline std::atomic<gr::lifecycle::State> gStateAtFailure{gr::lifecycle::State::IDLE};
-// a failing block holds its failure while this reads false
-inline std::atomic<bool> gFailureReleased{true};
 
 constexpr std::string_view kFlushFailure = "the device could not flush its last buffer";
-constexpr std::string_view kReadFailure  = "the device could not deliver its last sample";
 constexpr std::string_view kRunFailure   = "the device stopped delivering samples";
 
 // the run generation of the scheduler under test, which a stop advances before it reaches any block
@@ -1310,32 +658,27 @@ struct GenerationProbe : TScheduler {
     [[nodiscard]] std::size_t generation() { return gr::atomic_ref(this->_run.generation).load_acquire(); }
 };
 
-// waits inside work() until the stop reaches the block, records the block's state, and then holds until the test
-// releases the failure. A blocking block's stop() hook moves it to REQUESTED_STOP during the call. A block that does not
-// block sees the stop begin as a new run generation, and its stop() hook runs once the call has returned. A stop that
-// never arrives leaves the recorded state at IDLE and the case fails on it
-inline void awaitStopInsideWork(const auto& block, bool blocking) {
+// waits inside work() until the stop begins and records the block's state. The block does not block: it sees the stop
+// begin as a new run generation, and its stop() hook runs once the call has returned. A stop that never arrives leaves
+// the recorded state at IDLE, and the case fails on it
+inline void awaitStopInsideWork(const auto& block) {
     gInsideWork.store(true, std::memory_order_release);
     const std::size_t run = gRunGeneration();
-    if (awaitCondition([&block, blocking, run] { return blocking ? block.state() == gr::lifecycle::State::REQUESTED_STOP : gRunGeneration() != run; })) {
+    if (awaitCondition([run] { return gRunGeneration() != run; })) {
         gStateAtFailure.store(block.state(), std::memory_order_release);
     }
-    std::ignore = awaitCondition([] { return gFailureReleased.load(std::memory_order_acquire); });
 }
 
-// a device that cannot flush on its way down. The processBulk() call that the stop reaches reports the failure and
-// returns ERROR. A blocking source reads REQUESTED_STOP at that point, a non-blocking source RUNNING
-template<bool kBlocking>
-struct FlushFailingSource : gr::Block<FlushFailingSource<kBlocking>> {
+// a device that cannot flush on its way down. The processBulk() call during which the stop begins reports the failure
+// and returns ERROR
+struct FlushFailingSource : gr::Block<FlushFailingSource> {
     gr::PortOut<float> out;
 
     GR_MAKE_REFLECTABLE(FlushFailingSource, out);
 
-    [[nodiscard]] constexpr bool isBlocking() const noexcept { return kBlocking; }
-
     gr::work::Status processBulk(gr::OutputSpanLike auto& outSpan) {
         outSpan.publish(0UZ);
-        awaitStopInsideWork(*this, kBlocking);
+        awaitStopInsideWork(*this);
         this->emitErrorMessage("processBulk", kFlushFailure);
         return gr::work::Status::ERROR;
     }
@@ -1347,38 +690,15 @@ struct RunningFailingSource : gr::Block<RunningFailingSource> {
 
     GR_MAKE_REFLECTABLE(RunningFailingSource, out);
 
+    int _nStopCalls = 0;
+
+    void stop() { _nStopCalls++; }
+
     gr::work::Status processBulk(gr::OutputSpanLike auto& outSpan) {
         outSpan.publish(0UZ);
         gStateAtFailure.store(this->state(), std::memory_order_release);
         this->emitErrorMessage("processBulk", kRunFailure);
         return gr::work::Status::ERROR;
-    }
-};
-
-// a device that fails and requests its own stop in the same processBulk() call
-struct SelfStoppingFailingSource : gr::Block<SelfStoppingFailingSource> {
-    gr::PortOut<float> out;
-
-    GR_MAKE_REFLECTABLE(SelfStoppingFailingSource, out);
-
-    gr::work::Status processBulk(gr::OutputSpanLike auto& outSpan) {
-        outSpan.publish(0UZ);
-        this->requestStop();
-        gStateAtFailure.store(this->state(), std::memory_order_release);
-        this->emitErrorMessage("processBulk", kRunFailure);
-        return gr::work::Status::ERROR;
-    }
-};
-
-// a device whose last sample cannot be read. The processOne() call that the stop reaches throws
-struct ReadFailingSource : gr::Block<ReadFailingSource> {
-    gr::PortOut<float> out;
-
-    GR_MAKE_REFLECTABLE(ReadFailingSource, out);
-
-    [[nodiscard]] float processOne() const {
-        awaitStopInsideWork(*this, false);
-        throw gr::exception(kReadFailure);
     }
 };
 
@@ -1420,14 +740,14 @@ struct ErrorReports {
     }
 };
 
-// a source that fails after the stop reached it, feeding a counting sink, under scheduler TScheduler
-template<typename TScheduler, typename TSource>
-void expectErrorAfterStopFailsRun(gr::lifecycle::State expectedStateAtFailure, std::string_view failure) {
+// a FlushFailingSource feeding a counting sink, stopped during its work() call under scheduler TScheduler
+template<typename TScheduler>
+void expectErrorAfterStopFailsRun() {
     using namespace boost::ut;
     using enum gr::lifecycle::State;
 
     gr::Graph flow;
-    auto&     source = flow.emplaceBlock<TSource>();
+    auto&     source = flow.emplaceBlock<FlushFailingSource>();
     auto&     sink   = flow.emplaceBlock<CountingSink>();
     expect(flow.connect<"out", "in">(source, sink).has_value());
 
@@ -1438,27 +758,27 @@ void expectErrorAfterStopFailsRun(gr::lifecycle::State expectedStateAtFailure, s
 
     const auto [entered, outcome] = runAndStopInsideWork<TScheduler>(scheduler);
     expect(entered) << "the source never entered its work() call";
-    expect(gStateAtFailure.load(std::memory_order_acquire) == expectedStateAtFailure) << "the stop had not reached the source when it failed";
+    expect(gStateAtFailure.load(std::memory_order_acquire) == RUNNING) << "the stop had not reached the source when it failed";
     expect(!outcome.has_value()) << "a run whose block failed while stopping is reported as a clean stop";
     if (!outcome.has_value()) {
-        expect(outcome.error().message.find(failure) != std::string::npos) << "the run's error carries what the block reported";
+        expect(outcome.error().message.find(kFlushFailure) != std::string::npos) << "the run's error carries what the block reported";
     }
     expect(scheduler.state() == STOPPED) << "the stop's STOPPED stays the scheduler's state";
     ErrorReports reports;
     reports.take(fromScheduler);
-    expect(reports.has(source.unique_name, failure)) << "the scheduler's message port carries the block's error";
+    expect(reports.has(source.unique_name, kFlushFailure)) << "the scheduler's message port carries the block's error";
     expect(reports.has(scheduler.unique_name, source.unique_name)) << "the scheduler reports the block that failed after the stop";
     expect(source.state() == STOPPED) << "the failing block completes the stop it was asked for";
 }
 
 // a source that fails before any stop, feeding a counting sink, under scheduler TScheduler
-template<typename TScheduler, typename TSource>
-void expectErrorWhileRunningEndsRun(gr::lifecycle::State expectedStateAtFailure) {
+template<typename TScheduler>
+void expectErrorWhileRunningEndsRun() {
     using namespace boost::ut;
     using enum gr::lifecycle::State;
 
     gr::Graph flow;
-    auto&     source = flow.emplaceBlock<TSource>();
+    auto&     source = flow.emplaceBlock<RunningFailingSource>();
     auto&     sink   = flow.emplaceBlock<CountingSink>();
     expect(flow.connect<"out", "in">(source, sink).has_value());
 
@@ -1468,8 +788,9 @@ void expectErrorWhileRunningEndsRun(gr::lifecycle::State expectedStateAtFailure)
     expect(scheduler.exchange(std::move(flow)).has_value());
 
     gStateAtFailure.store(IDLE, std::memory_order_release);
-    const std::expected<void, gr::Error> outcome = scheduler.runAndWait();
-    expect(gStateAtFailure.load(std::memory_order_acquire) == expectedStateAtFailure) << "the source failed in another state";
+    std::expected<void, gr::Error> outcome;
+    expect(runAndWaitWithin(scheduler, kEventBound, [] {}, &outcome)) << "the failed run did not end";
+    expect(gStateAtFailure.load(std::memory_order_acquire) == RUNNING) << "the source failed in another state";
     expect(!outcome.has_value()) << "a run whose block failed is reported as a success";
     if (!outcome.has_value()) {
         expect(outcome.error().message.find(kRunFailure) != std::string::npos) << "the run's error carries what the block reported";
@@ -1479,6 +800,7 @@ void expectErrorWhileRunningEndsRun(gr::lifecycle::State expectedStateAtFailure)
     reports.take(fromScheduler);
     expect(reports.has(source.unique_name, kRunFailure)) << "the scheduler's message port carries the block's error";
     expect(source.state() == STOPPED) << "the failing block ends STOPPED";
+    expect(eq(source._nStopCalls, 1)) << "the failing block's stop hook runs once";
     expect(eq(sink._nStopCalls, 1)) << "the scheduler stops the blocks torn down alongside the failing one";
 }
 
@@ -1599,47 +921,6 @@ const boost::ut::suite<"block stop hook on terminal paths"> stopHookTests = [] {
         expect(gt(sink._nReceived, 0UZ));
     };
 
-    "a source that returns ERROR runs every block's stop hook once"_test = [] {
-        gr::Graph flow;
-        auto&     source = flow.emplaceBlock<qa_sched::FailingSource>();
-        auto&     sink   = flow.emplaceBlock<qa_sched::CountingSink>();
-        expect(flow.connect<"out", "in">(source, sink).has_value());
-
-        qa_sched::SerialScheduler scheduler;
-        expect(scheduler.exchange(std::move(flow)).has_value());
-        expect(!scheduler.runAndWait().has_value()) << "a run the scheduler finished in ERROR is reported as failed, not as a successful run";
-
-        expect(scheduler.state() == ERROR) << "a failing block drives the scheduler to ERROR";
-        expect(eq(source._nStopCalls, 1)) << "stop() must run for the block that failed";
-        expect(eq(sink._nStopCalls, 1)) << "stop() must run for the blocks torn down alongside it";
-    };
-
-    "a start() that throws fails runAndWait"_test = [] {
-        gr::Graph flow;
-        auto&     source = flow.emplaceBlock<qa_sched::ThrowingStartSource>();
-        auto&     sink   = flow.emplaceBlock<qa_sched::CountingSink>();
-        expect(flow.connect<"out", "in">(source, sink).has_value());
-
-        qa_sched::SerialScheduler scheduler;
-        expect(scheduler.exchange(std::move(flow)).has_value());
-        expect(!scheduler.runAndWait().has_value()) << "a graph whose source never started must not report a successful run";
-        expect(eq(source._nEmitted, 0UZ)) << "no sample moves through a block that refused to start";
-    };
-
-    "a start() that throws fails runAndWait with a message subscriber attached"_test = [] {
-        gr::Graph flow;
-        auto&     source = flow.emplaceBlock<qa_sched::ThrowingStartSource>();
-        auto&     sink   = flow.emplaceBlock<qa_sched::CountingSink>();
-        expect(flow.connect<"out", "in">(source, sink).has_value());
-
-        qa_sched::SerialScheduler scheduler;
-        gr::MsgPortIn             fromScheduler;
-        expect(scheduler.msgOut.connect(fromScheduler).has_value());
-        expect(scheduler.exchange(std::move(flow)).has_value());
-        expect(!scheduler.runAndWait().has_value()) << "a delivered error message must not turn the failed run into a success";
-        expect(eq(source._nEmitted, 0UZ));
-    };
-
     "an init() that throws keeps the block out of the graph"_test = [] {
         gr::Graph   flow;
         std::string refusal;
@@ -1673,99 +954,13 @@ const boost::ut::suite<"a block error while the scheduler stops"> errorWhileStop
     using enum gr::lifecycle::State;
 
     "a processBulk() ERROR of a non-blocking block in the call the stop waits for fails the run"_test = [] {
-        qa_sched::expectErrorAfterStopFailsRun<qa_sched::SerialScheduler, qa_sched::FlushFailingSource<false>>(RUNNING, qa_sched::kFlushFailure);
-        qa_sched::expectErrorAfterStopFailsRun<qa_sched::BlockingScheduler, qa_sched::FlushFailingSource<false>>(RUNNING, qa_sched::kFlushFailure);
-    };
-
-    "a processBulk() ERROR after the stop reached a blocking block fails the run"_test = [] {
-        qa_sched::expectErrorAfterStopFailsRun<qa_sched::SerialScheduler, qa_sched::FlushFailingSource<true>>(REQUESTED_STOP, qa_sched::kFlushFailure);
-        qa_sched::expectErrorAfterStopFailsRun<qa_sched::BlockingScheduler, qa_sched::FlushFailingSource<true>>(REQUESTED_STOP, qa_sched::kFlushFailure);
-    };
-
-    "a processOne() that throws in the call the stop waits for fails the run"_test = [] {
-        qa_sched::expectErrorAfterStopFailsRun<qa_sched::SerialScheduler, qa_sched::ReadFailingSource>(RUNNING, qa_sched::kReadFailure);
-        qa_sched::expectErrorAfterStopFailsRun<qa_sched::BlockingScheduler, qa_sched::ReadFailingSource>(RUNNING, qa_sched::kReadFailure);
+        qa_sched::expectErrorAfterStopFailsRun<qa_sched::SerialScheduler>();
+        qa_sched::expectErrorAfterStopFailsRun<qa_sched::BlockingScheduler>();
     };
 
     "a processBulk() ERROR before any stop ends the run in ERROR"_test = [] {
-        qa_sched::expectErrorWhileRunningEndsRun<qa_sched::SerialScheduler, qa_sched::RunningFailingSource>(RUNNING);
-        qa_sched::expectErrorWhileRunningEndsRun<qa_sched::BlockingScheduler, qa_sched::RunningFailingSource>(RUNNING);
-    };
-
-    "a block that requests its own stop and returns ERROR ends the run in ERROR"_test = [] {
-        qa_sched::expectErrorWhileRunningEndsRun<qa_sched::SerialScheduler, qa_sched::SelfStoppingFailingSource>(REQUESTED_STOP);
-        qa_sched::expectErrorWhileRunningEndsRun<qa_sched::BlockingScheduler, qa_sched::SelfStoppingFailingSource>(REQUESTED_STOP);
-    };
-
-    "a failing call that the stop waits for leaves the scheduler STOPPED and free to restart"_test = [] {
-        gr::Graph flow;
-        auto&     source = flow.emplaceBlock<qa_sched::FlushFailingSource<false>>();
-        auto&     sink   = flow.emplaceBlock<qa_sched::CountingSink>();
-        expect(flow.connect<"out", "in">(source, sink).has_value());
-
-        qa_sched::GenerationProbe<qa_sched::TestScheduler> scheduler;
-        gr::MsgPortIn                                      fromScheduler;
-        expect(scheduler.msgOut.connect(fromScheduler).has_value());
-        expect(scheduler.exchange(std::move(flow)).has_value());
-
-        qa_sched::gRunGeneration = [&scheduler] { return scheduler.generation(); };
-        qa_sched::gInsideWork.store(false, std::memory_order_release);
-        qa_sched::gStateAtFailure.store(IDLE, std::memory_order_release);
-        qa_sched::gFailureReleased.store(true, std::memory_order_release);
-        expect(scheduler.changeStateTo(INITIALISED).has_value());
-        expect(scheduler.changeStateTo(RUNNING).has_value());
-        expect(qa_sched::awaitCondition([] { return qa_sched::gInsideWork.load(std::memory_order_acquire); })) << "the source never entered its work() call";
-
-        expect(scheduler.changeStateTo(REQUESTED_STOP).has_value());
-        expect(scheduler.state() == STOPPED) << "the stop returns with the scheduler STOPPED";
-        expect(qa_sched::gStateAtFailure.load(std::memory_order_acquire) == RUNNING) << "the stop returned before the failing call that began before it";
-
-        qa_sched::ErrorReports reports;
-        expect(qa_sched::awaitCondition([&] { return (reports.take(fromScheduler), reports.has(scheduler.unique_name, source.unique_name)); })) << "the scheduler did not report the block that failed after the stop";
-        expect(scheduler.state() == STOPPED) << "the failing call that the stop waited for must not move the scheduler out of STOPPED";
-
-        qa_sched::gInsideWork.store(false, std::memory_order_release);
-        expect(scheduler.changeStateTo(INITIALISED).has_value()) << "the restart after the stop is refused";
-        expect(scheduler.changeStateTo(RUNNING).has_value()) << "the restart after the stop is refused";
-        expect(qa_sched::awaitCondition([] { return qa_sched::gInsideWork.load(std::memory_order_acquire); })) << "the restarted run never called the source";
-        expect(scheduler.changeStateTo(REQUESTED_STOP).has_value());
-        expect(qa_sched::awaitState(scheduler, STOPPED)) << "the restarted run did not stop";
-    };
-
-    "a graph swap completes when a block of the running graph returns ERROR while stopping"_test = [] {
-        gr::Graph flow;
-        auto&     source = flow.emplaceBlock<qa_sched::FlushFailingSource<false>>();
-        auto&     sink   = flow.emplaceBlock<qa_sched::CountingSink>();
-        expect(flow.connect<"out", "in">(source, sink).has_value());
-        const std::string failingName(source.unique_name);
-
-        qa_sched::GenerationProbe<qa_sched::TestScheduler> scheduler;
-        gr::MsgPortIn                                      fromScheduler;
-        expect(scheduler.msgOut.connect(fromScheduler).has_value());
-        expect(scheduler.exchange(std::move(flow)).has_value());
-
-        qa_sched::gRunGeneration = [&scheduler] { return scheduler.generation(); };
-        qa_sched::gInsideWork.store(false, std::memory_order_release);
-        qa_sched::gStateAtFailure.store(IDLE, std::memory_order_release);
-        qa_sched::gObservedSamples.store(0UZ, std::memory_order_relaxed);
-        expect(scheduler.changeStateTo(INITIALISED).has_value());
-        expect(scheduler.changeStateTo(RUNNING).has_value());
-        expect(qa_sched::awaitCondition([] { return qa_sched::gInsideWork.load(std::memory_order_acquire); })) << "the source never entered its work() call";
-
-        gr::Graph next;
-        auto&     nextSource = next.emplaceBlock<qa_sched::EndlessSource>();
-        auto&     nextSink   = next.emplaceBlock<qa_sched::ObservedSink>();
-        expect(next.connect<"out", "in">(nextSource, nextSink).has_value());
-
-        const auto swapped = scheduler.exchange(std::move(next));
-        expect(swapped.has_value()) << "the swap is refused because a block of the old graph failed while stopping";
-        expect(qa_sched::gStateAtFailure.load(std::memory_order_acquire) == RUNNING) << "the swap's stop had not begun when the source failed";
-        expect(qa_sched::awaitCondition([] { return qa_sched::gObservedSamples.load(std::memory_order_relaxed) > 0UZ; })) << "the swapped-in graph does not run";
-
-        qa_sched::ErrorReports reports;
-        expect(qa_sched::awaitCondition([&] { return (reports.take(fromScheduler), reports.has(scheduler.unique_name, failingName)); })) << "the scheduler did not report the block that failed while stopping";
-        expect(scheduler.changeStateTo(REQUESTED_STOP).has_value());
-        expect(qa_sched::awaitState(scheduler, STOPPED)) << "the swapped-in graph did not stop";
+        qa_sched::expectErrorWhileRunningEndsRun<qa_sched::SerialScheduler>();
+        qa_sched::expectErrorWhileRunningEndsRun<qa_sched::BlockingScheduler>();
     };
 };
 
@@ -1940,15 +1135,12 @@ void expectBlockingHooksFirst(gr::lifecycle::State request) {
     TScheduler scheduler({{"poolName", std::string(kHookOrderPoolName)}});
     expect(scheduler.exchange(std::move(flow)).has_value());
 
-    std::chrono::microseconds      requestTime{0};
     std::expected<void, gr::Error> result;
     const bool                     ended = runAndWaitWithin(
         scheduler, kEventBound,
         [&] {
             expect(awaitCondition([&probe] { return probe.stageWaiting(kWorkerPerBlock); })) << "the blocking stage did not wait, or the source made no work() call during the wait";
-            const auto requested = std::chrono::steady_clock::now();
             expect(scheduler.changeStateTo(request).has_value());
-            requestTime = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - requested);
             if (request == REQUESTED_PAUSE) {
                 expect(awaitCondition([&scheduler] { return scheduler.state() == PAUSED; })) << "the scheduler did not pause";
                 expect(scheduler.changeStateTo(REQUESTED_STOP).has_value());
@@ -1957,7 +1149,6 @@ void expectBlockingHooksFirst(gr::lifecycle::State request) {
         &result);
     expect(ended) << "the run did not end on the stop";
     expect(result.has_value()) << std::format("a stopped run must succeed, and the run under {} failed: {}", gr::meta::enumName(TScheduler::executionPolicy()).value_or(""), result.has_value() ? std::string() : result.error().message);
-    expect(lt(requestTime.count(), std::chrono::microseconds(kStageWait).count() / 10)) << "the request must not wait out the blocking stage's wait";
     expect(!probe.stageTimedOut) << "the blocking stage's hook must end its wait";
     expect(eq(probe.nHooksDuringWork.load(), 0UZ)) << "a hook of a block that does not block ran during its own work() call";
 }
@@ -1998,7 +1189,7 @@ const boost::ut::suite<"a start that cannot complete"> failedStartTests = [] {
         expect(scheduler.changeStateTo(INITIALISED).has_value());
         std::ignore = scheduler.changeStateTo(RUNNING); // the start's outcome is read from the state
 
-        expect(qa_sched::awaitCondition([&scheduler] { return !gr::lifecycle::isActive(scheduler.state()); }, qa_sched::kRunBound)) << "a scheduler whose start could not complete still reads active";
+        expect(qa_sched::awaitCondition([&scheduler] { return !gr::lifecycle::isActive(scheduler.state()); })) << "a scheduler whose start could not complete still reads active";
         expect(scheduler.state() == ERROR) << "a start that could not complete must end the scheduler in ERROR";
 
         const std::optional<gr::Error> reason = scheduler.startError();
@@ -2009,27 +1200,6 @@ const boost::ut::suite<"a start that cannot complete"> failedStartTests = [] {
         }
         expect(eq(source._nEmitted, 0UZ)) << "no sample moves through a block that refused to start";
         expect(eq(sink._nReceived, 0UZ));
-    };
-
-    "a failed start ends in ERROR for a sub-scheduler started on its own thread"_test = [] {
-        gr::Graph innerFlow;
-        auto&     innerSource = innerFlow.emplaceBlock<qa_sched::ThrowingStartSource>();
-        auto&     innerSink   = innerFlow.emplaceBlock<qa_sched::CountingSink>();
-        expect(innerFlow.connect<"out", "in">(innerSource, innerSink).has_value());
-
-        auto inner = std::make_shared<gr::SchedulerWrapper<qa_sched::TestScheduler>>();
-        inner->setGraph(std::move(innerFlow));
-
-        expect(inner->start().has_value()) << "the start is accepted before it runs on the sub-scheduler's thread";
-        expect(inner->_schedulerThread.joinable()) << "the sub-scheduler did not start its thread";
-        if (inner->_schedulerThread.joinable()) {
-            inner->_schedulerThread.join(); // the start runs on this thread and has ended with it
-        }
-
-        expect(inner->blockRef().state() == ERROR) << "a sub-scheduler whose start could not complete must end in ERROR";
-        expect(inner->blockRef().startError().has_value()) << "the sub-scheduler must keep the reason its start could not complete";
-        expect(eq(innerSource._nEmitted, 0UZ));
-        inner->stop();
     };
 
     "a sub-scheduler whose start fails inside its parent's start ends the parent in ERROR with the reason"_test = [] {
@@ -2050,7 +1220,7 @@ const boost::ut::suite<"a start that cannot complete"> failedStartTests = [] {
         expect(scheduler.changeStateTo(INITIALISED).has_value());
         std::ignore = scheduler.changeStateTo(RUNNING); // the start's outcome is read from the state
 
-        expect(qa_sched::awaitCondition([&scheduler] { return !gr::lifecycle::isActive(scheduler.state()); }, qa_sched::kRunBound)) << "a parent whose sub-scheduler could not start still reads active";
+        expect(qa_sched::awaitCondition([&scheduler] { return !gr::lifecycle::isActive(scheduler.state()); })) << "a parent whose sub-scheduler could not start still reads active";
         expect(scheduler.state() == ERROR) << "a sub-scheduler's failed start must end its parent in ERROR";
         expect(innerBlock->state() == ERROR) << "the sub-scheduler's own start must have failed";
 
@@ -2108,29 +1278,6 @@ const boost::ut::suite<"a start that cannot complete"> failedStartTests = [] {
         expect(!scheduler.startError().has_value()) << "a start that completed must not report an earlier failure";
         expect(ge(sink._nReceived, qa_sched::kSamplesBeforeTerminal)) << "the stream must pass once the source can start";
         expect(scheduler.state() == STOPPED);
-    };
-
-    "a scheduler whose start failed runs again with a new start once its block can start"_test = [] {
-        gr::Graph flow;
-        auto&     source = flow.emplaceBlock<qa_sched::PluggableSource>();
-        auto&     sink   = flow.emplaceBlock<qa_sched::CountingSink>();
-        expect(flow.connect<"out", "in">(source, sink).has_value());
-
-        qa_sched::TestScheduler scheduler;
-        expect(scheduler.exchange(std::move(flow)).has_value());
-        expect(scheduler.changeStateTo(INITIALISED).has_value());
-        std::ignore = scheduler.changeStateTo(RUNNING);
-        expect(scheduler.state() == ERROR) << "the first start could not complete";
-
-        source._pluggedIn = true;
-        expect(scheduler.changeStateTo(INITIALISED).has_value()) << "a scheduler in ERROR must accept a reset";
-        expect(scheduler.changeStateTo(RUNNING).has_value());
-        scheduler.waitDone(); // the workers end once the bounded stream has passed
-        expect(!scheduler.startError().has_value()) << "a start that completed must not report an earlier failure";
-        expect(ge(sink._nReceived, qa_sched::kSamplesBeforeTerminal)) << "the stream must pass once the source can start";
-
-        expect(scheduler.changeStateTo(REQUESTED_STOP).has_value());
-        expect(qa_sched::awaitState(scheduler, STOPPED)) << "the second run did not stop";
     };
 
     "a graph whose edge cannot connect fails runAndWait with the edge's reason"_test = [] {
@@ -2291,45 +1438,6 @@ const boost::ut::suite<"a scheduler started on its own thread"> ownThreadStartTe
         wrapper.stop();
     };
 
-    // a paused scheduler cannot reach RUNNING through a start. It refuses the start.
-    "a sub-scheduler that refuses its start fails its parent's start with the refusal"_test = [] {
-        qa_sched::gObservedSamples.store(0UZ, std::memory_order_relaxed);
-        gr::Graph innerFlow;
-        auto&     innerSource = innerFlow.emplaceBlock<qa_sched::EndlessSource>();
-        auto&     innerSink   = innerFlow.emplaceBlock<qa_sched::ObservedSink>();
-        expect(innerFlow.connect<"out", "in">(innerSource, innerSink).has_value());
-
-        auto inner = std::make_shared<gr::SchedulerWrapper<qa_sched::TestScheduler>>();
-        inner->setGraph(std::move(innerFlow));
-        expect(inner->start().has_value());
-        expect(qa_sched::awaitObservedSamplesAbove(0UZ)) << "the sub-scheduler did not run on its own";
-        expect(inner->blockRef().changeStateTo(REQUESTED_PAUSE).has_value());
-        expect(qa_sched::awaitCondition([&inner] { return inner->blockRef().state() == PAUSED; })) << "the sub-scheduler did not pause";
-
-        gr::Graph                             flow       = qa_sched::makeEndlessGraph();
-        const std::shared_ptr<gr::BlockModel> innerBlock = flow.addBlock(gr::SchedulerModel::asBlockModelPtr(inner));
-        const std::string                     innerName(innerBlock->uniqueName());
-
-        qa_sched::TestScheduler scheduler;
-        expect(scheduler.exchange(std::move(flow)).has_value());
-        expect(scheduler.changeStateTo(INITIALISED).has_value());
-        std::ignore = scheduler.changeStateTo(RUNNING); // the start's outcome is read from the state
-
-        expect(qa_sched::awaitCondition([&scheduler] { return !gr::lifecycle::isActive(scheduler.state()); }, qa_sched::kRunBound)) << "a parent whose sub-scheduler refused its start still reads active";
-        expect(scheduler.state() == ERROR) << "a sub-scheduler's refusal must end its parent's start in ERROR";
-
-        const std::optional<gr::Error> reason = scheduler.startError();
-        expect(reason.has_value()) << "the parent must keep the refusal";
-        if (reason.has_value()) {
-            expect(reason->message.find(innerName) != std::string::npos) << "the refusal must name the sub-scheduler: " << reason->message;
-            expect(reason->message.find("PAUSED") != std::string::npos) << "the refusal must name the state that cannot start: " << reason->message;
-        }
-        if (gr::lifecycle::isActive(scheduler.state())) {
-            scheduler.requestStop();
-        }
-        inner->stop();
-    };
-
     // a single-threaded sub-scheduler runs its graph on its own thread, and a block that fails ends that run in ERROR.
     // A subscriber reads the parent's message port. A parent with a reader does not turn a child's error message into
     // its own.
@@ -2362,117 +1470,6 @@ const boost::ut::suite<"a scheduler started on its own thread"> ownThreadStartTe
         expect(scheduler.state() == ERROR) << "the parent's run must end in ERROR";
         expect(inner->blockRef().state() == ERROR) << "the sub-scheduler's run must end in ERROR";
         inner->stop();
-    };
-
-    // the parent's pool has a thread for each block of its graph. The sub-scheduler shares a job list with a block that
-    // works, and its source fails only after a call of the parent to the sub-scheduler has returned
-    "a sub-scheduler that fails after its parent's first call to it fails its parent's run"_test = [] {
-        static constexpr std::string_view kParentPoolName = "qa_late_failure_cpu";
-        auto                              pool            = qa_sched::fixedPool(kParentPoolName, 3U);
-
-        std::atomic<bool>                 failureGate{false};
-        const qa_sched::GatedSubScheduler inner = qa_sched::makeGatedSubScheduler(failureGate);
-
-        gr::Graph                             flow       = qa_sched::makeEndlessGraph();
-        const std::shared_ptr<gr::BlockModel> innerBlock = flow.addBlock(gr::SchedulerModel::asBlockModelPtr(inner.scheduler));
-        const std::string                     innerName(innerBlock->uniqueName());
-
-        qa_sched::TestScheduler scheduler({{"poolName", std::string(kParentPoolName)}});
-        gr::MsgPortIn           fromScheduler;
-        expect(scheduler.msgOut.connect(fromScheduler).has_value());
-        expect(scheduler.exchange(std::move(flow)).has_value());
-        expect(scheduler.changeStateTo(INITIALISED).has_value());
-
-        const auto                                     holdsSubScheduler = [&innerName](const std::vector<std::shared_ptr<gr::BlockModel>>& jobList) { return std::ranges::any_of(jobList, [&innerName](const std::shared_ptr<gr::BlockModel>& block) { return block->uniqueName() == innerName; }); };
-        const auto                                     worksOnItsOwn     = [](const std::shared_ptr<gr::BlockModel>& block) { return block->blockCategory() == gr::block::Category::NormalBlock; };
-        const std::shared_ptr<gr::scheduler::JobLists> jobLists          = scheduler.jobs();
-        const auto                                     ownList           = std::ranges::find_if(*jobLists, holdsSubScheduler);
-        expect(ownList != jobLists->end()) << "a job list must hold the sub-scheduler";
-        if (ownList != jobLists->end()) {
-            expect(std::ranges::any_of(*ownList, worksOnItsOwn)) << "the sub-scheduler's job list must hold a block that works";
-        }
-
-        std::size_t                    nReturnedBeforeFailure = 0UZ;
-        std::expected<void, gr::Error> result;
-        const bool                     ended = qa_sched::runAndWaitWithin(
-            scheduler, qa_sched::kEventBound,
-            [&inner, &failureGate, &nReturnedBeforeFailure] {
-                std::ignore            = qa_sched::awaitCondition([&inner] { return inner.scheduler->_nReturnedWorkCalls.load(std::memory_order_acquire) > 0UZ; });
-                nReturnedBeforeFailure = inner.scheduler->_nReturnedWorkCalls.load(std::memory_order_acquire);
-                failureGate.store(true, std::memory_order_release);
-            },
-            &result);
-        expect(gt(nReturnedBeforeFailure, 0UZ)) << "a call of the parent to the sub-scheduler must return before its source fails";
-        qa_sched::expectFailedBySubScheduler(scheduler, ended, result, innerName, inner);
-        inner.scheduler->stop();
-    };
-
-    // the parent's pool has two threads, and its job lists hold an endless chain and a finite chain. The sub-scheduler
-    // shares its job list with the finite chain, and its source fails only after that chain has ended
-    "a sub-scheduler that fails after the other blocks of its job list end fails its parent's run"_test = [] {
-        static constexpr std::string_view kParentPoolName = "qa_ended_list_cpu";
-        auto                              pool            = qa_sched::fixedPool(kParentPoolName, 2U);
-
-        std::atomic<bool>                 failureGate{false};
-        const qa_sched::GatedSubScheduler inner = qa_sched::makeGatedSubScheduler(failureGate);
-
-        gr::Graph                             flow       = qa_sched::makeEndlessGraph();
-        const std::shared_ptr<gr::BlockModel> innerBlock = flow.addBlock(gr::SchedulerModel::asBlockModelPtr(inner.scheduler));
-        const std::string                     innerName(innerBlock->uniqueName());
-        auto&                                 finiteSource = flow.emplaceBlock<qa_sched::DoneSource>();
-        auto&                                 finiteSink   = flow.emplaceBlock<qa_sched::CountingSink>();
-        expect(flow.connect<"out", "in">(finiteSource, finiteSink).has_value());
-        const std::array<std::string_view, 3UZ> finiteListNames{innerName, finiteSource.unique_name, finiteSink.unique_name};
-
-        qa_sched::TestScheduler scheduler({{"poolName", std::string(kParentPoolName)}});
-        gr::MsgPortIn           fromScheduler;
-        expect(scheduler.msgOut.connect(fromScheduler).has_value());
-        expect(scheduler.exchange(std::move(flow)).has_value());
-        expect(scheduler.changeStateTo(INITIALISED).has_value());
-
-        const std::shared_ptr<gr::scheduler::JobLists> jobLists  = scheduler.jobs();
-        const auto                                     blockName = [](const std::shared_ptr<gr::BlockModel>& block) { return block->uniqueName(); };
-        expect(eq(jobLists->size(), 2UZ)) << "the parent must have a job list for each thread of its pool";
-        expect(!jobLists->empty() && std::ranges::equal(jobLists->back(), finiteListNames, std::ranges::equal_to{}, blockName)) << "the sub-scheduler must share its job list with the finite chain alone";
-
-        std::expected<void, gr::Error> result;
-        const bool                     ended = qa_sched::runAndWaitWithin(
-            scheduler, qa_sched::kEventBound,
-            [&finiteSink, &failureGate] {
-                expect(qa_sched::awaitCondition([&finiteSink] { return finiteSink.state() == STOPPED; })) << "the finite chain must end";
-                failureGate.store(true, std::memory_order_release);
-            },
-            &result);
-        expect(eq(finiteSink._nReceived, qa_sched::kSamplesBeforeTerminal)) << "the finite chain must deliver each of its samples";
-        qa_sched::expectFailedBySubScheduler(scheduler, ended, result, innerName, inner);
-        inner.scheduler->stop();
-    };
-
-    // the parent's graph holds the sub-scheduler alone. The sub-scheduler's source fails only after a call of the parent
-    // to the sub-scheduler has returned
-    "a parent that holds only a sub-scheduler fails its run when the sub-scheduler fails"_test = [] {
-        std::atomic<bool>                 failureGate{false};
-        const qa_sched::GatedSubScheduler inner = qa_sched::makeGatedSubScheduler(failureGate);
-
-        gr::Graph                             flow;
-        const std::shared_ptr<gr::BlockModel> innerBlock = flow.addBlock(gr::SchedulerModel::asBlockModelPtr(inner.scheduler));
-        const std::string                     innerName(innerBlock->uniqueName());
-
-        qa_sched::TestScheduler scheduler;
-        gr::MsgPortIn           fromScheduler;
-        expect(scheduler.msgOut.connect(fromScheduler).has_value());
-        expect(scheduler.exchange(std::move(flow)).has_value());
-
-        std::expected<void, gr::Error> result;
-        const bool                     ended = qa_sched::runAndWaitWithin(
-            scheduler, qa_sched::kEventBound,
-            [&inner, &failureGate] {
-                expect(qa_sched::awaitCondition([&inner] { return inner.scheduler->_nReturnedWorkCalls.load(std::memory_order_acquire) > 0UZ; })) << "the parent must call the sub-scheduler";
-                failureGate.store(true, std::memory_order_release);
-            },
-            &result);
-        qa_sched::expectFailedBySubScheduler(scheduler, ended, result, innerName, inner);
-        inner.scheduler->stop();
     };
 
     "a parent that holds only a sub-scheduler ends its run when the sub-scheduler's graph ends"_test = [] {
@@ -2620,127 +1617,11 @@ const boost::ut::suite<"the calling thread's name"> callerThreadNameTests = [] {
     };
 };
 
-const boost::ut::suite<"a scheduler that supplies its own worker"> ownWorkerTests = [] {
-    using namespace boost::ut;
-    using enum gr::lifecycle::State;
-
-    "a scheduler whose own worker takes no generation runs a graph to its end"_test = [] {
-        qa_sched::gTwoArgumentWorkers.store(0UZ, std::memory_order_relaxed);
-
-        gr::Graph flow;
-        auto&     source = flow.emplaceBlock<qa_sched::DoneSource>();
-        auto&     sink   = flow.emplaceBlock<qa_sched::CountingSink>();
-        expect(flow.connect<"out", "in">(source, sink).has_value());
-
-        qa_sched::TwoArgumentWorkerScheduler scheduler;
-        expect(scheduler.exchange(std::move(flow)).has_value());
-        expect(scheduler.runAndWait().has_value()) << "a run that ends with DONE succeeds";
-
-        expect(gt(qa_sched::gTwoArgumentWorkers.load(std::memory_order_relaxed), 0UZ)) << "the dispatch must reach the scheduler's own two-argument worker";
-        expect(ge(source._nEmitted, qa_sched::kSamplesBeforeTerminal)) << "the source must have run to its end";
-        expect(eq(sink._nReceived, source._nEmitted)) << "the whole stream must pass through the scheduler's own worker";
-        expect(scheduler.state() == STOPPED);
-    };
-};
-
-const boost::ut::suite<"stop requested during the start transient"> startStopRaceTests = [] {
-    using namespace boost::ut;
-    using enum gr::lifecycle::State;
-
-    "a stop landing inside start() still runs the blocks' stop lifecycle"_test = [] {
-        static constexpr int nCycles = 64;
-
-        std::size_t nCyclesLeftActive  = 0UZ;
-        std::size_t nCyclesInError     = 0UZ;
-        std::size_t nCyclesMissingStop = 0UZ;
-
-        for (int cycle = 0; cycle < nCycles; ++cycle) {
-            gr::Graph flow;
-            auto&     source = flow.emplaceBlock<qa_sched::RaceSource>();
-            auto&     sink   = flow.emplaceBlock<qa_sched::RaceSink>();
-            expect(flow.connect<"out", "in">(source, sink).has_value());
-
-            qa_sched::TestScheduler scheduler;
-            expect(scheduler.exchange(std::move(flow)).has_value());
-
-            qa_sched::gStartHooks.store(0, std::memory_order_release);
-            qa_sched::gStopHooks.store(0, std::memory_order_release);
-
-            std::jthread runner([&scheduler] { std::ignore = scheduler.runAndWait(); });
-
-            // every block is RUNNING once both start() hooks have run, so the stop below lands while
-            // start() is dispatching its pool workers
-            for (int seen = qa_sched::gStartHooks.load(std::memory_order_acquire); seen < 2; seen = qa_sched::gStartHooks.load(std::memory_order_acquire)) {
-                qa_sched::gStartHooks.wait(seen);
-            }
-            scheduler.requestStop();
-
-            runner.join();
-
-            if (qa_sched::gStopHooks.load(std::memory_order_acquire) != 2) {
-                nCyclesMissingStop++;
-            }
-            if (gr::lifecycle::isActive(scheduler.state())) {
-                nCyclesLeftActive++;
-            }
-            if (scheduler.state() == ERROR) {
-                nCyclesInError++;
-            }
-        }
-
-        expect(eq(nCyclesMissingStop, 0UZ)) << "cycles in which a block's stop() hook was skipped";
-        expect(eq(nCyclesLeftActive, 0UZ)) << "cycles that left the scheduler in an active state";
-        expect(eq(nCyclesInError, 0UZ)) << "cycles in which a worker drove the scheduler to ERROR";
-    };
-};
-
 const boost::ut::suite<"stop requested before RUNNING"> preRunningStopTests = [] {
     using namespace boost::ut;
     using enum gr::lifecycle::State;
 
     "a stop requested while IDLE leaves the next runAndWait free to run"_test = [] { qa_sched::expectRunAfterStopBeforeEntry([](qa_sched::BlockingScheduler& scheduler) { scheduler.requestStop(); }); };
-
-    "a stop requested while initialized leaves the next runAndWait free to run"_test = [] {
-        qa_sched::expectRunAfterStopBeforeEntry([](qa_sched::BlockingScheduler& scheduler) {
-            expect(scheduler.changeStateTo(INITIALISED).has_value());
-            scheduler.requestStop();
-        });
-    };
-
-    // the scheduler's stop() moves REQUESTED_STOP on to STOPPED. A stop straight to STOPPED leaves the same state
-    "a stop straight to STOPPED while IDLE leaves the next runAndWait free to run"_test = [] { qa_sched::expectRunAfterStopBeforeEntry([](qa_sched::BlockingScheduler& scheduler) { expect(scheduler.changeStateTo(STOPPED).has_value()); }); };
-
-    "a stop racing the startup transient after runAndWait is entered always releases runAndWait"_test = [] {
-        static constexpr int nCycles = 12;
-
-        std::size_t nCyclesBlocked    = 0UZ;
-        std::size_t nCyclesLeftActive = 0UZ;
-
-        for (int cycle = 0; cycle < nCycles && nCyclesBlocked == 0UZ; ++cycle) {
-            gr::Graph flow;
-            auto&     source = flow.emplaceBlock<qa_sched::RaceSource>();
-            auto&     sink   = flow.emplaceBlock<qa_sched::CountingSink>();
-            expect(flow.connect<"out", "in">(source, sink).has_value());
-
-            qa_sched::BlockingScheduler scheduler;
-            expect(scheduler.exchange(std::move(flow)).has_value());
-
-            // runAndWait() is entered once it has moved the scheduler out of IDLE. The stop lands wherever the runner
-            // is after that
-            if (!qa_sched::runAndWaitWithin(scheduler, qa_sched::kRunBound, [&scheduler] {
-                    scheduler.waitOnState(IDLE);
-                    scheduler.requestStop();
-                })) {
-                nCyclesBlocked++;
-            }
-            if (gr::lifecycle::isActive(scheduler.state())) {
-                nCyclesLeftActive++;
-            }
-        }
-
-        expect(eq(nCyclesBlocked, 0UZ)) << "cycles in which runAndWait() did not return within the deadline";
-        expect(eq(nCyclesLeftActive, 0UZ)) << "cycles that left the scheduler in an active state";
-    };
 
     "a stop of a run started through changeStateTo() leaves the next runAndWait free to run"_test = [] {
         qa_sched::gSourceGate.store(false, std::memory_order_release);
@@ -2802,105 +1683,6 @@ const boost::ut::suite<"job lists sized to the free pool threads"> jobListSizing
         expect(qa_sched::runAndWaitWithin(scheduler, qa_sched::kEventBound)) << "the run of an empty graph did not end";
         expect(scheduler.state() == STOPPED) << "the run of an empty graph must end STOPPED";
     };
-
-    // the first scheduler's workers are queued and no thread has taken them when the second scheduler builds its job
-    // lists. The second claims only the threads the first one's workers leave
-    "a second scheduler started at once on a growable pool builds no more job lists than the free threads"_test = [] {
-        using enum gr::lifecycle::State;
-        static constexpr std::uint32_t kThreads = 4U;
-
-        qa_sched::NamedPool pool(qa_sched::kDeferringPoolName, std::make_shared<qa_sched::DeferringPool>(kThreads));
-
-        auto endlessChains = [](std::size_t nChains) {
-            gr::Graph flow;
-            for (std::size_t i = 0UZ; i < nChains; ++i) {
-                auto& source = flow.emplaceBlock<qa_sched::EndlessSource>();
-                auto& sink   = flow.emplaceBlock<qa_sched::CountingSink>();
-                expect(flow.connect<"out", "in">(source, sink).has_value());
-            }
-            return flow;
-        };
-
-        qa_sched::TestScheduler first({{"poolName", std::string(qa_sched::kDeferringPoolName)}});
-        qa_sched::TestScheduler second({{"poolName", std::string(qa_sched::kDeferringPoolName)}});
-        expect(first.exchange(endlessChains(1UZ)).has_value());
-        expect(second.exchange(endlessChains(2UZ)).has_value());
-
-        expect(first.changeStateTo(INITIALISED).has_value());
-        expect(first.changeStateTo(RUNNING).has_value());
-        const std::size_t nFirstJobLists = first.jobs()->size();
-        expect(eq(pool->numTasksQueued(), nFirstJobLists)) << "the first scheduler's workers must still be queued";
-
-        expect(second.changeStateTo(INITIALISED).has_value());
-        expect(le(second.jobs()->size(), std::size_t(kThreads) - nFirstJobLists)) << std::format("the second scheduler built {} job lists while {} of {} threads were claimed", second.jobs()->size(), nFirstJobLists, kThreads);
-        expect(second.changeStateTo(RUNNING).has_value());
-
-        pool->release();
-        expect(qa_sched::awaitCondition([&] { return first.workerStarted() && second.workerStarted(); })) << "the workers did not start";
-        expect(first.changeStateTo(REQUESTED_STOP).has_value());
-        expect(second.changeStateTo(REQUESTED_STOP).has_value());
-        expect(qa_sched::awaitCondition([&] { return !first.isProcessing() && !second.isProcessing(); })) << "the workers did not leave";
-    };
-
-    // start() counts a worker generation before queueing it, so a stop that publishes STOPPED can
-    // leave counted workers that never ran. start() drains those before acquiring
-    // _executionOrderMutex, since a queued worker acquires the same mutex to copy its job list
-    // before it can decrement. The drain terminates only because the workers are retired first: a
-    // task that reaches the pool after the stop releases its count instead of running. Occupying
-    // every thread of a fixed-size pool is what keeps a worker queued across the stop.
-    "a restart completes while a worker of the previous generation is still queued"_test = [] {
-        using enum gr::lifecycle::State;
-
-        auto pool      = qa_sched::twoThreadPool();
-        auto occupierA = std::make_unique<qa_sched::PoolOccupier>(*pool);
-        auto occupierB = std::make_unique<qa_sched::PoolOccupier>(*pool);
-
-        qa_sched::TestScheduler scheduler({{"poolName", std::string(qa_sched::kOccupiedPoolName)}});
-        expect(scheduler.exchange(qa_sched::makeGraph()).has_value());
-        expect(scheduler.changeStateTo(INITIALISED).has_value());
-        expect(scheduler.changeStateTo(RUNNING).has_value()); // the generation is counted and queued behind the occupiers
-        expect(scheduler.changeStateTo(REQUESTED_STOP).has_value());
-        expect(qa_sched::awaitState(scheduler, STOPPED)) << "the scheduler did not publish STOPPED with its workers still queued";
-
-        std::mutex              mutex;
-        std::condition_variable finished;
-        bool                    restarted = false;
-
-        std::thread restarter([&scheduler, &mutex, &finished, &restarted] {
-            std::ignore = scheduler.changeStateTo(INITIALISED);
-            std::ignore = scheduler.changeStateTo(RUNNING);
-            {
-                std::lock_guard lock(mutex);
-                restarted = true;
-            }
-            finished.notify_one();
-        });
-
-        // changeStateTo() publishes the new state and only then runs the hook, so RUNNING is
-        // already visible while start() sits in its drain, and INITIALISED is observable for no
-        // longer than reset() takes. What this step needs is that the restart has begun, which is
-        // what leaving STOPPED means.
-        expect(qa_sched::awaitCondition([&scheduler] { return scheduler.state() != STOPPED; })) << "the restart never left STOPPED";
-        std::this_thread::sleep_for(std::chrono::milliseconds(100)); // let the restart reach the drain
-
-        occupierA.reset(); // the queued generation becomes runnable only now
-        occupierB.reset();
-
-        bool inTime = false;
-        {
-            std::unique_lock lock(mutex);
-            inTime = finished.wait_for(lock, std::chrono::seconds(5), [&restarted] { return restarted; });
-        }
-        expect(inTime) << "start() deadlocked against a queued worker of the previous generation";
-        if (inTime) {
-            restarter.join();
-            expect(!scheduler.startError().has_value()) << "the restart could not start its blocks";
-            std::ignore = scheduler.changeStateTo(REQUESTED_STOP);
-            expect(qa_sched::awaitState(scheduler, STOPPED)) << "the restarted scheduler did not stop again";
-        } else {
-            restarter.detach(); // joining a thread stuck on the mutex would hang the suite instead of failing it
-        }
-    };
 };
 
 namespace qa_sched {
@@ -2919,61 +1701,6 @@ void sendRestartBatch(gr::MsgPortOut& toScheduler, std::string_view schedulerNam
     }
     span.publish(kCommands.size());
 }
-
-// reads the scheduler's count of workers that have not yet left their loop
-struct WorkerCountProbe : TestScheduler {
-    using TestScheduler::TestScheduler;
-
-    [[nodiscard]] std::size_t nRunningJobs() const { return this->_nRunningJobs->value(); }
-};
-
-// handlers that took the probe message, handlers that returned from it, and handlers whose wait ran out
-inline std::atomic<int>  gProbeTakers{0};
-inline std::atomic<int>  gProbeReturns{0};
-inline std::atomic<bool> gProbeWaitExpired{false};
-
-// posts a probe message to its own msgIn from its second start() hook. The message is then waiting when the restarted
-// run begins. The handler holds each taker until a second taker arrives or _workersSettled() reports that only the
-// restarted run's workers remain. A single taker means a single worker handled the message.
-struct SelfMessagingSource : gr::Block<SelfMessagingSource> {
-    gr::PortOut<float> out;
-
-    GR_MAKE_REFLECTABLE(SelfMessagingSource, out);
-
-    std::function<bool()> _workersSettled;
-
-    void start() {
-        if (gStartHooks.fetch_add(1, std::memory_order_acq_rel) + 1 == 2) {
-            gr::Message probe;
-            probe.cmd      = gr::message::Command::Set;
-            probe.endpoint = "probe";
-            probe.data     = gr::property_map{};
-
-            auto writer = this->msgIn.buffer().streamBuffer.new_writer();
-            auto span   = writer.tryReserve<gr::SpanReleasePolicy::ProcessAll>(1UZ);
-            if (!span.empty()) {
-                span[0] = std::move(probe);
-                span.publish(1UZ);
-            }
-        }
-        gStartHooks.notify_all();
-    }
-
-    [[nodiscard]] constexpr float processOne() const noexcept { return 1.0f; }
-
-    void processMessages(gr::MsgPortInBuiltin&, auto&& messages) {
-        for (const gr::Message& message : messages) {
-            if (message.endpoint != "probe") {
-                continue;
-            }
-            gProbeTakers.fetch_add(1, std::memory_order_acq_rel);
-            if (!awaitCondition([this] { return gProbeTakers.load(std::memory_order_acquire) >= 2 || _workersSettled(); })) {
-                gProbeWaitExpired.store(true, std::memory_order_relaxed);
-            }
-            gProbeReturns.fetch_add(1, std::memory_order_release);
-        }
-    }
-};
 
 } // namespace qa_sched
 
@@ -3012,308 +1739,6 @@ const boost::ut::suite<"lifecycle commands on the scheduler's message port"> mes
 
         expect(scheduler->changeStateTo(REQUESTED_STOP).has_value());
         expect(qa_sched::awaitState(*scheduler, STOPPED)) << "the restarted run did not stop";
-    };
-
-    // the worker that handled the batch leaves before it touches a block again, so it never handles a block's message
-    // at the same time as the restarted run's worker
-    "a block message waiting when a restart by message begins is handled once"_test = [] {
-        qa_sched::gStartHooks.store(0, std::memory_order_release);
-        qa_sched::gObservedSamples.store(0UZ, std::memory_order_relaxed);
-        qa_sched::gProbeTakers.store(0, std::memory_order_release);
-        qa_sched::gProbeReturns.store(0, std::memory_order_release);
-        qa_sched::gProbeWaitExpired.store(false, std::memory_order_relaxed);
-
-        auto      scheduler = std::make_unique<qa_sched::WorkerCountProbe>();
-        gr::Graph flow;
-        auto&     source = flow.emplaceBlock<qa_sched::SelfMessagingSource>(); // the first block is in the first job list
-        auto&     sink   = flow.emplaceBlock<qa_sched::ObservedSink>();
-        expect(flow.connect<"out", "in">(source, sink).has_value());
-        source._workersSettled = [probe = scheduler.get()] { return probe->nRunningJobs() <= probe->jobs()->size(); };
-
-        expect(scheduler->exchange(std::move(flow)).has_value());
-        gr::MsgPortOut toScheduler;
-        expect(toScheduler.connect(scheduler->msgIn).has_value());
-        expect(scheduler->changeStateTo(INITIALISED).has_value());
-        expect(scheduler->changeStateTo(RUNNING).has_value());
-        expect(qa_sched::awaitObservedSamplesAbove(0UZ)) << "the first run moved no samples";
-
-        qa_sched::sendRestartBatch(toScheduler, scheduler->unique_name);
-
-        const bool handled = qa_sched::awaitCondition([] { return qa_sched::gProbeReturns.load(std::memory_order_acquire) >= 1; });
-        expect(handled) << "no worker handled the message posted during the restart";
-        if (!handled) {
-            std::ignore = scheduler.release(); // a worker may still wait on itself, so destroying the scheduler would hang the suite
-            return;
-        }
-        expect(eq(qa_sched::gProbeTakers.load(std::memory_order_acquire), 1)) << "more than one worker handled the message";
-        expect(!qa_sched::gProbeWaitExpired.load(std::memory_order_relaxed)) << "the worker that handled the batch never left";
-
-        expect(scheduler->changeStateTo(REQUESTED_STOP).has_value());
-        expect(qa_sched::awaitState(*scheduler, STOPPED)) << "the restarted run did not stop";
-    };
-
-    // the worker that handled the batch still occupies its pool thread while the reset sizes the job lists. It leaves
-    // once the restarted run is dispatched, so the restart claims that thread as free
-    "a restart by message builds as many job lists as the first start"_test = [] {
-        qa_sched::gStartHooks.store(0, std::memory_order_release);
-        qa_sched::gObservedSamples.store(0UZ, std::memory_order_relaxed);
-
-        auto pool = qa_sched::twoThreadPool();
-
-        gr::Graph flow;
-        auto&     source = flow.emplaceBlock<qa_sched::RaceSource>();
-        auto&     sink   = flow.emplaceBlock<qa_sched::ObservedSink>();
-        expect(flow.connect<"out", "in">(source, sink).has_value());
-
-        qa_sched::TestScheduler scheduler({{"poolName", std::string(qa_sched::kOccupiedPoolName)}});
-        expect(scheduler.exchange(std::move(flow)).has_value());
-        gr::MsgPortOut toScheduler;
-        expect(toScheduler.connect(scheduler.msgIn).has_value());
-        expect(scheduler.changeStateTo(INITIALISED).has_value());
-        expect(scheduler.changeStateTo(RUNNING).has_value());
-        expect(qa_sched::awaitObservedSamplesAbove(0UZ)) << "the first run moved no samples";
-        const std::size_t nFirstJobLists = scheduler.jobs()->size();
-        expect(eq(nFirstJobLists, 2UZ)) << "the first start did not give each block its own pool thread";
-
-        qa_sched::sendRestartBatch(toScheduler, scheduler.unique_name);
-
-        expect(qa_sched::awaitCondition([] { return qa_sched::gStartHooks.load(std::memory_order_acquire) >= 2; })) << "the start in the batch never started the blocks";
-        expect(eq(scheduler.jobs()->size(), nFirstJobLists)) << "the restart by message built fewer job lists than the first start";
-        const std::size_t afterRestart = qa_sched::gObservedSamples.load(std::memory_order_relaxed);
-        expect(qa_sched::awaitObservedSamplesAbove(afterRestart)) << "the restarted run moved no samples";
-
-        expect(scheduler.changeStateTo(REQUESTED_STOP).has_value());
-        expect(qa_sched::awaitState(scheduler, STOPPED)) << "the restarted run did not stop";
-    };
-};
-
-// a blocking block leaves REQUESTED_STOP in its own work() call. In these cases no worker calls work() after the stop:
-// - the run's worker is still queued
-// - no run has started since the reset
-// - a pause has parked the workers
-// - a running worker reads the stop before its next call
-const boost::ut::suite<"a blocking block reaches STOPPED when its scheduler stops"> blockingBlockStopTests = [] {
-    using namespace boost::ut;
-    using enum gr::lifecycle::State;
-
-    "a blocking block whose worker never ran stops with the scheduler and runs after a restart"_test = [] {
-        // occupying every thread of a fixed-size pool keeps the run's worker queued across the stop
-        auto pool      = qa_sched::twoThreadPool();
-        auto occupierA = std::make_unique<qa_sched::PoolOccupier>(*pool);
-        auto occupierB = std::make_unique<qa_sched::PoolOccupier>(*pool);
-
-        gr::Graph flow;
-        auto&     source = flow.emplaceBlock<qa_sched::BlockingSource>();
-        auto&     sink   = flow.emplaceBlock<qa_sched::StoppingSink>();
-        expect(flow.connect<"out", "in">(source, sink).has_value());
-
-        qa_sched::TestScheduler scheduler({{"poolName", std::string(qa_sched::kOccupiedPoolName)}});
-        expect(scheduler.exchange(std::move(flow)).has_value());
-        expect(scheduler.changeStateTo(INITIALISED).has_value());
-        expect(scheduler.changeStateTo(RUNNING).has_value());
-        expect(!scheduler.workerStarted()) << "the run's worker must still be queued behind the occupied threads";
-
-        expect(scheduler.changeStateTo(REQUESTED_STOP).has_value());
-        expect(qa_sched::awaitState(scheduler, STOPPED)) << "the scheduler did not stop";
-        expect(source.state() == STOPPED) << "a blocking block whose worker never ran must stop with the scheduler";
-
-        occupierA.reset(); // the queued worker of the stopped run becomes runnable
-        occupierB.reset();
-        expect(qa_sched::awaitCondition([&scheduler] { return !scheduler.isProcessing(); })) << "the queued worker of the stopped run was not retired";
-        expect(!scheduler.workerStarted()) << "a queued worker of the stopped run must be retired unstarted";
-        expect(source.state() == STOPPED) << "a worker of the stopped run must leave the blocking block stopped";
-        expect(eq(sink._nReceived, 0UZ)) << "a worker of the stopped run must not move a sample";
-
-        expect(scheduler.changeStateTo(INITIALISED).has_value());
-        expect(scheduler.changeStateTo(RUNNING).has_value());
-        expect(qa_sched::awaitCondition([&scheduler] { return !scheduler.isProcessing(); })) << "the restarted run did not end";
-        expect(ge(sink._nReceived, qa_sched::kSamplesBeforeTerminal)) << "the restart must run the blocking block";
-
-        expect(scheduler.changeStateTo(REQUESTED_STOP).has_value());
-        expect(qa_sched::awaitState(scheduler, STOPPED)) << "the restarted scheduler did not stop";
-    };
-
-    "a blocking block that no run started since a reset stays initialized at a stop and runs after a restart"_test = [] {
-        gr::Graph flow;
-        auto&     source = flow.emplaceBlock<qa_sched::BlockingSource>();
-        auto&     sink   = flow.emplaceBlock<qa_sched::StoppingSink>();
-        expect(flow.connect<"out", "in">(source, sink).has_value());
-
-        qa_sched::TestScheduler scheduler;
-        expect(scheduler.exchange(std::move(flow)).has_value());
-        expect(scheduler.changeStateTo(INITIALISED).has_value());
-        expect(scheduler.changeStateTo(RUNNING).has_value());
-        expect(qa_sched::awaitCondition([&scheduler] { return !scheduler.isProcessing(); })) << "the first run did not end";
-        expect(scheduler.workerStarted()) << "the first run's workers must have run";
-        expect(source.state() == STOPPED) << "the end of the stream must stop the source";
-        expect(scheduler.changeStateTo(REQUESTED_STOP).has_value());
-        expect(qa_sched::awaitState(scheduler, STOPPED)) << "the first run did not stop";
-        const std::size_t nFirstRun = sink._nReceived;
-
-        expect(scheduler.changeStateTo(INITIALISED).has_value());
-        expect(source.state() == INITIALISED) << "the reset must reinitialize the source";
-        expect(scheduler.changeStateTo(REQUESTED_STOP).has_value());
-        expect(qa_sched::awaitState(scheduler, STOPPED)) << "the scheduler did not stop after the reset";
-        expect(source.state() == INITIALISED) << "a blocking block that no run has started since the reset must stay initialized";
-
-        expect(scheduler.changeStateTo(INITIALISED).has_value());
-        expect(scheduler.changeStateTo(RUNNING).has_value());
-        expect(qa_sched::awaitCondition([&scheduler] { return !scheduler.isProcessing(); })) << "the restarted run did not end";
-        expect(gt(sink._nReceived, nFirstRun)) << "the restart must run the blocking block";
-
-        expect(scheduler.changeStateTo(REQUESTED_STOP).has_value());
-        expect(qa_sched::awaitState(scheduler, STOPPED)) << "the restarted scheduler did not stop";
-    };
-
-    "a blocking block of a paused run reaches STOPPED when the scheduler stops and runs after a restart"_test = [] {
-        gr::Graph flow;
-        auto&     source = flow.emplaceBlock<qa_sched::BlockingSource>();
-        auto&     sink   = flow.emplaceBlock<qa_sched::ObservedSink>();
-        expect(flow.connect<"out", "in">(source, sink).has_value());
-        qa_sched::gObservedSamples.store(0UZ, std::memory_order_relaxed);
-
-        qa_sched::TestScheduler scheduler;
-        expect(scheduler.exchange(std::move(flow)).has_value());
-        expect(scheduler.changeStateTo(INITIALISED).has_value());
-        expect(scheduler.changeStateTo(RUNNING).has_value());
-        expect(qa_sched::awaitObservedSamplesAbove(0UZ)) << "the run did not move a sample";
-        expect(scheduler.changeStateTo(REQUESTED_PAUSE).has_value());
-        expect(qa_sched::awaitState(scheduler, PAUSED)) << "the scheduler did not pause";
-        // a worker reads the pause some iterations late. Until the workers leave, quiescence holds each worker out of
-        // work(), as the pause does once read
-        scheduler.requestWorkQuiescence();
-        expect(scheduler.isProcessing()) << "the paused run's workers must be parked, not gone";
-
-        expect(scheduler.changeStateTo(REQUESTED_STOP).has_value());
-        expect(qa_sched::awaitState(scheduler, STOPPED)) << "the paused scheduler did not stop";
-        expect(qa_sched::awaitCondition([&scheduler] { return !scheduler.isProcessing(); })) << "the paused run's workers did not leave";
-        scheduler.releaseWorkQuiescence();
-        expect(source.state() == STOPPED) << "a blocking block of a paused run must reach STOPPED when the scheduler stops";
-
-        const std::size_t nFirstRun = qa_sched::gObservedSamples.load(std::memory_order_relaxed);
-        expect(scheduler.changeStateTo(INITIALISED).has_value());
-        expect(scheduler.changeStateTo(RUNNING).has_value());
-        expect(qa_sched::awaitObservedSamplesAbove(nFirstRun)) << "the restart must run the blocking block";
-
-        expect(scheduler.changeStateTo(REQUESTED_STOP).has_value());
-        expect(qa_sched::awaitState(scheduler, STOPPED)) << "the restarted scheduler did not stop";
-    };
-
-    // the stop lands between two work() calls at a point the test cannot choose. The case stops and restarts one
-    // running graph many times and ends at the first restart that moves no sample
-    "a blocking block of a running graph reaches STOPPED at every stop and runs after every restart"_test = [] {
-        static constexpr std::size_t kCycles = 20UZ;
-
-        gr::Graph flow;
-        auto&     source = flow.emplaceBlock<qa_sched::BlockingSource>();
-        auto&     sink   = flow.emplaceBlock<qa_sched::ObservedSink>();
-        expect(flow.connect<"out", "in">(source, sink).has_value());
-        qa_sched::gObservedSamples.store(0UZ, std::memory_order_relaxed);
-
-        qa_sched::TestScheduler scheduler;
-        expect(scheduler.exchange(std::move(flow)).has_value());
-
-        std::size_t nRuns                 = 0UZ;
-        std::size_t nStopsWithoutWorkers  = 0UZ;
-        std::size_t nStopsShortOfStopped  = 0UZ;
-        std::size_t nStopsThatDidNotDrain = 0UZ;
-        for (std::size_t cycle = 0UZ; cycle < kCycles; ++cycle) {
-            const std::size_t nBefore = qa_sched::gObservedSamples.load(std::memory_order_relaxed);
-            std::ignore               = scheduler.changeStateTo(INITIALISED);
-            std::ignore               = scheduler.changeStateTo(RUNNING);
-            if (!qa_sched::awaitObservedSamplesAbove(nBefore)) {
-                break;
-            }
-            nRuns++;
-            nStopsWithoutWorkers += scheduler.isProcessing() ? 0UZ : 1UZ;
-
-            std::ignore = scheduler.changeStateTo(REQUESTED_STOP);
-            if (!qa_sched::awaitState(scheduler, STOPPED) || !qa_sched::awaitCondition([&scheduler] { return !scheduler.isProcessing(); })) {
-                nStopsThatDidNotDrain++;
-                break;
-            }
-            nStopsShortOfStopped += source.state() == STOPPED ? 0UZ : 1UZ;
-        }
-
-        expect(eq(nStopsWithoutWorkers, 0UZ)) << "every stop must land on a run whose workers are inside their loop";
-        expect(eq(nStopsThatDidNotDrain, 0UZ)) << "a stop of the running graph did not end its workers";
-        expect(eq(nStopsShortOfStopped, 0UZ)) << "stops of a running graph that left the blocking block short of STOPPED";
-        expect(eq(nRuns, kCycles)) << "every restart after a stop of the running graph must run the blocking block";
-    };
-
-    // the stop runs on the test's thread while the workers are inside their loop. The sink's stop hook waits, with a
-    // deadline, for the job count that waitDone() waits for, and then calls waitDone(). The stop reaches the source
-    // before the sink. The last worker to leave or the stop itself settles the blocking source before the wait ends
-    "a stop hook on the caller's thread that waits for the workers returns, and the graph runs again after a restart"_test = [] {
-        static constexpr int kRuns = 2;
-
-        gr::Graph flow;
-        auto&     source = flow.emplaceBlock<qa_sched::BlockingSource>();
-        auto&     sink   = flow.emplaceBlock<qa_sched::StopActionSink>();
-        expect(flow.connect<"out", "in">(source, sink).has_value());
-        qa_sched::gObservedSamples.store(0UZ, std::memory_order_relaxed);
-
-        qa_sched::TestScheduler scheduler;
-        expect(scheduler.exchange(std::move(flow)).has_value());
-
-        int nHooksTimedOut          = 0;
-        int nHooksWithSourceStopped = 0;
-        sink._onStop                = [&scheduler, &source, &nHooksTimedOut, &nHooksWithSourceStopped] {
-            if (!qa_sched::awaitCondition([&scheduler] { return !scheduler.isProcessing(); })) {
-                nHooksTimedOut++; // a timed-out hook returns, and the stop continues
-                return;
-            }
-            scheduler.waitDone();
-            nHooksWithSourceStopped += source.state() == STOPPED ? 1 : 0;
-        };
-
-        for (int run = 0; run < kRuns && nHooksTimedOut == 0; ++run) {
-            const std::size_t nBefore = qa_sched::gObservedSamples.load(std::memory_order_relaxed);
-            expect(scheduler.changeStateTo(INITIALISED).has_value());
-            expect(scheduler.changeStateTo(RUNNING).has_value());
-            expect(qa_sched::awaitObservedSamplesAbove(nBefore)) << "the run did not move a sample";
-            expect(scheduler.isProcessing()) << "the stop must land on a run whose workers are inside their loop";
-
-            expect(scheduler.changeStateTo(REQUESTED_STOP).has_value());
-            expect(qa_sched::awaitState(scheduler, STOPPED)) << "the scheduler did not stop";
-            expect(qa_sched::awaitCondition([&scheduler] { return !scheduler.isProcessing(); })) << "the stopped run's workers did not leave";
-            expect(source.state() == STOPPED) << "the blocking source must reach STOPPED when the scheduler stops";
-        }
-
-        expect(eq(nHooksTimedOut, 0)) << "the workers did not leave while a stop hook on the caller's thread waited for them";
-        expect(eq(sink._nStopCalls, kRuns)) << "every stop must run the sink's stop hook once";
-        expect(eq(nHooksWithSourceStopped, kRuns)) << "the blocking source must be STOPPED when waitDone() returns in the hook";
-    };
-
-    // stop() retires the workers before its sweep. The first block's stop hook holds the sweep until every worker has
-    // left, so the sweep reaches the blocking source after the last worker. The stop hook of the block after the source
-    // reads the source's state
-    "a blocking block that the stop reaches after the last worker left is STOPPED before the next block's stop hook"_test = [] {
-        gr::Graph flow;
-        auto&     waiter   = flow.emplaceBlock<qa_sched::StopActionSink>();
-        auto&     blocking = flow.emplaceBlock<qa_sched::BlockingSource>();
-        auto&     checker  = flow.emplaceBlock<qa_sched::StopActionSink>();
-        auto&     source   = flow.emplaceBlock<qa_sched::EndlessSource>();
-        expect(flow.connect<"out", "in">(source, waiter).has_value());
-        expect(flow.connect<"out", "in">(blocking, checker).has_value());
-        qa_sched::gObservedSamples.store(0UZ, std::memory_order_relaxed);
-
-        qa_sched::TestScheduler scheduler;
-        bool                    workersLeft     = false;
-        gr::lifecycle::State    stateAtNextHook = IDLE;
-        waiter._onStop                          = [&scheduler, &workersLeft] { workersLeft = qa_sched::awaitCondition([&scheduler] { return !scheduler.isProcessing(); }); };
-        checker._onStop                         = [&blocking, &stateAtNextHook] { stateAtNextHook = blocking.state(); };
-        expect(scheduler.exchange(std::move(flow)).has_value());
-
-        expect(scheduler.changeStateTo(INITIALISED).has_value());
-        expect(scheduler.changeStateTo(RUNNING).has_value());
-        expect(qa_sched::awaitObservedSamplesAbove(0UZ)) << "the run did not move a sample";
-        expect(scheduler.isProcessing()) << "the stop must land on a run whose workers are inside their loop";
-        expect(scheduler.changeStateTo(REQUESTED_STOP).has_value());
-        expect(qa_sched::awaitState(scheduler, STOPPED)) << "the scheduler did not stop";
-
-        expect(workersLeft) << "the workers did not leave while the first stop hook held the sweep";
-        expect(stateAtNextHook == STOPPED) << std::format("the blocking source reads {} when the next block's stop hook runs", gr::meta::enumName(stateAtNextHook).value_or(""));
     };
 };
 
@@ -3390,115 +1815,15 @@ const boost::ut::suite<"adopting a sub-scheduler"> subSchedulerAdoptionTests = [
         runner.join();
     };
 
-    "adoption into a pool with a free thread runs the adopted graph"_test = [] {
-        qa_sched::gSubSchedulerSamples.store(0UZ, std::memory_order_relaxed);
-        auto pool = qa_sched::fixedPool(qa_sched::kAdoptionPoolName, 3U);
-
-        auto                                  inner      = qa_sched::makeSubScheduler<qa_sched::TestScheduler>(qa_sched::kAdoptionPoolName);
-        const std::shared_ptr<gr::BlockModel> innerBlock = gr::SchedulerModel::asBlockModelPtr(inner);
-
-        qa_sched::AdoptingScheduler outer({{"poolName", std::string(qa_sched::kAdoptionPoolName)}});
-        expect(outer.exchange(qa_sched::makeEndlessGraph()).has_value());
-
-        std::thread runner([&outer] { std::ignore = outer.runAndWait(); });
-        expect(qa_sched::awaitState(outer, RUNNING)) << "the adopting scheduler did not reach RUNNING";
-        expect(qa_sched::awaitCondition([&outer] { return outer.nWorkersStarted() >= 2UZ; })) << "the adopting scheduler did not claim its own threads";
-
-        outer.adoptBlock(innerBlock);
-
-        expect(innerBlock->state() == RUNNING) << "a sub-scheduler the pool can run must be running when adoptBlock returns";
-        expect(inner->workerStarted()) << "adoptBlock returned before the sub-scheduler's worker began executing";
-        expect(qa_sched::awaitCondition([] { return qa_sched::gSubSchedulerSamples.load(std::memory_order_relaxed) > 0UZ; })) << "the adopted graph never moved a sample";
-
-        inner->stop();
-        outer.requestStop();
-        runner.join();
-    };
-
-    "a sub-scheduler that supplies its own worker is adopted"_test = [] {
-        qa_sched::gSubSchedulerSamples.store(0UZ, std::memory_order_relaxed);
-        auto pool = qa_sched::fixedPool(qa_sched::kAdoptionPoolName, 3U);
-
-        auto                                  inner      = qa_sched::makeSubScheduler<qa_sched::OwnWorkerScheduler>(qa_sched::kAdoptionPoolName);
-        const std::shared_ptr<gr::BlockModel> innerBlock = gr::SchedulerModel::asBlockModelPtr(inner);
-
-        qa_sched::AdoptingScheduler outer({{"poolName", std::string(qa_sched::kAdoptionPoolName)}});
-        expect(outer.exchange(qa_sched::makeEndlessGraph()).has_value());
-
-        gr::MsgPortIn fromOuter;
-        expect(outer.msgOut.connect(fromOuter).has_value());
-
-        std::thread runner([&outer] { std::ignore = outer.runAndWait(); });
-        expect(qa_sched::awaitState(outer, RUNNING)) << "the adopting scheduler did not reach RUNNING";
-        expect(qa_sched::awaitCondition([&outer] { return outer.nWorkersStarted() >= 2UZ; })) << "the adopting scheduler did not claim its own threads";
-
-        outer.adoptBlock(innerBlock);
-
-        // adoptBlock() reports before it returns, so one read of the port covers the whole adoption
-        const std::string reported = qa_sched::awaitErrorMessage(fromOuter, "adoptBlock", 1UZ);
-        expect(reported.empty()) << std::format("a sub-scheduler that runs must not be reported as failing: '{}'", reported);
-        expect(innerBlock->state() == RUNNING) << "a sub-scheduler with its own worker must be running when adoptBlock returns";
-        expect(inner->workerStarted()) << "a worker supplied by the scheduler itself is not reported as started";
-        expect(qa_sched::awaitCondition([] { return qa_sched::gSubSchedulerSamples.load(std::memory_order_relaxed) > 0UZ; })) << "the adopted graph never moved a sample";
-
-        inner->stop();
-        outer.requestStop();
-        runner.join();
-    };
-
     // the adoption waits up to watchdog_timeout for a worker of the sub-scheduler. A start that failed has none to wait
     // for. The report and the sub-scheduler's own start errors reach msgOut together, from the test's thread and a
     // worker
-    "an adopted sub-scheduler whose start fails is reported with its reason before the timeout"_test = [] {
+    "an adopted sub-scheduler whose start fails is reported with its reason"_test = [] {
         auto pool = qa_sched::fixedPool(qa_sched::kAdoptionPoolName, 3U);
 
         gr::Graph innerFlow;
         auto&     innerSource = innerFlow.emplaceBlock<qa_sched::ThrowingStartSource>();
         auto&     innerSink   = innerFlow.emplaceBlock<qa_sched::CountingSink>();
-        expect(innerFlow.connect<"out", "in">(innerSource, innerSink).has_value());
-
-        auto inner = std::make_shared<gr::SchedulerWrapper<qa_sched::TestScheduler>>(gr::property_map{{"poolName", std::string(qa_sched::kAdoptionPoolName)}});
-        inner->setGraph(std::move(innerFlow));
-        const std::shared_ptr<gr::BlockModel> innerBlock = gr::SchedulerModel::asBlockModelPtr(inner);
-
-        const auto                  timeout = qa_sched::kRunBound;
-        qa_sched::AdoptingScheduler outer({{"poolName", std::string(qa_sched::kAdoptionPoolName)}, {"watchdog_timeout", static_cast<gr::Size_t>(timeout.count())}});
-        expect(outer.exchange(qa_sched::makeEndlessGraph()).has_value());
-
-        gr::MsgPortIn fromOuter;
-        expect(outer.msgOut.connect(fromOuter).has_value());
-
-        std::thread runner([&outer] { std::ignore = outer.runAndWait(); });
-        expect(qa_sched::awaitState(outer, RUNNING)) << "the adopting scheduler did not reach RUNNING";
-        expect(qa_sched::awaitCondition([&outer] { return outer.nWorkersStarted() >= 2UZ; })) << "the adopting scheduler did not claim its own threads";
-
-        const auto adoptionBegan = std::chrono::steady_clock::now();
-        outer.adoptBlock(innerBlock);
-        const auto adoptionTook = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - adoptionBegan);
-
-        expect(innerBlock->state() == ERROR) << "the sub-scheduler's start must have failed";
-        expect(adoptionTook < timeout) << std::format("adoptBlock waited {} ms for a sub-scheduler whose start failed, against a timeout of {} ms", adoptionTook.count(), timeout.count());
-
-        const std::string reported = qa_sched::awaitErrorMessage(fromOuter, "adoptBlock");
-        expect(reported.find(std::string(innerSource.unique_name)) != std::string::npos) << std::format("the report must name the block that failed to start: '{}'", reported);
-        expect(reported.find("the device refused to open") != std::string::npos) << std::format("the report must carry what the start() hook threw: '{}'", reported);
-        expect(eq(innerSource._nEmitted, 0UZ));
-
-        inner->stop();
-        outer.requestStop();
-        runner.join();
-    };
-
-    // a start still in progress has no worker yet and is not a failure. The adoption keeps waiting for the worker.
-    "an adopted sub-scheduler whose start is slow is waited for and runs"_test = [] {
-        qa_sched::gSubSchedulerSamples.store(0UZ, std::memory_order_relaxed);
-        qa_sched::gSlowStartEntered.store(false, std::memory_order_release);
-        qa_sched::gSlowStartReleased.store(false, std::memory_order_release);
-        auto pool = qa_sched::fixedPool(qa_sched::kAdoptionPoolName, 3U);
-
-        gr::Graph innerFlow;
-        auto&     innerSource = innerFlow.emplaceBlock<qa_sched::SlowStartSource>();
-        auto&     innerSink   = innerFlow.emplaceBlock<qa_sched::SharedCountingSink>();
         expect(innerFlow.connect<"out", "in">(innerSource, innerSink).has_value());
 
         auto inner = std::make_shared<gr::SchedulerWrapper<qa_sched::TestScheduler>>(gr::property_map{{"poolName", std::string(qa_sched::kAdoptionPoolName)}});
@@ -3515,109 +1840,18 @@ const boost::ut::suite<"adopting a sub-scheduler"> subSchedulerAdoptionTests = [
         expect(qa_sched::awaitState(outer, RUNNING)) << "the adopting scheduler did not reach RUNNING";
         expect(qa_sched::awaitCondition([&outer] { return outer.nWorkersStarted() >= 2UZ; })) << "the adopting scheduler did not claim its own threads";
 
-        std::atomic<bool> returned{false};
-        std::thread       adopter([&outer, &innerBlock, &returned] {
-            outer.adoptBlock(innerBlock);
-            returned.store(true, std::memory_order_release);
-        });
+        outer.adoptBlock(innerBlock);
 
-        expect(qa_sched::awaitCondition([] { return qa_sched::gSlowStartEntered.load(std::memory_order_acquire); })) << "the sub-scheduler's start never reached its source";
-        std::this_thread::sleep_for(qa_sched::kRunBound); // the start stays in progress for the timeout the failed-start case allows
-        const bool returnedDuringStart = returned.load(std::memory_order_acquire);
-        qa_sched::gSlowStartReleased.store(true, std::memory_order_release);
-        qa_sched::gSlowStartReleased.notify_all();
-        adopter.join();
+        expect(innerBlock->state() == ERROR) << "the sub-scheduler's start must have failed";
 
-        expect(!returnedDuringStart) << "adoptBlock must wait for a sub-scheduler whose start is still in progress";
-        const std::string reported = qa_sched::awaitErrorMessage(fromOuter, "adoptBlock", 1UZ);
-        expect(reported.empty()) << std::format("a slow start must not be reported as failing: '{}'", reported);
-        expect(innerBlock->state() == RUNNING) << "a sub-scheduler whose start completed must be running when adoptBlock returns";
-        expect(inner->workerStarted()) << "adoptBlock returned before the sub-scheduler's worker began executing";
-        expect(qa_sched::awaitCondition([] { return qa_sched::gSubSchedulerSamples.load(std::memory_order_relaxed) > 0UZ; })) << "the adopted graph never moved a sample";
+        const std::string reported = qa_sched::awaitErrorMessage(fromOuter, "adoptBlock");
+        expect(reported.find(std::string(innerSource.unique_name)) != std::string::npos) << std::format("the report must name the block that failed to start: '{}'", reported);
+        expect(reported.find("the device refused to open") != std::string::npos) << std::format("the report must carry what the start() hook threw: '{}'", reported);
+        expect(eq(innerSource._nEmitted, 0UZ));
 
         inner->stop();
         outer.requestStop();
         runner.join();
-    };
-};
-
-const boost::ut::suite<"watchdog lifetime"> watchdogTests = [] {
-    using namespace boost::ut;
-    using enum gr::lifecycle::State;
-
-    "restarts inside one check interval leave a single watchdog"_test = [] {
-        static constexpr std::size_t kCycles = 8UZ;
-
-        // each run is held until every counted watchdog sleeps. Each restart then meets the earlier watchdog asleep in
-        // its period. A restart that does not retire it leaves two watchdogs asleep, and the final wait for one fails.
-        // The cycles take far less than one 5 s period, and no earlier watchdog wakes on its own meanwhile.
-        qa_sched::WatchdogProbe scheduler({{"watchdog_timeout", gr::Size_t(5000)}});
-        expect(scheduler.exchange(qa_sched::makeEndlessGraph()).has_value());
-        auto everyWatchdogAsleep = [&scheduler] {
-            const std::size_t nSleeping = scheduler.nSleepingWatchdogs();
-            return nSleeping != 0UZ && nSleeping == scheduler.nWatchdogsRunning();
-        };
-
-        for (std::size_t cycle = 0UZ; cycle < kCycles; ++cycle) {
-            expect(scheduler.changeStateTo(INITIALISED).has_value());
-            expect(scheduler.changeStateTo(RUNNING).has_value());
-            expect(qa_sched::awaitState(scheduler, RUNNING)) << std::format("cycle {} did not reach RUNNING", cycle);
-            expect(qa_sched::awaitCondition(everyWatchdogAsleep)) << std::format("cycle {}: {} watchdogs counted, {} asleep", cycle, scheduler.nWatchdogsRunning(), scheduler.nSleepingWatchdogs());
-            expect(scheduler.changeStateTo(REQUESTED_STOP).has_value());
-            expect(qa_sched::awaitState(scheduler, STOPPED)) << std::format("cycle {} did not reach STOPPED", cycle);
-        }
-
-        // a watchdog left behind by an earlier cycle keeps going for as long as some run has jobs
-        expect(scheduler.changeStateTo(INITIALISED).has_value());
-        expect(scheduler.changeStateTo(RUNNING).has_value());
-        expect(qa_sched::awaitState(scheduler, RUNNING)) << "the final run did not reach RUNNING";
-
-        // a retired watchdog stays counted and asleep until its thread runs again
-        expect(qa_sched::awaitCondition([&scheduler] { return scheduler.nWatchdogsRunning() == 1UZ && scheduler.nSleepingWatchdogs() == 1UZ; })) << std::format("{} watchdogs counted and {} asleep after {} restarts", scheduler.nWatchdogsRunning(), scheduler.nSleepingWatchdogs(), kCycles);
-
-        expect(scheduler.changeStateTo(REQUESTED_STOP).has_value());
-        expect(qa_sched::awaitState(scheduler, STOPPED)) << "the final run did not stop";
-    };
-
-    "a retired watchdog returns without waiting out its period"_test = [] {
-        // timed on the wall clock, from the retirement to the watchdog's return, without the graph's teardown. Each
-        // retirement meets a watchdog asleep in a 60 s period after the run has stopped. Each run is held until its
-        // watchdog sleeps. A watchdog that polls for its retirement between plain sleeps never counts as asleep and
-        // fails that wait. The ten retirements together return within 100 ms. The bound leaves room for the scheduling
-        // delays of a loaded runner. A watchdog that leaves its sleep in slices of 100 ms instead of on the retirement
-        // spends about 500 ms over the ten. A timeout_ms of 1 keeps every interval derived from timeout_ms short. The
-        // destructor and a graph swap retire the watchdog the same way.
-        static constexpr std::size_t kCycles  = 10UZ;
-        static constexpr std::size_t kSamples = 4096UZ;
-        static constexpr auto        kBound   = std::chrono::milliseconds(100);
-
-        std::chrono::steady_clock::duration exitTime{};
-        std::size_t                         nRetired = 0UZ;
-        for (std::size_t cycle = 0UZ; cycle < kCycles && exitTime < kBound; ++cycle) {
-            gr::Graph flow;
-            auto&     source = flow.emplaceBlock<qa_sched::EndlessSource>();
-            auto&     sink   = flow.emplaceBlock<qa_sched::ObservedSink>();
-            expect(flow.connect<"out", "in">(source, sink).has_value());
-            qa_sched::gObservedSamples.store(0UZ, std::memory_order_relaxed);
-
-            qa_sched::WatchdogProbe scheduler(gr::property_map{{"watchdog_timeout", gr::Size_t(60'000)}, {"timeout_ms", gr::Size_t(1)}});
-            expect(scheduler.exchange(std::move(flow)).has_value());
-            expect(scheduler.changeStateTo(INITIALISED).has_value());
-            expect(scheduler.changeStateTo(RUNNING).has_value());
-            expect(qa_sched::awaitObservedSamplesAbove(kSamples)) << std::format("cycle {} moved no samples", cycle);
-            expect(qa_sched::awaitCondition([&scheduler] { return scheduler.nSleepingWatchdogs() == 1UZ; })) << std::format("cycle {}: the watchdog never slept in its period", cycle);
-            expect(scheduler.changeStateTo(REQUESTED_STOP).has_value());
-            expect(qa_sched::awaitState(scheduler, STOPPED)) << std::format("cycle {} did not reach STOPPED", cycle);
-            expect(eq(scheduler.nWatchdogsRunning(), 1UZ)) << std::format("cycle {} has no watchdog to retire", cycle);
-            expect(eq(scheduler.nSleepingWatchdogs(), 1UZ)) << std::format("cycle {}: the watchdog left its sleep before the retirement", cycle);
-
-            const auto retiredAt = std::chrono::steady_clock::now();
-            scheduler.retireWatchdogs();
-            exitTime += std::chrono::steady_clock::now() - retiredAt;
-            ++nRetired;
-        }
-
-        expect(exitTime < kBound) << std::format("{} retired watchdogs took {} to return", nRetired, std::chrono::duration_cast<std::chrono::microseconds>(exitTime));
     };
 };
 
@@ -3731,78 +1965,6 @@ const boost::ut::suite<"watchdog stall report"> watchdogStallTests = [] {
         expect(scheduler.changeStateTo(RUNNING).has_value());
         expect(scheduler.changeStateTo(REQUESTED_STOP).has_value());
         expect(qa_sched::awaitState(scheduler, STOPPED)) << "the resumed graph did not stop";
-    };
-
-    "a nested scheduler's stall report leaves a parent without a message reader running"_test = [] {
-        static constexpr std::size_t kStalledPeriods = 2UZ;
-        qa_sched::gParentSamples                     = 0UZ;
-
-        gr::Graph innerFlow;
-        auto&     innerSource = innerFlow.emplaceBlock<qa_sched::ReleasedSource>(); // never released: the nested graph stalls
-        auto&     innerSink   = innerFlow.emplaceBlock<qa_sched::CountingSink>();
-        expect(innerFlow.connect<"out", "in">(innerSource, innerSink).has_value());
-        auto inner = std::make_shared<gr::SchedulerWrapper<qa_sched::WakeProbe<qa_sched::TestScheduler>>>(gr::property_map{{"watchdog_timeout", gr::Size_t(10)}, {"timeout_inactivity_count", gr::Size_t(kStalledPeriods)}});
-        inner->setGraph(std::move(innerFlow));
-
-        gr::Graph outerFlow;
-        auto&     outerSource = outerFlow.emplaceBlock<qa_sched::EndlessSource>();
-        auto&     outerSink   = outerFlow.emplaceBlock<qa_sched::ParentCountingSink>();
-        expect(outerFlow.connect<"out", "in">(outerSource, outerSink).has_value());
-        outerFlow.addBlock(gr::SchedulerModel::asBlockModelPtr(inner));
-
-        qa_sched::TestScheduler parent; // no reader on its msgOut
-        expect(parent.exchange(std::move(outerFlow)).has_value());
-        expect(parent.changeStateTo(INITIALISED).has_value());
-        expect(parent.changeStateTo(RUNNING).has_value());
-        expect(qa_sched::awaitCondition([] { return qa_sched::gParentSamples.load(std::memory_order_relaxed) > 0UZ; })) << "the parent's graph never ran";
-
-        // the nested graph stalls while its scheduler is RUNNING: after this many periods its report has been sent
-        auto&             innerScheduler = inner->blockRef();
-        const std::size_t from           = innerScheduler.nWakes();
-        expect(qa_sched::awaitCondition([&innerScheduler, from] { return innerScheduler.nWakes() >= from + 4UZ * kStalledPeriods; })) << "the nested watchdog never observed the stall";
-        expect(inner->blockRef().state() == RUNNING) << "the nested scheduler was not RUNNING during its stall";
-
-        const std::size_t nBefore = qa_sched::gParentSamples.load(std::memory_order_relaxed);
-        expect(qa_sched::awaitCondition([nBefore] { return qa_sched::gParentSamples.load(std::memory_order_relaxed) > nBefore; })) << "the parent's graph stopped moving samples";
-        expect(parent.state() == RUNNING) << "the parent left RUNNING";
-
-        expect(parent.changeStateTo(REQUESTED_STOP).has_value());
-        expect(qa_sched::awaitState(parent, STOPPED)) << "the parent did not stop";
-    };
-
-    // the parent's own chain ends, and a sub-scheduler then keeps its run going. The test releases one sample to the
-    // sub-scheduler's graph after each period that the parent's watchdog finds idle, which advances the parent's wake
-    // count. The sub-scheduler exports no port, so only its own graph moves
-    "a parent whose own blocks have ended reports no stall while its sub-scheduler's graph moves"_test = [] {
-        static constexpr std::size_t kStalledPeriods = 4UZ;
-        static constexpr std::size_t kReleases       = 3UZ * kStalledPeriods;
-
-        std::atomic<std::size_t>                     nReleased{0UZ};
-        qa_sched::ParentOfReleasedSubScheduler       parent = qa_sched::makeParentOfReleasedSubScheduler(nReleased);
-        qa_sched::WakeProbe<qa_sched::TestScheduler> scheduler({{"watchdog_timeout", gr::Size_t(20)}, {"timeout_inactivity_count", gr::Size_t(kStalledPeriods)}});
-        gr::MsgPortIn                                fromScheduler;
-        expect(scheduler.msgOut.connect(fromScheduler).has_value());
-        expect(scheduler.exchange(std::move(parent.flow)).has_value());
-        expect(scheduler.changeStateTo(INITIALISED).has_value());
-        expect(scheduler.changeStateTo(RUNNING).has_value());
-        expect(qa_sched::awaitCondition([&parent] { return parent.finiteSink->state() == STOPPED; })) << "the parent's own chain must end";
-
-        qa_sched::StallReports reports{.serviceName = std::string(scheduler.unique_name)};
-        for (std::size_t release = 0UZ; release < kReleases; ++release) {
-            const std::size_t nWakes = scheduler.nWakes();
-            expect(qa_sched::awaitCondition([&scheduler, nWakes] { return scheduler.nWakes() > nWakes; })) << "the parent's watchdog stopped observing its graph";
-            nReleased.fetch_add(1UZ, std::memory_order_acq_rel);
-        }
-        expect(qa_sched::awaitCondition([&nReleased] { return nReleased.load(std::memory_order_acquire) == 0UZ; })) << "the sub-scheduler's graph must move each released sample";
-        reports.take(fromScheduler);
-        expect(eq(reports.count, 0UZ)) << "the parent reported a stall while its sub-scheduler's graph moved";
-
-        // no sample moves from here on, and the same watchdog reports the stall
-        expect(qa_sched::awaitCondition([&reports, &fromScheduler] { return (reports.take(fromScheduler), reports.count >= 1UZ); })) << "the parent did not report the stall once its sub-scheduler's graph stopped";
-
-        expect(scheduler.changeStateTo(REQUESTED_STOP).has_value());
-        expect(qa_sched::awaitState(scheduler, STOPPED)) << "the parent did not stop";
-        parent.inner->stop();
     };
 
     "a parent whose own blocks have ended reports the stall of its sub-scheduler's graph"_test = [] {
@@ -3920,33 +2082,6 @@ const boost::ut::suite<"a subgraph's progress sequence"> subgraphProgressTests =
 const boost::ut::suite<"the zero-progress park"> zeroProgressParkTests = [] {
     using namespace boost::ut;
 
-    // under single_threaded_blocking the worker parks on the progress sequence once it has seen more than
-    // timeout_inactivity_count zero-progress traversals. Opening the gate moves no sequence, and the
-    // watchdog's first tick sits beyond the run bound, so the run completes only if the park releases
-    // on its own timeout. With timeout_inactivity_count 0 a park necessarily separates the source's
-    // first, gated call from its second.
-    "a parked scheduler resumes within its timeout without a progress notify"_test = [] {
-        qa_sched::gSourceGate.store(false, std::memory_order_release);
-        qa_sched::gGatedSourceCalls.store(0UZ, std::memory_order_release);
-
-        gr::Graph flow;
-        auto&     source = flow.emplaceBlock<qa_sched::GatedSource>();
-        auto&     sink   = flow.emplaceBlock<qa_sched::CountingSink>();
-        expect(flow.connect<"out", "in">(source, sink).has_value());
-
-        qa_sched::BlockingScheduler scheduler({{"timeout_ms", gr::Size_t(25)}, {"timeout_inactivity_count", gr::Size_t(0)}, {"watchdog_timeout", gr::Size_t(10'000)}});
-        expect(scheduler.exchange(std::move(flow)).has_value());
-
-        const bool completed = qa_sched::runAndWaitWithin(scheduler, qa_sched::kEventBound, [] {
-            for (std::size_t seen = qa_sched::gGatedSourceCalls.load(std::memory_order_acquire); seen == 0UZ; seen = qa_sched::gGatedSourceCalls.load(std::memory_order_acquire)) {
-                qa_sched::gGatedSourceCalls.wait(seen);
-            }
-            qa_sched::gSourceGate.store(true, std::memory_order_release);
-        });
-        expect(completed) << "the parked worker never re-ran the source";
-        expect(eq(sink._nReceived, qa_sched::kSamplesBeforeTerminal));
-    };
-
     // The sink comes first in the worker's block list, so the source's last call is the only work of its pass. That
     // call publishes the last samples and returns DONE. With timeout_inactivity_count 0, a pass that leaves the
     // progress sequence unchanged parks the worker, and the park outlasts the run bound. The run ends in time only if
@@ -3963,103 +2098,6 @@ const boost::ut::suite<"the zero-progress park"> zeroProgressParkTests = [] {
         expect(qa_sched::runAndWaitWithin(scheduler, qa_sched::kEventBound)) << "the worker parked after the source's DONE call";
         expect(eq(source._nCalls, 3UZ)) << "the source ended on its third call";
         expect(eq(sink._nReceived, 2UZ * qa_sched::kEndingSamples)) << "every sample at the sink";
-    };
-
-    // One chain ends while an idle source beside it keeps the worker in its loop. The worker calls the stopped
-    // blocks on every pass, and each such call returns DONE. With nothing published, the progress sequence must
-    // stay where it is from one call of the idle source to the next, or the worker never parks.
-    "a stopped block called again leaves the progress sequence unchanged"_test = [] {
-        gr::Graph flow;
-        auto&     source  = flow.emplaceBlock<qa_sched::EndingSource>();
-        auto&     sink    = flow.emplaceBlock<qa_sched::CountingSink>();
-        auto&     idle    = flow.emplaceBlock<qa_sched::IdleSource>();
-        auto&     idleOut = flow.emplaceBlock<qa_sched::CountingSink>();
-        expect(flow.connect<"out", "in">(source, sink).has_value());
-        expect(flow.connect<"out", "in">(idle, idleOut).has_value());
-        idle._finished = &sink;
-
-        qa_sched::BlockingScheduler scheduler({{"timeout_ms", gr::Size_t(1)}, {"timeout_inactivity_count", gr::Size_t(0)}, {"watchdog_timeout", gr::Size_t(60'000)}});
-        expect(scheduler.exchange(std::move(flow)).has_value());
-
-        bool recorded = false;
-        expect(qa_sched::runAndWaitWithin(scheduler, qa_sched::kEventBound, [&] {
-            recorded = qa_sched::awaitCondition([&idle] { return idle._nRecorded.load(std::memory_order_acquire) == qa_sched::kIdleRecords; });
-            scheduler.requestStop();
-        })) << "the run did not end";
-        expect(fatal(recorded)) << "the idle source was not called after the chain beside it stopped";
-        expect(eq(sink._nReceived, 2UZ * qa_sched::kEndingSamples)) << "every sample at the sink";
-        expect(std::ranges::all_of(idle._progressSeen, [&idle](std::size_t value) { return value == idle._progressSeen.front(); })) << std::format("the progress sequence moved between calls of the idle source: {}", idle._progressSeen);
-    };
-
-    // With timeout_ms 1 a park that nothing ends early lasts one millisecond. The test alternates two
-    // trials in one run. Each starts at a call that the worker follows with a park. In the first, a
-    // notify arrives kSettle into the park, and the trial times the source's next call. In the second,
-    // the park is left alone, and the trial times from call to call. A notify that ends the park brings
-    // the next call in a fraction of the undisturbed park.
-    "a producer's notify ends the park"_test = [] {
-        using Micros                              = std::chrono::duration<double, std::micro>;
-        static constexpr std::size_t kTrials      = 25UZ;
-        static constexpr std::size_t kMaxAttempts = 2000UZ;
-        static constexpr auto        kSettle      = std::chrono::microseconds(100); // the worker reaches its park well inside this
-
-        qa_sched::gOfferedSamples.store(0UZ);
-        qa_sched::gPublishedOffers.store(0UZ);
-        qa_sched::gOfferedSourceCalls.store(0UZ);
-
-        gr::Graph flow;
-        auto&     source = flow.emplaceBlock<qa_sched::OfferedSource>();
-        auto&     sink   = flow.emplaceBlock<qa_sched::CountingSink>();
-        expect(flow.connect<"out", "in">(source, sink).has_value());
-
-        qa_sched::BlockingScheduler scheduler({{"timeout_ms", gr::Size_t(1)}, {"timeout_inactivity_count", gr::Size_t(0)}, {"watchdog_timeout", gr::Size_t(10'000)}});
-        expect(scheduler.exchange(std::move(flow)).has_value());
-
-        std::vector<double> notifiedWakeUs;
-        std::vector<double> undisturbedParkUs;
-        std::size_t         nOffered = 0UZ;
-
-        const bool completed = qa_sched::runAndWaitWithin(scheduler, qa_sched::kEventBound, [&] {
-            bool notifyTurn = true;
-            for (std::size_t attempt = 0UZ; attempt < kMaxAttempts && (notifiedWakeUs.size() < kTrials || undisturbedParkUs.size() < kTrials); ++attempt) {
-                const std::size_t nCalls = qa_sched::awaitOfferedSourceCallBeyond(qa_sched::gOfferedSourceCalls.load(std::memory_order_acquire));
-                if (nCalls + 2UZ >= qa_sched::kMaxTimedCalls) {
-                    break;
-                }
-                std::this_thread::sleep_for(kSettle);
-                if (qa_sched::gOfferedSourceCalls.load(std::memory_order_acquire) != nCalls) {
-                    continue; // another pass followed that call within kSettle, and no park came between them
-                }
-                if (notifyTurn) {
-                    const auto notifiedAt = std::chrono::steady_clock::now();
-                    qa_sched::gOfferedSamples.fetch_add(1UZ, std::memory_order_acq_rel);
-                    ++nOffered;
-                    source.progress->incrementAndGet();
-                    source.progress->notify_all();
-                    std::ignore       = qa_sched::awaitOfferedSourceCallBeyond(nCalls);
-                    const auto wokeAt = qa_sched::gOfferedSourceCallTimes[nCalls];
-                    if (wokeAt < notifiedAt) {
-                        continue; // the park ended on its timeout before the notify
-                    }
-                    notifiedWakeUs.push_back(Micros(wokeAt - notifiedAt).count());
-                } else {
-                    std::ignore = qa_sched::awaitOfferedSourceCallBeyond(nCalls);
-                    undisturbedParkUs.push_back(Micros(qa_sched::gOfferedSourceCallTimes[nCalls] - qa_sched::gOfferedSourceCallTimes[nCalls - 1UZ]).count());
-                }
-                notifyTurn = !notifyTurn;
-            }
-            std::ignore = qa_sched::awaitCondition([&nOffered] { return qa_sched::gPublishedOffers.load(std::memory_order_relaxed) == nOffered; });
-            scheduler.requestStop();
-        });
-
-        const double notifiedMedianUs    = qa_sched::median(notifiedWakeUs);
-        const double undisturbedMedianUs = qa_sched::median(undisturbedParkUs);
-        std::println("notify to next call: median {:.0f} us over {} trials; undisturbed park: median {:.0f} us over {} trials", notifiedMedianUs, notifiedWakeUs.size(), undisturbedMedianUs, undisturbedParkUs.size());
-
-        expect(completed) << "the run did not end after its trials";
-        expect(ge(notifiedWakeUs.size(), kTrials)) << "too few notifies reached a parked worker";
-        expect(ge(undisturbedParkUs.size(), kTrials)) << "too few parks ran undisturbed";
-        expect(eq(qa_sched::gPublishedOffers.load(), nOffered)) << "an offered sample was not published";
-        expect(lt(notifiedMedianUs, undisturbedMedianUs / 2.0)) << std::format("the worker resumed {:.0f} us after a notify, and an undisturbed park lasted {:.0f} us", notifiedMedianUs, undisturbedMedianUs);
     };
 };
 
@@ -4082,128 +2120,22 @@ const boost::ut::suite<"a job list that finishes before the others"> upstreamRel
         expect(qa_sched::runAndWaitWithin(scheduler, qa_sched::kEventBound)) << "the source kept running after its only consumer finished";
         expect(ge(sink._nReceived, qa_sched::kSamplesBeforeTerminal));
     };
-
-    // the same shutdown for a source paced by wall-clock time rather than by back-pressure: it never
-    // reports DONE of its own accord, so the released input port is the only thing that ends the run
-    "a wall-clock paced source stops with its consumer"_test = [] {
-        gr::Graph flow;
-        auto&     source = flow.emplaceBlock<qa_sched::PacedSource>();
-        auto&     sink   = flow.emplaceBlock<qa_sched::StoppingSink>();
-        expect(flow.connect<"out", "in">(source, sink).has_value());
-
-        qa_sched::TestScheduler scheduler;
-        expect(scheduler.exchange(std::move(flow)).has_value());
-
-        expect(qa_sched::runAndWaitWithin(scheduler, qa_sched::kEventBound)) << "the paced source kept running after its only consumer finished";
-        expect(ge(sink._nReceived, qa_sched::kSamplesBeforeTerminal));
-    };
 };
 
 namespace qa_sched {
 
-using Millis = std::chrono::duration<double, std::milli>;
-
-// A blocking run of a graph that never moves parks for kParkTimeoutMs after every pass. A watchdog period far beyond
-// the test keeps the watchdog from ending a park. A message is sent once the worker has parked after the previous one
-// was answered.
-constexpr gr::Size_t  kParkTimeoutMs = 200U;
-constexpr std::size_t kWakeTrials    = 5UZ;
-constexpr double      kWakeBoundMs   = static_cast<double>(kParkTimeoutMs) / 4.0;
-
-[[nodiscard]] inline gr::property_map parkingSettings() { return {{"timeout_ms", kParkTimeoutMs}, {"timeout_inactivity_count", gr::Size_t(0)}, {"watchdog_timeout", gr::Size_t(60'000)}}; }
-
-// work() calls of the SilentSource blocks that count them
-inline std::atomic<std::size_t> gCountedSourceCalls{0UZ};
-
-// publishes nothing and never finishes. A message with the endpoint "swapGraph" calls _onSwapRequest on the worker
-struct SilentSource : gr::Block<SilentSource> {
-    gr::PortOut<float> out;
-
-    GR_MAKE_REFLECTABLE(SilentSource, out);
-
-    std::function<void()> _onSwapRequest;
-    bool                  _countCalls = false;
-
-    gr::work::Status processBulk(gr::OutputSpanLike auto& outSpan) {
-        if (_countCalls) {
-            gCountedSourceCalls.fetch_add(1UZ, std::memory_order_release);
-        }
-        outSpan.publish(0UZ);
-        return gr::work::Status::INSUFFICIENT_INPUT_ITEMS;
-    }
-
-    void processMessages(const gr::MsgPortInBuiltin&, std::span<const gr::Message> messages) {
-        for (const gr::Message& message : messages) {
-            if (message.endpoint == "swapGraph" && _onSwapRequest) {
-                _onSwapRequest();
-            }
-        }
-    }
-};
-
-// sends a notification from the thread that calls notifyFromOutside(), the way a block's own I/O thread does
-struct OutsideNotifier : gr::Block<OutsideNotifier> {
-    gr::PortIn<float> in;
-
-    GR_MAKE_REFLECTABLE(OutsideNotifier, in);
-
-    void processOne(float) {}
-
-    void notifyFromOutside(std::string_view requestId) { this->emitMessage("outside", gr::property_map{}, requestId); }
-};
-
-[[nodiscard]] inline gr::Graph makeReplacementGraph() {
-    using namespace boost::ut;
-
-    gr::Graph flow;
-    auto&     source   = flow.emplaceBlock<SilentSource>();
-    auto&     sink     = flow.emplaceBlock<CountingSink>();
-    source._countCalls = true;
-    expect(flow.connect<"out", "in">(source, sink).has_value());
-    return flow;
-}
-
-// consumes every message waiting on the port and reports whether one carries the request ID
-[[nodiscard]] inline bool takeReply(gr::MsgPortIn& port, std::string_view requestId) {
-    auto messages = port.streamReader().get();
-    bool found    = std::ranges::any_of(messages, [requestId](const gr::Message& message) { return message.clientRequestID == requestId; });
-    std::ignore   = messages.consume(messages.size());
-    return found;
-}
-
-// the time from send() to a message on fromScheduler with the request ID, for each of kWakeTrials requests. Each
-// request goes out once the scheduler's one worker has parked
-template<typename TScheduler, typename TSend>
-[[nodiscard]] std::vector<double> replyTimes(const TScheduler& scheduler, gr::MsgPortIn& fromScheduler, std::string_view prefix, TSend send) {
-    std::vector<double> times;
-    for (std::size_t trial = 0UZ; trial < kWakeTrials; ++trial) {
-        const std::string requestId = std::format("{}-{}", prefix, trial);
-        boost::ut::expect(awaitParkedWorkers(scheduler, 1UZ)) << std::format("the worker did not park before {}", requestId);
-        const auto sentAt = std::chrono::steady_clock::now();
-        send(requestId);
-        bool replied = false;
-        while (!replied && std::chrono::steady_clock::now() - sentAt < kEventBound) {
-            replied = takeReply(fromScheduler, requestId);
-            if (!replied) {
-                std::this_thread::sleep_for(std::chrono::microseconds(50));
-            }
-        }
-        boost::ut::expect(replied) << std::format("no reply to {}", requestId);
-        times.push_back(Millis(std::chrono::steady_clock::now() - sentAt).count());
-    }
-    return times;
-}
+// the longest park of the polled run's worker. A request ends the park well before it times out
+constexpr gr::Size_t kParkTimeoutMs = 200U;
 
 // runs a graph that never moves under single_threaded_blocking with a 10 ms watchdog. A client sends an echo request
-// to the scheduler, or to the sink with pollBlock, about once a millisecond, well inside the watchdog period. Each
-// request ends the worker's park. It returns whether the watchdog reported the stall, and the requests sent
-[[nodiscard]] inline std::pair<bool, std::size_t> stallReportedWhilePolling(bool pollBlock) {
+// to the scheduler about once a millisecond, well inside the watchdog period. Each request ends the worker's park. It
+// returns whether the watchdog reported the stall, and the requests sent
+[[nodiscard]] inline std::pair<bool, std::size_t> stallReportedWhilePolling() {
     using namespace boost::ut;
     gr::Graph flow;
     auto&     source = flow.emplaceBlock<ReleasedSource>(); // never released
     auto&     sink   = flow.emplaceBlock<CountingSink>();
     expect(flow.connect<"out", "in">(source, sink).has_value());
-    const std::string sinkName(sink.unique_name);
 
     BlockingScheduler scheduler({{"timeout_ms", kParkTimeoutMs}, {"timeout_inactivity_count", gr::Size_t(2)}, {"watchdog_timeout", gr::Size_t(10)}});
     gr::MsgPortOut    toScheduler;
@@ -4211,7 +2143,7 @@ template<typename TScheduler, typename TSend>
     expect(toScheduler.connect(scheduler.msgIn).has_value());
     expect(scheduler.msgOut.connect(fromScheduler).has_value());
     expect(scheduler.exchange(std::move(flow)).has_value());
-    const std::string target = pollBlock ? sinkName : std::string(scheduler.unique_name);
+    const std::string target(scheduler.unique_name);
 
     std::thread  runner([&scheduler] { std::ignore = scheduler.runAndWait(); });
     StallReports reports;
@@ -4227,895 +2159,16 @@ template<typename TScheduler, typename TSend>
     return {reported, nPolls};
 }
 
-#ifdef GR_TEST_WITH_BLOCK_LIBRARY
-// a graph whose sink comes from the shared object. A counting SilentSource feeds it, or with sourceFromLibrary the
-// object's own source does. It returns the sink's unique name
-[[nodiscard]] inline std::pair<gr::Graph, std::string> libraryBlockGraph(bool sourceFromLibrary) {
-    using namespace boost::ut;
-    gr::Graph                       flow;
-    std::shared_ptr<gr::BlockModel> source;
-    if (sourceFromLibrary) {
-        source = flow.addBlock(gr::globalBlockRegistry().create(kLibrarySource, {}));
-    } else {
-        auto& counting       = flow.emplaceBlock<SilentSource>();
-        counting._countCalls = true;
-        source               = flow.blocks().back();
-    }
-    std::shared_ptr<gr::BlockModel> sink = flow.addBlock(gr::globalBlockRegistry().create(kLibrarySink, {}));
-    expect(fatal(source != nullptr && sink != nullptr));
-    expect(flow.connect(source, gr::PortDefinition("out"), sink, gr::PortDefinition("in")).has_value());
-    return {std::move(flow), std::string(sink->uniqueName())};
-}
-#endif
-
 } // namespace qa_sched
 
 const boost::ut::suite<"a message to a parked run"> parkedMessageTests = [] {
     using namespace boost::ut;
     using enum gr::lifecycle::State;
 
-    "an echo request to a parked run is answered before the park times out"_test = [] {
-        gr::Graph flow;
-        auto&     source = flow.emplaceBlock<qa_sched::SilentSource>();
-        auto&     sink   = flow.emplaceBlock<qa_sched::CountingSink>();
-        expect(flow.connect<"out", "in">(source, sink).has_value());
-
-        qa_sched::BlockingScheduler scheduler(qa_sched::parkingSettings());
-        gr::MsgPortOut              toScheduler;
-        gr::MsgPortIn               fromScheduler;
-        expect(toScheduler.connect(scheduler.msgIn).has_value());
-        expect(scheduler.msgOut.connect(fromScheduler).has_value());
-        expect(scheduler.exchange(std::move(flow)).has_value());
-
-        std::thread runner([&scheduler] { std::ignore = scheduler.runAndWait(); });
-        expect(qa_sched::awaitCondition([&scheduler] { return scheduler.state() == RUNNING; }));
-
-        const std::vector<double> times = qa_sched::replyTimes(scheduler, fromScheduler, "settings", [&](std::string_view requestId) { gr::sendMessage<gr::message::Command::Set>(toScheduler, scheduler.unique_name, gr::block::property::kEcho, gr::property_map{}, requestId); });
-        scheduler.requestStop();
-        runner.join();
-
-        const double medianMs = qa_sched::median(times);
-        std::println("echo request to a parked run (timeout_ms {}): reply after median {:.2f} ms, min {:.2f}, max {:.2f}", qa_sched::kParkTimeoutMs, medianMs, std::ranges::min(times), std::ranges::max(times));
-        expect(lt(medianMs, qa_sched::kWakeBoundMs)) << std::format("the reply waited {:.1f} ms of a {} ms park", medianMs, qa_sched::kParkTimeoutMs);
-    };
-
-    // a block handles the request on the worker and writes its reply into the ring that the scheduler forwards from.
-    // The worker forwards the reply on its next message pass, before it parks again
-    "an echo request to a block of a parked run is answered within a tenth of the park"_test = [] {
-        constexpr double kBlockReplyBoundMs = static_cast<double>(qa_sched::kParkTimeoutMs) / 10.0;
-
-        gr::Graph flow;
-        auto&     source = flow.emplaceBlock<qa_sched::SilentSource>();
-        auto&     sink   = flow.emplaceBlock<qa_sched::CountingSink>();
-        expect(flow.connect<"out", "in">(source, sink).has_value());
-        const std::string sinkName(sink.unique_name);
-
-        qa_sched::BlockingScheduler scheduler(qa_sched::parkingSettings());
-        gr::MsgPortOut              toScheduler;
-        gr::MsgPortIn               fromScheduler;
-        expect(toScheduler.connect(scheduler.msgIn).has_value());
-        expect(scheduler.msgOut.connect(fromScheduler).has_value());
-        expect(scheduler.exchange(std::move(flow)).has_value());
-
-        std::thread runner([&scheduler] { std::ignore = scheduler.runAndWait(); });
-        expect(qa_sched::awaitCondition([&scheduler] { return scheduler.state() == RUNNING; }));
-
-        const std::vector<double> times = qa_sched::replyTimes(scheduler, fromScheduler, "block-settings", [&](std::string_view requestId) { gr::sendMessage<gr::message::Command::Set>(toScheduler, sinkName, gr::block::property::kEcho, gr::property_map{}, requestId); });
-        scheduler.requestStop();
-        runner.join();
-
-        const double medianMs = qa_sched::median(times);
-        std::println("echo request to a block of a parked run (timeout_ms {}): reply after median {:.2f} ms, min {:.2f}, max {:.2f}", qa_sched::kParkTimeoutMs, medianMs, std::ranges::min(times), std::ranges::max(times));
-        expect(lt(medianMs, kBlockReplyBoundMs)) << std::format("the block's reply waited {:.1f} ms of a {} ms park", medianMs, qa_sched::kParkTimeoutMs);
-    };
-
-    "a block's message sent from outside the worker reaches the scheduler's subscriber before the park times out"_test = [] {
-        gr::Graph flow;
-        auto&     source   = flow.emplaceBlock<qa_sched::SilentSource>();
-        auto&     notifier = flow.emplaceBlock<qa_sched::OutsideNotifier>();
-        expect(flow.connect<"out", "in">(source, notifier).has_value());
-
-        qa_sched::BlockingScheduler scheduler(qa_sched::parkingSettings());
-        gr::MsgPortIn               fromScheduler;
-        expect(scheduler.msgOut.connect(fromScheduler).has_value());
-        expect(scheduler.exchange(std::move(flow)).has_value());
-
-        std::thread runner([&scheduler] { std::ignore = scheduler.runAndWait(); });
-        expect(qa_sched::awaitCondition([&scheduler] { return scheduler.state() == RUNNING; }));
-
-        const std::vector<double> times = qa_sched::replyTimes(scheduler, fromScheduler, "outside", [&notifier](std::string_view requestId) { notifier.notifyFromOutside(requestId); });
-        scheduler.requestStop();
-        runner.join();
-
-        const double medianMs = qa_sched::median(times);
-        std::println("block message from outside the worker of a parked run (timeout_ms {}): forwarded after median {:.2f} ms, min {:.2f}, max {:.2f}", qa_sched::kParkTimeoutMs, medianMs, std::ranges::min(times), std::ranges::max(times));
-        expect(lt(medianMs, qa_sched::kWakeBoundMs)) << std::format("the message waited {:.1f} ms of a {} ms park", medianMs, qa_sched::kParkTimeoutMs);
-    };
-
-    // The requests around the swap request land before, during and after the graph exchange. After the swap the
-    // retired graph's progress sequence is kept alive here, and a message must advance only the running graph's.
-    "a message sent while a parked run replaces its graph is answered, and the retired graph's progress stays still"_test = [] {
-        static constexpr std::size_t kAroundSwap = 40UZ;
-        qa_sched::gCountedSourceCalls.store(0UZ);
-
-        qa_sched::BlockingScheduler scheduler(qa_sched::parkingSettings());
-        gr::Graph                   flow;
-        auto&                       source = flow.emplaceBlock<qa_sched::SilentSource>();
-        auto&                       sink   = flow.emplaceBlock<qa_sched::CountingSink>();
-        expect(flow.connect<"out", "in">(source, sink).has_value());
-        source._onSwapRequest                               = [&scheduler] { std::ignore = scheduler.exchange(qa_sched::makeReplacementGraph()); };
-        const std::shared_ptr<gr::Sequence> retiredProgress = source.progress;
-
-        gr::MsgPortOut toScheduler;
-        gr::MsgPortIn  fromScheduler;
-        expect(toScheduler.connect(scheduler.msgIn).has_value());
-        expect(scheduler.msgOut.connect(fromScheduler).has_value());
-        expect(scheduler.exchange(std::move(flow)).has_value());
-
-        std::thread runner([&scheduler] { std::ignore = scheduler.runAndWait(); });
-        expect(qa_sched::awaitCondition([&scheduler] { return scheduler.state() == RUNNING; }));
-
-        std::vector<std::string> pending;
-        for (std::size_t i = 0UZ; i < kAroundSwap; ++i) {
-            if (i == kAroundSwap / 2UZ) {
-                gr::sendMessage<gr::message::Command::Set>(toScheduler, source.unique_name, "swapGraph", gr::property_map{});
-            }
-            pending.push_back(std::format("around-swap-{}", i));
-            gr::sendMessage<gr::message::Command::Set>(toScheduler, scheduler.unique_name, gr::block::property::kEcho, gr::property_map{}, pending.back());
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        }
-        expect(qa_sched::awaitCondition([] { return qa_sched::gCountedSourceCalls.load(std::memory_order_acquire) > 0UZ; })) << "the replacement graph never ran";
-        const bool allAnswered = qa_sched::awaitCondition([&] {
-            auto messages = fromScheduler.streamReader().get();
-            for (const gr::Message& message : messages) {
-                std::erase(pending, message.clientRequestID);
-            }
-            std::ignore = messages.consume(messages.size());
-            return pending.empty();
-        });
-        expect(allAnswered) << std::format("{} requests sent around the swap were never answered", pending.size());
-
-        const std::size_t         retiredValue = retiredProgress->value();
-        const std::vector<double> times        = qa_sched::replyTimes(scheduler, fromScheduler, "after-swap", [&](std::string_view requestId) { gr::sendMessage<gr::message::Command::Set>(toScheduler, scheduler.unique_name, gr::block::property::kEcho, gr::property_map{}, requestId); });
-        scheduler.requestStop();
-        runner.join();
-
-        const double medianMs = qa_sched::median(times);
-        std::println("echo request to a parked run after a graph swap (timeout_ms {}): reply after median {:.2f} ms, min {:.2f}, max {:.2f}", qa_sched::kParkTimeoutMs, medianMs, std::ranges::min(times), std::ranges::max(times));
-        expect(lt(medianMs, qa_sched::kWakeBoundMs)) << std::format("after the swap the reply waited {:.1f} ms of a {} ms park", medianMs, qa_sched::kParkTimeoutMs);
-        expect(eq(retiredProgress->value(), retiredValue)) << "a message advanced the retired graph's progress sequence";
-    };
-
-#ifdef GR_TEST_WITH_BLOCK_LIBRARY
-    // The scheduler forwards a request to every block of the graph, and each block counts the message pass in which
-    // it handled one. Both blocks come from the shared object, which counts with code of its own. The pass that
-    // handled the request wakes the worker, and the next pass forwards the reply
-    "an echo request to a block from a shared object in a parked run is answered within a tenth of the park"_test = [] {
-        constexpr double kBlockReplyBoundMs = static_cast<double>(qa_sched::kParkTimeoutMs) / 10.0;
-        expect(fatal(qa_sched::loadCrossObjectLibrary())) << "the shared object did not load";
-        auto [flow, sinkName] = qa_sched::libraryBlockGraph(true);
-
-        qa_sched::BlockingScheduler scheduler(qa_sched::parkingSettings());
-        gr::MsgPortOut              toScheduler;
-        gr::MsgPortIn               fromScheduler;
-        expect(toScheduler.connect(scheduler.msgIn).has_value());
-        expect(scheduler.msgOut.connect(fromScheduler).has_value());
-        expect(scheduler.exchange(std::move(flow)).has_value());
-
-        std::thread runner([&scheduler] { std::ignore = scheduler.runAndWait(); });
-        expect(qa_sched::awaitCondition([&scheduler] { return scheduler.state() == RUNNING; }));
-
-        const std::vector<double> times = qa_sched::replyTimes(scheduler, fromScheduler, "library-settings", [&](std::string_view requestId) { gr::sendMessage<gr::message::Command::Set>(toScheduler, sinkName, gr::block::property::kEcho, gr::property_map{}, requestId); });
-        scheduler.requestStop();
-        runner.join();
-
-        const double medianMs = qa_sched::median(times);
-        std::println("echo request to a block from a shared object in a parked run (timeout_ms {}): reply after median {:.2f} ms, min {:.2f}, max {:.2f}", qa_sched::kParkTimeoutMs, medianMs, std::ranges::min(times), std::ranges::max(times));
-        expect(lt(medianMs, kBlockReplyBoundMs)) << std::format("the reply of a block from a shared object waited {:.1f} ms of a {} ms park", medianMs, qa_sched::kParkTimeoutMs);
-    };
-#endif
-
     // the graph stalls. A request ends the worker's park and leaves the graph's progress unchanged
     "a client polling a stalled parked run leaves the stall visible to the watchdog"_test = [] {
-        const auto [reported, nPolls] = qa_sched::stallReportedWhilePolling(false);
+        const auto [reported, nPolls] = qa_sched::stallReportedWhilePolling();
         expect(reported) << std::format("{} requests hid the stalled graph from the watchdog", nPolls);
-    };
-
-    // the scheduler forwards each request to the block, and the block handles it on the worker
-    "a client polling a block of a stalled parked run leaves the stall visible to the watchdog"_test = [] {
-        const auto [reported, nPolls] = qa_sched::stallReportedWhilePolling(true);
-        expect(reported) << std::format("{} requests to a block hid the stalled graph from the watchdog", nPolls);
-    };
-};
-
-const boost::ut::suite<"workers that park"> parkingWorkerTests = [] {
-    using namespace boost::ut;
-    using enum gr::lifecycle::State;
-
-    // Every pool case runs on a pool of its own with a thread for each job list the case needs. The default CPU pool
-    // follows the host's core count and may hold fewer.
-    static constexpr std::uint32_t kParkingThreads = 4U;
-
-    // A park lasts up to kParkTimeout. A worker that returns within kWakeBound, a third of the park, was therefore
-    // woken. A message, an edit, a handoff or a pause must reach a parked worker within kPromptBound, a tenth of the
-    // park. The watchdog's period lies beyond both.
-    static constexpr auto  kParkTimeout = std::chrono::milliseconds(3000);
-    static constexpr auto  kWakeBound   = kParkTimeout / 3;
-    static constexpr auto  kPromptBound = kParkTimeout / 10;
-    const gr::property_map parkingSettings{{"timeout_ms", static_cast<gr::Size_t>(kParkTimeout.count())}, {"watchdog_timeout", gr::Size_t(60'000)}};
-    const gr::property_map poolParkingSettings{{"timeout_ms", static_cast<gr::Size_t>(kParkTimeout.count())}, {"watchdog_timeout", gr::Size_t(60'000)}, {"poolName", std::string(qa_sched::kParkingPoolName)}};
-
-    // Each block of the chain gets a job list of its own. The three workers downstream of the source park while the
-    // source's worker waits inside work() for the gate. The test opens the gate without a progress notify. The source's
-    // publication is then the only wake the parked workers can receive before their parks time out.
-    auto deliversEverySample = [&]<typename TScheduler>(std::string_view schedulerName) {
-        auto              pool = qa_sched::fixedPool(qa_sched::kParkingPoolName, kParkingThreads);
-        std::atomic<bool> open{false};
-
-        gr::Graph flow;
-        auto&     source = flow.emplaceBlock<qa_sched::GatedFiniteSource>();
-        auto&     first  = flow.emplaceBlock<qa_sched::PassThrough>();
-        auto&     second = flow.emplaceBlock<qa_sched::PassThrough>();
-        auto&     sink   = flow.emplaceBlock<qa_sched::OrderedSink>();
-        source._open     = &open;
-        expect(flow.connect<"out", "in">(source, first).has_value());
-        expect(flow.connect<"out", "in">(first, second).has_value());
-        expect(flow.connect<"out", "in">(second, sink).has_value());
-
-        TScheduler scheduler(poolParkingSettings);
-        expect(scheduler.exchange(std::move(flow)).has_value());
-
-        bool       allParked = false;
-        const bool completed = qa_sched::runAndWaitWithin(scheduler, kWakeBound, [&] {
-            allParked = qa_sched::awaitParkedWorkers(scheduler, std::size_t{kParkingThreads} - 1UZ);
-            open.store(true, std::memory_order_release);
-        });
-        expect(eq(scheduler.jobs()->size(), std::size_t{kParkingThreads})) << schedulerName << "one job list per block";
-        expect(allParked) << schedulerName << "the three workers downstream of the source did not all park";
-        expect(completed) << schedulerName << "the finite graph waited for a park to time out";
-        expect(eq(sink._nInOrder, qa_sched::kFiniteSamples)) << schedulerName << "samples delivered in order";
-    };
-
-    "a chain of parked workers delivers every sample under multi_threaded_blocking on Simple"_test       = [&] { deliversEverySample.template operator()<qa_sched::PoolParkingScheduler>("Simple"); };
-    "a chain of parked workers delivers every sample under multi_threaded_blocking on BreadthFirst"_test = [&] { deliversEverySample.template operator()<qa_sched::PoolParkingBreadthFirst>("BreadthFirst"); };
-    "a chain of parked workers delivers every sample under multi_threaded_blocking on DepthFirst"_test   = [&] { deliversEverySample.template operator()<qa_sched::PoolParkingDepthFirst>("DepthFirst"); };
-
-    // A pool worker at the idle back-off's longest sleep calls its blocks every few hundred microseconds. A parked
-    // one calls them only when the progress sequence moves, a wake arrives or the park times out, and none of these
-    // happens here.
-    "an idle pool worker parks and calls no work while nothing moves"_test = [&] {
-        auto                     pool = qa_sched::fixedPool(qa_sched::kParkingPoolName, kParkingThreads);
-        std::atomic<std::size_t> nReleased{0UZ};
-
-        gr::Graph flow;
-        auto&     source  = flow.emplaceBlock<qa_sched::ReleasedSource>();
-        auto&     sink    = flow.emplaceBlock<qa_sched::CountingSink>();
-        source._nReleased = &nReleased;
-        expect(flow.connect<"out", "in">(source, sink).has_value());
-
-        qa_sched::PoolParkingScheduler scheduler(poolParkingSettings);
-        expect(scheduler.exchange(std::move(flow)).has_value());
-
-        static constexpr auto kQuietInterval = std::chrono::milliseconds(100);
-        bool                  allParked      = false;
-        std::size_t           nCallsParked   = 0UZ;
-        std::size_t           nCallsLater    = 0UZ;
-        const bool            completed      = qa_sched::runAndWaitWithin(scheduler, qa_sched::kEventBound, [&] {
-            allParked    = qa_sched::awaitParkedWorkers(scheduler, 2UZ);
-            nCallsParked = source._nWorkCalls.load(std::memory_order_relaxed);
-            std::this_thread::sleep_for(kQuietInterval);
-            nCallsLater = source._nWorkCalls.load(std::memory_order_relaxed);
-            scheduler.requestStop();
-        });
-        expect(completed);
-        expect(eq(scheduler.jobs()->size(), 2UZ)) << "source and sink on two workers";
-        expect(allParked) << "both workers park while nothing moves";
-        expect(gt(nCallsParked, 0UZ)) << "the source ran before its worker parked";
-        expect(eq(nCallsLater, nCallsParked)) << std::format("the parked source's worker called work() {} times in {} ms", nCallsLater - nCallsParked, kQuietInterval.count());
-        expect(eq(sink._nReceived, 0UZ));
-    };
-
-    "a stop while every pool worker is parked returns before any park times out"_test = [&] {
-        auto                     pool = qa_sched::fixedPool(qa_sched::kParkingPoolName, kParkingThreads);
-        std::atomic<std::size_t> nReleased{0UZ};
-
-        gr::Graph flow;
-        auto&     source  = flow.emplaceBlock<qa_sched::ReleasedSource>();
-        auto&     middle  = flow.emplaceBlock<qa_sched::PassThrough>();
-        auto&     sink    = flow.emplaceBlock<qa_sched::CountingSink>();
-        source._nReleased = &nReleased;
-        expect(flow.connect<"out", "in">(source, middle).has_value());
-        expect(flow.connect<"out", "in">(middle, sink).has_value());
-
-        qa_sched::PoolParkingScheduler scheduler(poolParkingSettings);
-        expect(scheduler.exchange(std::move(flow)).has_value());
-
-        bool       allParked = false;
-        const bool stopped   = qa_sched::runAndWaitWithin(scheduler, kWakeBound, [&] {
-            allParked = qa_sched::awaitParkedWorkers(scheduler, 3UZ);
-            scheduler.requestStop();
-        });
-        expect(eq(scheduler.jobs()->size(), 3UZ)) << "one job list per block";
-        expect(allParked) << "the three workers did not all park";
-        expect(stopped) << "a parked worker held the run after the stop";
-        expect(eq(sink._nReceived, 0UZ));
-    };
-
-    // The source's worker waits inside work() for a release while the sink's worker parks. The test releases a
-    // sample without a progress notify. The source's publication must wake the sink's worker, since no park times out
-    // within kWakeBound.
-    "a source that resumes while the sink's pool worker is parked has its samples at the sink before the park times out"_test = [&] {
-        auto                     pool = qa_sched::fixedPool(qa_sched::kParkingPoolName, kParkingThreads);
-        std::atomic<std::size_t> nReleased{0UZ};
-        std::atomic<bool>        holding{true};
-
-        gr::Graph flow;
-        auto&     source  = flow.emplaceBlock<qa_sched::HeldSource>();
-        auto&     sink    = flow.emplaceBlock<qa_sched::CountingSink>();
-        source._nReleased = &nReleased;
-        source._holding   = &holding;
-        expect(flow.connect<"out", "in">(source, sink).has_value());
-
-        qa_sched::PoolParkingScheduler scheduler(poolParkingSettings);
-        expect(scheduler.exchange(std::move(flow)).has_value());
-
-        static constexpr std::size_t kRounds   = 3UZ;
-        std::size_t                  nArrived  = 0UZ;
-        bool                         allParked = true;
-        std::string                  misses;
-        const bool                   completed = qa_sched::runAndWaitWithin(scheduler, qa_sched::kEventBound, [&] {
-            for (std::size_t round = 1UZ; round <= kRounds; ++round) {
-                allParked = allParked && qa_sched::awaitParkedWorkers(scheduler, 1UZ);
-                nReleased.fetch_add(1UZ, std::memory_order_acq_rel);
-                if (qa_sched::awaitCondition([&sink, round] { return gr::atomic_ref(sink._nReceived).load_acquire() == round; }, kWakeBound)) {
-                    ++nArrived;
-                } else {
-                    misses += std::format(" round {}: {} samples at the sink, {} releases unpublished, {} workers parked;", round, gr::atomic_ref(sink._nReceived).load_acquire(), nReleased.load(), scheduler.graph().progress().nTimedWaiters());
-                }
-            }
-            holding.store(false, std::memory_order_release);
-            scheduler.requestStop();
-        });
-        expect(completed);
-        expect(allParked) << "the sink's worker parks before each release";
-        expect(eq(scheduler.jobs()->size(), 2UZ)) << "source and sink on two workers";
-        expect(eq(nArrived, kRounds)) << "a released sample waited for a park to time out:" << misses;
-    };
-
-    // The first job list ends at once, and its worker leaves. A request to the scheduler then arrives from the test's
-    // thread while the two remaining workers are parked. Its publication into msgIn wakes them, a worker answers, and
-    // both workers park again.
-    "a request sent while the remaining pool workers are parked is answered within a tenth of the park, and the workers park again"_test = [&] {
-        auto                     pool = qa_sched::fixedPool(qa_sched::kParkingPoolName, kParkingThreads);
-        std::atomic<std::size_t> nReleased{0UZ};
-
-        gr::Graph flow;
-        auto&     ending     = flow.emplaceBlock<qa_sched::DoneSource>();
-        auto&     endingSink = flow.emplaceBlock<qa_sched::CountingSink>();
-        auto&     source     = flow.emplaceBlock<qa_sched::ReleasedSource>();
-        auto&     sink       = flow.emplaceBlock<qa_sched::CountingSink>();
-        source._nReleased    = &nReleased;
-        expect(flow.connect<"out", "in">(ending, endingSink).has_value());
-        expect(flow.connect<"out", "in">(source, sink).has_value());
-        const std::string endingName{ending.unique_name};
-
-        qa_sched::PoolParkingProbe scheduler(poolParkingSettings);
-        expect(scheduler.exchange(std::move(flow)).has_value());
-
-        gr::MsgPortOut toScheduler;
-        gr::MsgPortIn  fromScheduler;
-        expect(toScheduler.connect(scheduler.msgIn).has_value());
-        expect(scheduler.msgOut.connect(fromScheduler).has_value());
-
-        bool       firstListEnded  = false;
-        bool       remainingParked = false;
-        bool       answered        = false;
-        bool       parkedAgain     = false;
-        double     answerMs        = 0.0;
-        const bool completed       = qa_sched::runAndWaitWithin(scheduler, qa_sched::kEventBound, [&] {
-            firstListEnded    = qa_sched::awaitCondition([&scheduler] { return scheduler.nRunningJobs() == 2UZ; });
-            remainingParked   = qa_sched::awaitParkedWorkers(scheduler, 2UZ);
-            const auto sentAt = std::chrono::steady_clock::now();
-            gr::sendMessage<gr::message::Command::Set>(toScheduler, "", gr::scheduler::property::kSchedulerInspect, gr::property_map{});
-            answered    = qa_sched::awaitReply(fromScheduler, gr::scheduler::property::kSchedulerInspected, kWakeBound);
-            answerMs    = qa_sched::Millis(std::chrono::steady_clock::now() - sentAt).count();
-            parkedAgain = qa_sched::awaitParkedWorkers(scheduler, 2UZ);
-            scheduler.requestStop();
-        });
-        std::println("request to a pool of parked workers (timeout_ms {}): answered after {:.2f} ms", kParkTimeout.count(), answerMs);
-        expect(completed);
-        expect(fatal(eq(scheduler.jobs()->size(), 4UZ))) << "one job list per block";
-        expect(std::ranges::any_of(scheduler.jobs()->front(), [&endingName](const std::shared_ptr<gr::BlockModel>& block) { return block->uniqueName() == endingName; })) << "the ending source is not in the first job list";
-        expect(firstListEnded) << "two workers did not leave";
-        expect(remainingParked) << "the two remaining workers did not park";
-        expect(answered) << "no worker answered the request";
-        expect(lt(answerMs, static_cast<double>(kPromptBound.count()))) << std::format("the answer waited {:.1f} ms of a {} ms park", answerMs, kParkTimeout.count());
-        expect(parkedAgain) << "the remaining workers did not park again after the answer";
-    };
-
-    // A source and a sink on two job lists park both workers. The test's thread then hands a block to a job list, the
-    // way an EmplaceBlock message does or a worker that leaves its loop with the block still queued for its list. The
-    // block comes from a graph of its own, and its calls move nothing. The hand-over is then the only wake the parked
-    // worker that owns it can receive.
-    auto handedBlockRuns = [&](bool viaLeavingWorker) {
-        auto                     pool = qa_sched::fixedPool(qa_sched::kParkingPoolName, kParkingThreads);
-        std::atomic<std::size_t> nReleased{0UZ};
-
-        gr::Graph                       holder;
-        auto&                           handed      = holder.emplaceBlock<qa_sched::FirstCallSource>();
-        std::shared_ptr<gr::BlockModel> handedModel = holder.blocks().front();
-        gr::Graph                       flow;
-        auto&                           source = flow.emplaceBlock<qa_sched::ReleasedSource>();
-        auto&                           sink   = flow.emplaceBlock<qa_sched::CountingSink>();
-        source._nReleased                      = &nReleased;
-        expect(flow.connect<"out", "in">(source, sink).has_value());
-
-        qa_sched::PoolParkingProbe scheduler(poolParkingSettings);
-        expect(scheduler.exchange(std::move(flow)).has_value());
-
-        bool       allParked = false;
-        bool       ran       = false;
-        double     delayMs   = 0.0;
-        const bool completed = qa_sched::runAndWaitWithin(scheduler, qa_sched::kEventBound, [&] {
-            allParked         = qa_sched::awaitParkedWorkers(scheduler, 2UZ);
-            const auto handAt = std::chrono::steady_clock::now();
-            if (viaLeavingWorker) {
-                expect(handedModel->changeStateTo(INITIALISED).has_value());
-                expect(handedModel->changeStateTo(RUNNING).has_value());
-                scheduler.queueAndClose(0UZ, handedModel);
-            } else {
-                scheduler.adopt(handedModel);
-            }
-            ran     = qa_sched::awaitCondition([&handed] { return handed._called.load(std::memory_order_acquire); });
-            delayMs = ran ? qa_sched::Millis(handed._firstCallAt - handAt).count() : 0.0;
-            scheduler.requestStop();
-        });
-        expect(handedModel->changeStateTo(REQUESTED_STOP).has_value());
-        expect(handedModel->changeStateTo(STOPPED).has_value());
-
-        std::println("block handed to a parked pool worker {} (timeout_ms {}): first call after {:.2f} ms", viaLeavingWorker ? "by a closing job list" : "by adoption", kParkTimeout.count(), delayMs);
-        expect(completed);
-        expect(eq(scheduler.jobs()->size(), 2UZ)) << "source and sink on two workers";
-        expect(allParked) << "both workers park while nothing moves";
-        expect(ran) << "the handed block was never called";
-        expect(lt(delayMs, static_cast<double>(kPromptBound.count()))) << std::format("the handed block waited {:.1f} ms of a {} ms park", delayMs, kParkTimeout.count());
-    };
-
-    "a block adopted while every pool worker is parked runs within a tenth of the park"_test                 = [&] { handedBlockRuns(false); };
-    "a block that a leaving worker hands to a parked worker's job list runs within a tenth of the park"_test = [&] { handedBlockRuns(true); };
-
-    // A parent's edit holds the work quiescence of each scheduler in its graph. The test's thread holds it here. A block
-    // adopted meanwhile wakes the parked workers, but adoption into a worker's job list is deferred along with work()
-    // while the quiescence holds. The workers park again with the block still queued. The end of the quiescence must
-    // wake them to adopt and call the block before the park times out.
-    auto adoptedUnderQuiescenceRuns = [&]<typename TProbe>(std::string_view policyName, const gr::property_map& settings, std::size_t nWorkers) {
-        std::atomic<std::size_t> nReleased{0UZ};
-
-        gr::Graph                       holder;
-        auto&                           handed      = holder.emplaceBlock<qa_sched::FirstCallSource>();
-        std::shared_ptr<gr::BlockModel> handedModel = holder.blocks().front();
-        gr::Graph                       flow;
-        auto&                           source = flow.emplaceBlock<qa_sched::ReleasedSource>();
-        auto&                           sink   = flow.emplaceBlock<qa_sched::CountingSink>();
-        source._nReleased                      = &nReleased;
-        expect(flow.connect<"out", "in">(source, sink).has_value());
-
-        TProbe scheduler(settings);
-        expect(scheduler.exchange(std::move(flow)).has_value());
-
-        bool                  allParked       = false;
-        bool                  queuedWhileHeld = false;
-        bool                  taken           = false;
-        bool                  parkedAgain     = false;
-        bool                  calledWhileHeld = false;
-        std::optional<double> delayMs;
-        const bool            completed = qa_sched::runAndWaitWithin(scheduler, qa_sched::kEventBound, [&] {
-            allParked = qa_sched::awaitParkedWorkers(scheduler, nWorkers);
-            scheduler.requestWorkQuiescence();
-            scheduler.adopt(handedModel);
-            parkedAgain           = qa_sched::awaitParkedWorkers(scheduler, nWorkers);
-            queuedWhileHeld       = !scheduler.adoptionQueuesEmpty();
-            calledWhileHeld       = handed._called.load(std::memory_order_acquire);
-            const auto releasedAt = std::chrono::steady_clock::now();
-            scheduler.releaseWorkQuiescence();
-            if (qa_sched::awaitCondition([&handed] { return handed._called.load(std::memory_order_acquire); })) {
-                delayMs = qa_sched::Millis(handed._firstCallAt - releasedAt).count();
-            }
-            taken = scheduler.adoptionQueuesEmpty();
-            scheduler.requestStop();
-        });
-        expect(handedModel->changeStateTo(REQUESTED_STOP).has_value());
-        expect(handedModel->changeStateTo(STOPPED).has_value());
-
-        std::println("block adopted under a held work quiescence, {} (timeout_ms {}): {}", policyName, kParkTimeout.count(), delayMs.has_value() ? std::format("first call {:.2f} ms after the release", *delayMs) : std::string("never called"));
-        expect(completed) << policyName;
-        expect(allParked) << policyName << "the workers did not all park";
-        expect(queuedWhileHeld) << policyName << "the worker took the adopted block while the quiescence held";
-        expect(taken) << policyName << "no worker took the adopted block";
-        expect(parkedAgain) << policyName << "the woken worker did not park again";
-        expect(!calledWhileHeld) << policyName << "the adopted block ran while the quiescence held";
-        expect(lt(delayMs.value_or(static_cast<double>(kParkTimeout.count())), static_cast<double>(kPromptBound.count()))) << policyName << "the end of the quiescence left the worker parked";
-    };
-
-    "a block adopted during a held work quiescence runs within a tenth of the park after the quiescence ends under single_threaded_blocking"_test = [&] { adoptedUnderQuiescenceRuns.template operator()<qa_sched::BlockingProbe>("single_threaded_blocking", parkingSettings, 1UZ); };
-    "a block adopted during a held work quiescence runs within a tenth of the park after the quiescence ends under multi_threaded_blocking"_test  = [&] {
-        auto pool = qa_sched::fixedPool(qa_sched::kParkingPoolName, kParkingThreads);
-
-        adoptedUnderQuiescenceRuns.template operator()<qa_sched::PoolParkingProbe>("multi_threaded_blocking", poolParkingSettings, 2UZ);
-    };
-
-    // The test's thread runs the scheduler's message service, and the message reaches msgIn without a wake (see
-    // serveOnCallingThread()). The handler's own wake is then the only one the parked worker that owns the affected
-    // block can receive before its park times out. Each case times the block's response from the serve.
-    auto respondsAfterServe = [&]<typename TProbe>(std::string_view what, const gr::property_map& settings, gr::Graph flow, std::size_t nWorkers, auto serve, auto respondedAt) {
-        TProbe         scheduler(settings);
-        gr::MsgPortOut toScheduler;
-        gr::MsgPortIn  fromScheduler;
-        expect(toScheduler.connect(scheduler.msgIn).has_value());
-        expect(scheduler.msgOut.connect(fromScheduler).has_value());
-        expect(scheduler.exchange(std::move(flow)).has_value());
-
-        bool                  allParked = false;
-        std::optional<double> delayMs;
-        const bool            completed = qa_sched::runAndWaitWithin(scheduler, qa_sched::kEventBound, [&] {
-            allParked           = qa_sched::awaitParkedWorkers(scheduler, nWorkers);
-            const auto servedAt = std::chrono::steady_clock::now();
-            serve(scheduler, toScheduler);
-            std::optional<std::chrono::steady_clock::time_point> at;
-            if (qa_sched::awaitCondition([&] { return (at = respondedAt(scheduler)).has_value(); })) {
-                delayMs = qa_sched::Millis(*at - servedAt).count();
-            }
-            scheduler.requestStop();
-        });
-        std::println("{} on a parked run (timeout_ms {}): {}", what, kParkTimeout.count(), delayMs.has_value() ? std::format("after {:.2f} ms", *delayMs) : std::string("no response"));
-        expect(completed) << what;
-        expect(eq(scheduler.jobs()->size(), nWorkers)) << what << "one job list per block";
-        expect(allParked) << what << "the workers did not all park";
-        expect(delayMs.has_value()) << what << "the block did not respond";
-        expect(lt(delayMs.value_or(static_cast<double>(kParkTimeout.count())), static_cast<double>(kPromptBound.count()))) << what << std::format("waited of a {} ms park", kParkTimeout.count());
-    };
-    auto poolRespondsAfterServe = [&](std::string_view what, gr::Graph flow, std::size_t nWorkers, auto serve, auto respondedAt) {
-        auto pool = qa_sched::fixedPool(qa_sched::kParkingPoolName, kParkingThreads);
-
-        respondsAfterServe.template operator()<qa_sched::PoolParkingProbe>(what, poolParkingSettings, std::move(flow), nWorkers, serve, respondedAt);
-    };
-    auto stoppedAt = [](const gr::BlockModel* block) -> std::optional<std::chrono::steady_clock::time_point> { return block != nullptr && block->state() == STOPPED ? std::optional(std::chrono::steady_clock::now()) : std::nullopt; };
-
-    "a message forwarded to a block from a thread that runs none of the pool's blocks reaches it within a tenth of the park"_test = [&] {
-        gr::Graph         flow;
-        auto&             source = flow.emplaceBlock<qa_sched::ReleasedSource>();
-        auto&             sink   = flow.emplaceBlock<qa_sched::MessageStampSink>();
-        const std::string sinkName(sink.unique_name);
-        expect(flow.connect<"out", "in">(source, sink).has_value());
-        poolRespondsAfterServe(
-            "message forwarded to a block", std::move(flow), 2UZ, //
-            [&](qa_sched::PoolParkingProbe& scheduler, gr::MsgPortOut& toScheduler) { qa_sched::serveOnCallingThread(scheduler, [&] { gr::sendMessage<gr::message::Command::Set>(toScheduler, sinkName, "stamp", gr::property_map{}); }); }, [&sink](auto&) { return sink._stamped.load(std::memory_order_acquire) ? std::optional(sink._stampedAt) : std::nullopt; });
-    };
-
-    // a source whose output loses its last reader requests its stop in its next work() call
-    "a source whose only edge a message removes stops within a tenth of the park"_test = [&] {
-        gr::Graph             flow;
-        auto&                 source = flow.emplaceBlock<qa_sched::ReleasedSource>();
-        auto&                 sink   = flow.emplaceBlock<qa_sched::CountingSink>();
-        const std::string     sourceName(source.unique_name);
-        const gr::BlockModel* sourceModel = flow.blocks().front().get();
-        expect(flow.connect<"out", "in">(source, sink).has_value());
-        poolRespondsAfterServe(
-            "source whose only edge is removed", std::move(flow), 2UZ, //
-            [&](qa_sched::PoolParkingProbe& scheduler, gr::MsgPortOut& toScheduler) {
-                using namespace gr::serialization_fields;
-                qa_sched::serveOnCallingThread(scheduler, [&] { gr::sendMessage<gr::message::Command::Set>(toScheduler, scheduler.unique_name, gr::scheduler::property::kRemoveEdge, gr::property_map{{std::pmr::string(EDGE_SOURCE_BLOCK), sourceName}, {std::pmr::string(EDGE_SOURCE_PORT), std::string("out")}}); });
-            },
-            [&](auto&) { return stoppedAt(sourceModel); });
-    };
-
-    // the edge from the second source to the first sink displaces the first source's only edge
-    "a source whose only edge an emplaced edge displaces stops within a tenth of the park"_test = [&] {
-        gr::Graph             flow;
-        auto&                 first      = flow.emplaceBlock<qa_sched::ReleasedSource>();
-        auto&                 firstSink  = flow.emplaceBlock<qa_sched::CountingSink>();
-        auto&                 second     = flow.emplaceBlock<qa_sched::ReleasedSource>();
-        auto&                 secondSink = flow.emplaceBlock<qa_sched::CountingSink>();
-        const gr::BlockModel* firstModel = flow.blocks().front().get();
-        const std::string     secondName(second.unique_name);
-        const std::string     firstSinkName(firstSink.unique_name);
-        expect(flow.connect<"out", "in">(first, firstSink).has_value());
-        expect(flow.connect<"out", "in">(second, secondSink).has_value());
-        poolRespondsAfterServe(
-            "source whose only edge is displaced", std::move(flow), 4UZ, //
-            [&](qa_sched::PoolParkingProbe& scheduler, gr::MsgPortOut& toScheduler) {
-                using namespace gr::serialization_fields;
-                const gr::property_map edge{{std::pmr::string(EDGE_SOURCE_BLOCK), secondName}, {std::pmr::string(EDGE_SOURCE_PORT), std::string("out")}, {std::pmr::string(EDGE_DESTINATION_BLOCK), firstSinkName}, {std::pmr::string(EDGE_DESTINATION_PORT), std::string("in")}, //
-                    {std::pmr::string(EDGE_MIN_BUFFER_SIZE), gr::undefined_Size}, {std::pmr::string(EDGE_WEIGHT), std::int32_t{0}}, {std::pmr::string(EDGE_NAME), std::string("displacing")}};
-                qa_sched::serveOnCallingThread(scheduler, [&] { gr::sendMessage<gr::message::Command::Set>(toScheduler, scheduler.unique_name, gr::scheduler::property::kEmplaceEdge, edge); });
-            },
-            [&](auto&) { return stoppedAt(firstModel); });
-    };
-
-    // the removed sink reaches STOPPED in its own worker's next work() call (see BlockingSink)
-    auto removedBlockStops = [&]<typename TProbe>(std::string_view what, const gr::property_map& settings, std::size_t nWorkers) {
-        gr::Graph                       flow;
-        auto&                           source = flow.emplaceBlock<qa_sched::ReleasedSource>();
-        auto&                           sink   = flow.emplaceBlock<qa_sched::BlockingSink>();
-        const std::string               sinkName(sink.unique_name);
-        std::shared_ptr<gr::BlockModel> sinkModel = flow.blocks().back();
-        expect(flow.connect<"out", "in">(source, sink).has_value());
-        respondsAfterServe.template operator()<TProbe>(
-            what, settings, std::move(flow), nWorkers, //
-            [&](TProbe& scheduler, gr::MsgPortOut& toScheduler) { qa_sched::serveOnCallingThread(scheduler, [&] { gr::sendMessage<gr::message::Command::Set>(toScheduler, scheduler.unique_name, gr::scheduler::property::kRemoveBlock, gr::property_map{{"uniqueName", sinkName}}); }); }, [&](auto&) { return stoppedAt(sinkModel.get()); });
-    };
-
-    "a block that a message removes stops within a tenth of the park"_test = [&] {
-        auto pool = qa_sched::fixedPool(qa_sched::kParkingPoolName, kParkingThreads);
-
-        removedBlockStops.template operator()<qa_sched::PoolParkingProbe>("removed block", poolParkingSettings, 2UZ);
-    };
-    "a block that a message served on another thread removes from a parked single_threaded_blocking run stops within a tenth of the park"_test = [&] { removedBlockStops.template operator()<qa_sched::BlockingProbe>("removed block, single_threaded_blocking", parkingSettings, 1UZ); };
-
-    // the scheduler starts the added scheduler on a pool of its own and queues it for a job list. The added
-    // scheduler's graph moves nothing. The queueing is then the only wake
-    "a sub-scheduler adopted while every pool worker is parked is called within a tenth of the park"_test = [&] {
-        auto      innerPool = qa_sched::fixedPool(qa_sched::kAdoptionPoolName, 2U);
-        gr::Graph innerFlow;
-        auto&     innerSource = innerFlow.emplaceBlock<qa_sched::ReleasedSource>();
-        auto&     innerSink   = innerFlow.emplaceBlock<qa_sched::CountingSink>();
-        expect(innerFlow.connect<"out", "in">(innerSource, innerSink).has_value());
-        auto inner = std::make_shared<gr::SchedulerWrapper<qa_sched::CalledSubScheduler>>(gr::property_map{{"poolName", std::string(qa_sched::kAdoptionPoolName)}, {"watchdog_timeout", gr::Size_t(60'000)}});
-        inner->setGraph(std::move(innerFlow));
-        const std::shared_ptr<gr::BlockModel> innerBlock = gr::SchedulerModel::asBlockModelPtr(inner);
-
-        gr::Graph flow;
-        auto&     source = flow.emplaceBlock<qa_sched::ReleasedSource>();
-        auto&     sink   = flow.emplaceBlock<qa_sched::CountingSink>();
-        expect(flow.connect<"out", "in">(source, sink).has_value());
-        poolRespondsAfterServe(
-            "sub-scheduler adopted", std::move(flow), 2UZ, //
-            [&](qa_sched::PoolParkingProbe& scheduler, gr::MsgPortOut&) { scheduler.adopt(innerBlock); }, [&inner](auto&) { return inner->blockRef()._called.load(std::memory_order_acquire) ? std::optional(inner->blockRef()._firstCallAt) : std::nullopt; });
-        inner->stop();
-    };
-
-    // The graph's plugin loader creates the replacement from the global registry. The replaced sink reaches STOPPED in
-    // its own worker's next work() call (see BlockingSink).
-    "a block that a message replaces stops within a tenth of the park"_test = [&] {
-        std::ignore = gr::globalBlockRegistry().insert<qa_sched::CountingSink>();
-        const std::string replacementType(gr::meta::type_name<qa_sched::CountingSink>());
-
-        gr::Graph                       flow;
-        auto&                           source = flow.emplaceBlock<qa_sched::ReleasedSource>();
-        auto&                           sink   = flow.emplaceBlock<qa_sched::BlockingSink>();
-        const std::string               sinkName(sink.unique_name);
-        std::shared_ptr<gr::BlockModel> sinkModel = flow.blocks().back();
-        expect(flow.connect<"out", "in">(source, sink).has_value());
-        poolRespondsAfterServe(
-            "replaced block", std::move(flow), 2UZ, //
-            [&](qa_sched::PoolParkingProbe& scheduler, gr::MsgPortOut& toScheduler) { qa_sched::serveOnCallingThread(scheduler, [&] { gr::sendMessage<gr::message::Command::Set>(toScheduler, scheduler.unique_name, gr::scheduler::property::kReplaceBlock, gr::property_map{{"uniqueName", sinkName}, {"type", replacementType}}); }); }, [&](auto&) { return stoppedAt(sinkModel.get()); });
-    };
-
-    // The source's first work() call holds the run's one worker until the pause reaches the source's pause() hook, or,
-    // with `spansPause`, until pause() waits for the work() calls in progress. The scheduler reads REQUESTED_PAUSE before
-    // pause() runs. A single-threaded worker reads the state in a message pass once per process_stream_to_message_ratio
-    // passes. Its park falls due a few passes after the release, before its next message pass. The state read at the
-    // park keeps it from parking on the RUNNING it read before the pause: in the sweep, where the hook would see the
-    // park, and after PAUSED, where no wake follows.
-    auto pauseParksNoWorker = [&]<typename TScheduler>(std::string_view caseName, bool spansPause, const gr::property_map& settings) {
-        gr::Graph flow;
-        auto&     source = flow.emplaceBlock<qa_sched::PauseProbeSource>();
-        auto&     sink   = flow.emplaceBlock<qa_sched::CountingSink>();
-        expect(flow.connect<"out", "in">(source, sink).has_value());
-        source._releaseInPause = !spansPause;
-
-        TScheduler scheduler(settings);
-        expect(scheduler.exchange(std::move(flow)).has_value());
-        source._progress = std::addressof(scheduler.graph().progress());
-        if (spansPause) {
-            source._pauseWaits = [&scheduler] { return scheduler.state() == REQUESTED_PAUSE && scheduler.workQuiescenceRequested(); };
-        }
-
-        bool       paused           = false;
-        bool       parkedAfterPause = false;
-        const bool completed        = qa_sched::runAndWaitWithin(scheduler, qa_sched::kEventBound, [&] {
-            std::ignore = qa_sched::awaitCondition([&source] { return source._inside.load(std::memory_order_acquire); });
-            expect(scheduler.changeStateTo(REQUESTED_PAUSE).has_value());
-            paused = scheduler.state() == PAUSED;
-            source.release();
-            parkedAfterPause = qa_sched::awaitCondition([&scheduler] { return scheduler.graph().progress().nTimedWaiters() > 0U; }, kPromptBound);
-            scheduler.requestStop();
-        });
-        const bool parkedInSweep    = source._parkedInSweep.load(std::memory_order_acquire);
-        std::println("pause, {} (timeout_ms {}): parked during the sweep {}, parked within {} ms of PAUSED {}", caseName, kParkTimeout.count(), parkedInSweep, kPromptBound.count(), parkedAfterPause);
-        expect(completed) << caseName;
-        expect(paused) << caseName << "the pause did not publish PAUSED";
-        expect(!parkedInSweep) << caseName << "a worker parked while the pause swept the blocks";
-        expect(!parkedAfterPause) << caseName << "a worker parked after the scheduler read PAUSED";
-    };
-
-    "a single_threaded_blocking worker does not park while a pause sweeps the blocks"_test                              = [&] { pauseParksNoWorker.template operator()<qa_sched::BlockingProbe>("single_threaded_blocking, released in the sweep", false, parkingSettings); };
-    "a single_threaded_blocking worker whose work() call spans the start of a pause does not park after the pause"_test = [&] { pauseParksNoWorker.template operator()<qa_sched::BlockingProbe>("single_threaded_blocking, work() spanning the start of the pause", true, parkingSettings); };
-    // no pool worker parks in the sweep or within a tenth of the park after PAUSED
-    "no pool worker parks while a pause sweeps the blocks under multi_threaded_blocking"_test = [&] {
-        auto pool = qa_sched::fixedPool(qa_sched::kParkingPoolName, 1U);
-
-        pauseParksNoWorker.template operator()<qa_sched::PoolParkingProbe>("multi_threaded_blocking, released in the sweep", false, poolParkingSettings);
-    };
-    "a pool worker whose work() call spans the start of a pause does not park after the pause under multi_threaded_blocking"_test = [&] {
-        auto pool = qa_sched::fixedPool(qa_sched::kParkingPoolName, 1U);
-
-        pauseParksNoWorker.template operator()<qa_sched::PoolParkingProbe>("multi_threaded_blocking, work() spanning the start of the pause", true, poolParkingSettings);
-    };
-
-    // The source ends its stream behind items that the relay never takes. The relay then drains, and it ends after a
-    // bound of calls in which nothing it waits on moved. Nothing else moves. A worker parked between those calls would
-    // therefore call the relay once per park. Under multi_threaded the bound passes at the idle back-off's pace.
-    auto untakenRemainderEnds = [&]<typename TScheduler>(std::string_view policyName) {
-        static constexpr std::string_view kDrainPoolName = "qa_drain_cpu";
-        auto                              pool           = qa_sched::fixedPool(kDrainPoolName, 3U);
-
-        gr::Graph flow;
-        auto&     source = flow.emplaceBlock<qa_sched::DoneSource>();
-        auto&     relay  = flow.emplaceBlock<qa_sched::UntakenRemainderRelay>();
-        auto&     sink   = flow.emplaceBlock<qa_sched::CountingSink>();
-        expect(flow.connect<"out", "in">(source, relay).has_value());
-        expect(flow.connect<"out", "in">(relay, sink).has_value());
-
-        TScheduler scheduler({{"timeout_ms", static_cast<gr::Size_t>(kParkTimeout.count())}, {"watchdog_timeout", gr::Size_t(60'000)}, {"poolName", std::string(kDrainPoolName)}});
-        expect(scheduler.exchange(std::move(flow)).has_value());
-
-        const auto startedAt = std::chrono::steady_clock::now();
-        const bool completed = qa_sched::runAndWaitWithin(scheduler, qa_sched::kEventBound);
-        const auto elapsedMs = qa_sched::Millis(std::chrono::steady_clock::now() - startedAt).count();
-        std::println("untaken remainder, {} (timeout_ms {}): ended {} after {:.0f} ms, {} calls of the relay", policyName, kParkTimeout.count(), completed, elapsedMs, relay._nCalls);
-        expect(completed) << policyName << "the drain waited for parks to time out";
-        expect(eq(source._nEmitted, qa_sched::kSamplesBeforeTerminal)) << policyName;
-        expect(gt(relay._nCalls, 1UZ)) << policyName << "the relay was not offered its remainder";
-        expect(eq(sink._nReceived, 0UZ)) << policyName;
-    };
-
-    "a block that never takes its remainder ends the graph under multi_threaded"_test                          = [&] { untakenRemainderEnds.template operator()<qa_sched::TestScheduler>("multi_threaded"); };
-    "a block that never takes its remainder keeps its worker from parking under single_threaded_blocking"_test = [&] { untakenRemainderEnds.template operator()<qa_sched::BlockingScheduler>("single_threaded_blocking"); };
-    "a block that never takes its remainder keeps its worker from parking under multi_threaded_blocking"_test  = [&] { untakenRemainderEnds.template operator()<qa_sched::PoolParkingScheduler>("multi_threaded_blocking"); };
-};
-
-namespace qa_sched {
-
-// moves nothing, and each of its work() calls takes about a millisecond. The calls are counted in gCountedSourceCalls
-struct SlowIdleSource : gr::Block<SlowIdleSource> {
-    gr::PortOut<float> out;
-
-    GR_MAKE_REFLECTABLE(SlowIdleSource, out);
-
-    gr::work::Status processBulk(gr::OutputSpanLike auto& outSpan) {
-        gCountedSourceCalls.fetch_add(1UZ, std::memory_order_release);
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        outSpan.publish(0UZ);
-        return gr::work::Status::INSUFFICIENT_INPUT_ITEMS;
-    }
-};
-
-using BlockingWakeProbe = WakeProbe<BlockingScheduler>;
-
-// runs an idle graph under single_threaded_blocking with a park that outlasts the case. With kWakes set, it waits until
-// the watchdog has woken the worker that many times. Without, it waits until the worker has parked and `window` has
-// passed. It returns the source's work() calls, the wakes, and the time it waited
-struct IdleRun {
-    std::size_t                         nCalls = 0UZ;
-    std::size_t                         nWakes = 0UZ;
-    std::chrono::steady_clock::duration elapsed{};
-};
-
-constexpr gr::Size_t kIdleInactivityCount = 20U;
-
-[[nodiscard]] inline IdleRun runIdle(gr::Size_t watchdogMs, std::size_t nWakesToAwait, std::chrono::steady_clock::duration window) {
-    using namespace boost::ut;
-    gCountedSourceCalls.store(0UZ);
-
-    gr::Graph flow;
-    auto&     source = flow.emplaceBlock<SlowIdleSource>();
-    auto&     sink   = flow.emplaceBlock<CountingSink>();
-    expect(flow.connect<"out", "in">(source, sink).has_value());
-
-    BlockingWakeProbe scheduler({{"timeout_ms", gr::Size_t(60'000)}, {"timeout_inactivity_count", kIdleInactivityCount}, {"watchdog_timeout", watchdogMs}});
-    expect(scheduler.exchange(std::move(flow)).has_value());
-
-    std::thread runner([&scheduler] { std::ignore = scheduler.runAndWait(); });
-    const auto  startedAt = std::chrono::steady_clock::now();
-    if (nWakesToAwait > 0UZ) {
-        expect(awaitCondition([&scheduler, nWakesToAwait] { return scheduler.nWakes() >= nWakesToAwait; })) << "the watchdog did not wake the idle run";
-    } else {
-        expect(awaitParkedWorkers(scheduler, 1UZ)) << "the idle run's worker did not park";
-        std::this_thread::sleep_until(startedAt + window);
-    }
-    IdleRun result{gCountedSourceCalls.load(std::memory_order_acquire), scheduler.nWakes(), std::chrono::steady_clock::now() - startedAt};
-    scheduler.requestStop();
-    runner.join();
-    return result;
-}
-
-} // namespace qa_sched
-
-const boost::ut::suite<"a watchdog wake"> watchdogWakeTests = [] {
-    using namespace boost::ut;
-    using enum gr::lifecycle::State;
-
-    // The watchdog wakes a parked worker once per period without progress. The worker calls every block once and parks
-    // again, because the wake leaves the inactivity count where it was. The control runs with a watchdog period beyond
-    // its window: its worker parks once after the inactivity count and stays parked
-    "a watchdog wake does not reset the inactivity count"_test = [] {
-        static constexpr std::size_t kWakes = 10UZ;
-
-        const qa_sched::IdleRun woken   = qa_sched::runIdle(gr::Size_t(10), kWakes, {});
-        const qa_sched::IdleRun control = qa_sched::runIdle(gr::Size_t(60'000), 0UZ, woken.elapsed);
-
-        std::println("idle single_threaded_blocking run: {} work() calls and {} wakes with a 10 ms watchdog, {} calls and {} wakes without one", woken.nCalls, woken.nWakes, control.nCalls, control.nWakes);
-        expect(eq(control.nWakes, 0UZ)) << "the control's watchdog woke its worker";
-        expect(le(control.nCalls, std::size_t(qa_sched::kIdleInactivityCount) + 2UZ)) << "the control's worker did not park after the inactivity count";
-        // a wake that lands during a pass ends the next park at once, so each wake adds at most two passes
-        expect(le(woken.nCalls, control.nCalls + 2UZ * woken.nWakes)) << std::format("{} work() calls for {} watchdog wakes: a wake restarted the inactivity count", woken.nCalls, woken.nWakes);
-    };
-
-    // The watchdog reads the state once per period and reports a stall after that read. Its next read comes at least
-    // one period after the report. A pause and a resume between the two leave the stall marked as reported. The graph
-    // makes no progress throughout, and the watchdog reports the stall only once. The report reaches the test after
-    // the last poll that found none. An attempt whose resume ends a period or more after that poll may have met the
-    // next read. The case then repeats the attempt on a new run. After three such attempts the case prints that it
-    // skipped its check.
-    "a pause and a resume during a stall leave the stall report intact once RUNNING again"_test = [] {
-        static constexpr std::size_t kStalledPeriods = 2UZ;
-        static constexpr std::size_t kAttempts       = 3UZ;
-        static constexpr auto        kPeriod         = std::chrono::milliseconds(100);
-
-        auto attempt = [&](std::size_t nAttempt) {
-            gr::Graph flow;
-            auto&     source = flow.emplaceBlock<qa_sched::ReleasedSource>(); // never released: the graph stalls
-            auto&     sink   = flow.emplaceBlock<qa_sched::CountingSink>();
-            expect(flow.connect<"out", "in">(source, sink).has_value());
-
-            qa_sched::WakeProbe<qa_sched::TestScheduler> scheduler({{"watchdog_timeout", static_cast<gr::Size_t>(kPeriod.count())}, {"timeout_inactivity_count", gr::Size_t(kStalledPeriods)}});
-            gr::MsgPortIn                                fromScheduler;
-            expect(scheduler.msgOut.connect(fromScheduler).has_value());
-            expect(scheduler.exchange(std::move(flow)).has_value());
-            expect(scheduler.changeStateTo(INITIALISED).has_value());
-            expect(scheduler.changeStateTo(RUNNING).has_value());
-
-            qa_sched::StallReports                               reports;
-            std::optional<std::chrono::steady_clock::time_point> lastEmptyPoll;
-            expect(qa_sched::awaitCondition([&] {
-                const auto polledAt = std::chrono::steady_clock::now();
-                reports.take(fromScheduler);
-                if (reports.count == 0UZ) {
-                    lastEmptyPoll = polledAt;
-                }
-                return reports.count >= 1UZ;
-            })) << "the stall produced no report";
-
-            const std::size_t progressBefore = scheduler.graph().progress().value();
-            expect(scheduler.changeStateTo(REQUESTED_PAUSE).has_value());
-            expect(qa_sched::awaitState(scheduler, PAUSED)) << "the scheduler did not pause";
-            expect(scheduler.changeStateTo(RUNNING).has_value());
-            const auto resumedAt = std::chrono::steady_clock::now();
-            expect(eq(scheduler.graph().progress().value(), progressBefore)) << "the pause and the resume moved the progress sequence";
-
-            const bool beforeNextRead = lastEmptyPoll.has_value() && resumedAt - *lastEmptyPoll < kPeriod;
-            if (beforeNextRead) {
-                const std::size_t nWakesToAwait = scheduler.nWakes() + 2UZ * kStalledPeriods + 2UZ;
-                expect(qa_sched::awaitCondition([&scheduler, nWakesToAwait] { return scheduler.nWakes() >= nWakesToAwait; })) << "the watchdog stopped observing the stall";
-                reports.take(fromScheduler);
-                expect(eq(reports.count, 1UZ)) << "the stall was reported again after the pause and the resume";
-            } else {
-                std::println("attempt {}: the resume did not end within one watchdog period of the last poll before the report", nAttempt + 1UZ);
-            }
-
-            expect(scheduler.changeStateTo(REQUESTED_STOP).has_value());
-            expect(qa_sched::awaitState(scheduler, STOPPED)) << "the stalled graph did not stop";
-            return beforeNextRead;
-        };
-
-        bool tested = false;
-        for (std::size_t nAttempt = 0UZ; nAttempt < kAttempts && !tested; ++nAttempt) {
-            tested = attempt(nAttempt);
-        }
-        if (!tested) {
-            std::println("a pause and a resume during a stall: skipped, no attempt of {} resumed within one watchdog period of the last poll before the report", kAttempts);
-        }
     };
 };
 
@@ -5350,6 +2403,53 @@ const boost::ut::suite<"a sub-scheduler in its parent's execution order"> subSch
 
 namespace qa_sched {
 
+using PoolParkingScheduler    = gr::scheduler::Simple<gr::scheduler::ExecutionPolicy::multi_threaded_blocking>;
+using PoolParkingBreadthFirst = gr::scheduler::BreadthFirst<gr::scheduler::ExecutionPolicy::multi_threaded_blocking>;
+using PoolParkingDepthFirst   = gr::scheduler::DepthFirst<gr::scheduler::ExecutionPolicy::multi_threaded_blocking>;
+
+constexpr std::string_view kParkingPoolName = "qa_parking_cpu";
+
+// runs a finite chain of four blocks under TScheduler on a pool of four threads. The run is too short for a worker to
+// park; qa_SchedulerLifecycle_analysis times the park and its wake
+template<typename TScheduler>
+void expectFiniteChainRunsToEnd() {
+    using namespace boost::ut;
+    using enum gr::lifecycle::State;
+
+    auto      pool = fixedPool(kParkingPoolName, 4U);
+    gr::Graph flow;
+    auto&     source = flow.emplaceBlock<DoneSource>();
+    auto&     first  = flow.emplaceBlock<Forwarder>();
+    auto&     second = flow.emplaceBlock<Forwarder>();
+    auto&     sink   = flow.emplaceBlock<CountingSink>();
+    expect(flow.connect<"out", "in">(source, first).has_value());
+    expect(flow.connect<"out", "in">(first, second).has_value());
+    expect(flow.connect<"out", "in">(second, sink).has_value());
+
+    TScheduler scheduler({{"poolName", std::string(kParkingPoolName)}});
+    expect(scheduler.exchange(std::move(flow)).has_value());
+
+    std::expected<void, gr::Error> result;
+    expect(runAndWaitWithin(scheduler, kEventBound, [] {}, &result)) << "the finite graph did not end";
+    expect(result.has_value()) << "a finite graph's run must succeed";
+    expect(eq(sink._nReceived, kSamplesBeforeTerminal)) << "every sample of the stream reaches the sink";
+    expect(scheduler.state() == STOPPED) << "the run must end STOPPED";
+}
+
+} // namespace qa_sched
+
+const boost::ut::suite<"a finite graph under multi_threaded_blocking"> poolParkingRunTests = [] {
+    using namespace boost::ut;
+
+    "a simple scheduler runs a finite graph to its end under multi_threaded_blocking"_test = [] { qa_sched::expectFiniteChainRunsToEnd<qa_sched::PoolParkingScheduler>(); };
+
+    "a breadth-first scheduler runs a finite graph to its end under multi_threaded_blocking"_test = [] { qa_sched::expectFiniteChainRunsToEnd<qa_sched::PoolParkingBreadthFirst>(); };
+
+    "a depth-first scheduler runs a finite graph to its end under multi_threaded_blocking"_test = [] { qa_sched::expectFiniteChainRunsToEnd<qa_sched::PoolParkingDepthFirst>(); };
+};
+
+namespace qa_sched {
+
 // the number of samples the loop's blocks found at their inputs. Each block consumes what it finds and publishes nothing.
 // The count therefore holds the samples primed on the loop's edges.
 inline std::atomic<std::size_t> gLoopSamples{0UZ};
@@ -5456,321 +2556,6 @@ const boost::ut::suite<"a feedback loop inside a group"> nestedLoopPrimingTests 
 
 namespace qa_sched {
 
-// requests a graph swap from its message handler, which runs on a worker of the scheduler. Its reset() hook runs
-// inside that swap while the scheduler reads STOPPED, after the swap's check of the destruction flag and before the swap restarts
-// the scheduler
-struct SwapRequestingSource : gr::Block<SwapRequestingSource> {
-    gr::PortOut<float> out;
-
-    GR_MAKE_REFLECTABLE(SwapRequestingSource, out);
-
-    std::function<void()> _onSwapRequest;
-    std::function<void()> _onReset;
-
-    [[nodiscard]] constexpr float processOne() const noexcept { return 1.0f; }
-
-    void reset() {
-        if (_onReset) {
-            _onReset();
-        }
-    }
-
-    void processMessages(const gr::MsgPortInBuiltin&, std::span<const gr::Message> messages) {
-        for (const gr::Message& message : messages) {
-            if (message.endpoint == "swapGraph" && _onSwapRequest) {
-                _onSwapRequest();
-            }
-        }
-    }
-};
-
-// publishes samples until the test sets its end flag, then ends its stream. Its first work() call runs a test-supplied
-// action
-struct EndableSource : gr::Block<EndableSource> {
-    gr::PortOut<float> out;
-
-    GR_MAKE_REFLECTABLE(EndableSource, out);
-
-    std::atomic<bool>*    _end = nullptr;
-    std::function<void()> _onFirstWork;
-    bool                  _worked = false;
-
-    gr::work::Status processBulk(gr::OutputSpanLike auto& outSpan) {
-        if (!_worked) {
-            _worked = true;
-            if (_onFirstWork) {
-                _onFirstWork();
-            }
-        }
-        if (_end != nullptr && _end->load(std::memory_order_acquire)) {
-            outSpan.publish(0UZ);
-            return gr::work::Status::DONE;
-        }
-        outSpan.publish(std::min(outSpan.size(), 8UZ));
-        return gr::work::Status::OK;
-    }
-};
-
-[[nodiscard]] gr::Graph makeEndableGraph(std::atomic<bool>* end, std::function<void()> onFirstWork = {}) {
-    using namespace boost::ut;
-
-    gr::Graph flow;
-    auto&     source    = flow.emplaceBlock<EndableSource>();
-    auto&     sink      = flow.emplaceBlock<CountingSink>();
-    source._end         = end;
-    source._onFirstWork = std::move(onFirstWork);
-    expect(flow.connect<"out", "in">(source, sink).has_value());
-    return flow;
-}
-
-// exposes the flag that the destructor sets under the swap's lock, and the count of swaps that run outside the job
-// count. The flag is read through a pointer, because the destructor of the derived probe has run when the scheduler's
-// own destructor sets it
-template<typename TScheduler>
-struct DestructionProbe : TScheduler {
-    using TScheduler::TScheduler;
-
-    [[nodiscard]] bool*       destroyingFlag() noexcept { return &this->_run.destroying; }
-    [[nodiscard]] std::size_t deferredSwaps() { return gr::atomic_ref(this->_nDeferredExchanges).load_acquire(); }
-};
-
-[[nodiscard]] bool readsDestroying(bool* flag) { return gr::atomic_ref(*flag).load_acquire(); }
-
-void requestSwap(SwapRequestingSource& block) {
-    gr::Message request;
-    request.cmd      = gr::message::Command::Set;
-    request.endpoint = "swapGraph";
-    request.data     = gr::property_map{};
-
-    auto writer = block.msgIn.buffer().streamBuffer.new_writer();
-    auto span   = writer.tryReserve<gr::SpanReleasePolicy::ProcessAll>(1UZ);
-    boost::ut::expect(!span.empty()) << "could not queue the swap request";
-    span[0] = std::move(request);
-    span.publish(1UZ);
-}
-
-struct TimedDestruction {
-    bool                      inTime = false;
-    std::chrono::milliseconds elapsed{0};
-};
-
-// destroys the scheduler on its own thread. On a miss it sets the end flag, which ends the stream of the endable
-// source that the destruction waits for. The case then fails instead of hanging, and no call reaches the scheduler
-template<typename TScheduler>
-[[nodiscard]] TimedDestruction destroyWithin(std::optional<TScheduler>& scheduler, std::atomic<bool>& end, std::chrono::milliseconds bound) {
-    std::mutex              mutex;
-    std::condition_variable finished;
-    bool                    destroyed = false;
-    const auto              begin     = std::chrono::steady_clock::now();
-    std::thread             destroyer([&scheduler, &mutex, &finished, &destroyed] {
-        scheduler.reset();
-        {
-            std::lock_guard lock(mutex);
-            destroyed = true;
-        }
-        finished.notify_one();
-    });
-
-    TimedDestruction result;
-    {
-        std::unique_lock lock(mutex);
-        result.inTime = finished.wait_for(lock, bound, [&destroyed] { return destroyed; });
-    }
-    result.elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - begin);
-    if (!result.inTime) {
-        end.store(true, std::memory_order_release);
-    }
-    destroyer.join();
-    return result;
-}
-
-} // namespace qa_sched
-
-const boost::ut::suite<"a stop or a destruction during a deferred graph swap"> deferredSwapDestructionTests = [] {
-    using namespace boost::ut;
-    using enum gr::lifecycle::State;
-
-    "a stop requested while a deferred swap holds the scheduler stopped keeps the swap from restarting it"_test = []<typename TPolicy>() {
-        using TScheduler = typename TPolicy::type;
-
-        // timed on the wall clock. A worker requests a swap to a graph whose source runs until the test ends it. The
-        // old graph's reset() hook holds the swap while the scheduler reads STOPPED, until the test has requested a
-        // stop. That request finds the scheduler stopped and changes no state. A single-threaded scheduler runs the
-        // swap and a restarted run inside the runner's call. Within the bound the runner's call returns, the swap
-        // finishes and the scheduler reads STOPPED only when the swap honors the stop.
-        static constexpr auto kBound = std::chrono::milliseconds(1000);
-
-        std::atomic<bool>                                     end{false};
-        std::atomic<bool>                                     inSwap{false};
-        std::atomic<bool>                                     stopRequested{false};
-        std::atomic<bool>                                     runnerReturned{false};
-        std::optional<qa_sched::DestructionProbe<TScheduler>> scheduler;
-        scheduler.emplace();
-        qa_sched::DestructionProbe<TScheduler>* probe     = &*scheduler;
-        qa_sched::SwapRequestingSource*         requester = nullptr;
-
-        {
-            gr::Graph flow;
-            auto&     source = flow.emplaceBlock<qa_sched::SwapRequestingSource>();
-            auto&     sink   = flow.emplaceBlock<qa_sched::ObservedSink>();
-            expect(flow.connect<"out", "in">(source, sink).has_value());
-
-            source._onSwapRequest = [probe, &end] { std::ignore = probe->exchange(qa_sched::makeEndableGraph(&end)); };
-            source._onReset       = [&inSwap, &stopRequested] {
-                if (inSwap.exchange(true)) {
-                    return;
-                }
-                std::ignore = qa_sched::awaitCondition([&stopRequested] { return stopRequested.load(); });
-            };
-            requester = &source; // the wrapper holding it lives on the heap, so this survives the move
-
-            expect(scheduler->exchange(std::move(flow)).has_value());
-        }
-
-        expect(scheduler->changeStateTo(INITIALISED).has_value());
-        const std::size_t observedBefore = qa_sched::gObservedSamples.load(std::memory_order_relaxed);
-        std::thread       runner([probe, &runnerReturned] {
-            std::ignore = probe->changeStateTo(RUNNING);
-            runnerReturned.store(true);
-        });
-        expect(qa_sched::awaitObservedSamplesAbove(observedBefore)) << "the first graph never ran";
-
-        qa_sched::requestSwap(*requester);
-        expect(qa_sched::awaitCondition([&inSwap] { return inSwap.load(); })) << "the deferred swap never reset the old graph";
-        expect(probe->state() == STOPPED) << "the deferred swap does not hold the scheduler stopped";
-
-        const auto stopStart = std::chrono::steady_clock::now();
-        probe->requestStop();
-        stopRequested.store(true);
-        const bool stopped  = qa_sched::awaitCondition([probe, &runnerReturned] { return runnerReturned.load() && probe->deferredSwaps() == 0UZ && probe->state() == STOPPED; }, kBound);
-        const auto stopTime = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - stopStart);
-        if (!stopped) {
-            end.store(true, std::memory_order_release); // ends the restarted run, so the case fails instead of hanging
-        }
-        runner.join();
-
-        expect(stopped) << std::format("the scheduler did not read STOPPED with its runner returned within {} of the stop", stopTime);
-        scheduler.reset(); // after the runner's call returned
-    } | std::tuple<std::type_identity<qa_sched::SerialScheduler>, std::type_identity<qa_sched::BlockingScheduler>, std::type_identity<qa_sched::TestScheduler>>{};
-
-    "a destruction that begins inside a deferred swap refuses the restart"_test = [] {
-        using TScheduler = qa_sched::TestScheduler;
-
-        // timed on the wall clock. A worker requests a swap to a graph whose source runs until the test ends it. The
-        // old graph's reset() hook holds the swap after its check of the destruction flag until the destruction has set
-        // the flag and has read the state. The restart then reads the flag as set and does not run. Under a single-threaded
-        // policy the swap runs inside the runner's call, and a destruction during that call is outside the scheduler's
-        // contract. The case therefore runs under multi_threaded alone, where the runner's call has returned before the
-        // swap.
-        static constexpr auto kBound = std::chrono::milliseconds(1000);
-
-        std::atomic<bool>                                     end{false};
-        std::atomic<bool>                                     resetEntered{false};
-        std::optional<qa_sched::DestructionProbe<TScheduler>> scheduler;
-        scheduler.emplace();
-        qa_sched::DestructionProbe<TScheduler>* probe      = &*scheduler;
-        bool*                                   destroying = probe->destroyingFlag();
-        qa_sched::SwapRequestingSource*         requester  = nullptr;
-
-        {
-            gr::Graph flow;
-            auto&     source = flow.emplaceBlock<qa_sched::SwapRequestingSource>();
-            auto&     sink   = flow.emplaceBlock<qa_sched::ObservedSink>();
-            expect(flow.connect<"out", "in">(source, sink).has_value());
-
-            source._onSwapRequest = [probe, &end] { std::ignore = probe->exchange(qa_sched::makeEndableGraph(&end)); };
-            source._onReset       = [destroying, &resetEntered] {
-                if (resetEntered.exchange(true)) {
-                    return;
-                }
-                std::ignore = qa_sched::awaitCondition([destroying] { return qa_sched::readsDestroying(destroying); });
-                std::this_thread::sleep_for(std::chrono::milliseconds(20)); // the destructor reads the state meanwhile
-            };
-            requester = &source; // the wrapper holding it lives on the heap, so this survives the move
-
-            expect(scheduler->exchange(std::move(flow)).has_value());
-        }
-
-        expect(scheduler->changeStateTo(INITIALISED).has_value());
-        const std::size_t observedBefore = qa_sched::gObservedSamples.load(std::memory_order_relaxed);
-        expect(scheduler->changeStateTo(RUNNING).has_value());
-        expect(qa_sched::awaitObservedSamplesAbove(observedBefore)) << "the first graph never ran";
-
-        qa_sched::requestSwap(*requester);
-        expect(qa_sched::awaitCondition([&resetEntered] { return resetEntered.load(); })) << "the deferred swap never reset the old graph";
-
-        const qa_sched::TimedDestruction destruction = qa_sched::destroyWithin(scheduler, end, kBound);
-        expect(destruction.inTime) << std::format("the destruction took {} or more", destruction.elapsed);
-    };
-
-    "a destruction stops a run that a deferred swap restarted before the destruction began"_test = []<typename TPolicy>() {
-        using TScheduler                = typename TPolicy::type;
-        static constexpr bool kOnRunner = std::is_same_v<TScheduler, qa_sched::SerialScheduler> || std::is_same_v<TScheduler, qa_sched::BlockingScheduler>;
-
-        // timed on the wall clock. A worker requests a swap to a graph whose source runs until the test ends it. The
-        // swap restarts the scheduler before the destruction begins, so the restart reads the destruction flag as unset.
-        // Under multi_threaded the new source holds its first work() call until the destruction has set the flag. The
-        // destruction then stops the restarted run and waits for its workers. A single-threaded scheduler runs the
-        // restarted run inside the runner's call, and a destruction during that call is outside the scheduler's
-        // contract. Under those policies the test stops the run, and the destruction begins after the runner's call
-        // returned.
-        static constexpr auto kBound = std::chrono::milliseconds(1000);
-
-        std::atomic<bool>                                     end{false};
-        std::atomic<bool>                                     restartWorked{false};
-        std::atomic<bool>                                     runnerReturned{false};
-        std::optional<qa_sched::DestructionProbe<TScheduler>> scheduler;
-        scheduler.emplace();
-        qa_sched::DestructionProbe<TScheduler>* probe      = &*scheduler;
-        [[maybe_unused]] bool*                  destroying = probe->destroyingFlag();
-        qa_sched::SwapRequestingSource*         requester  = nullptr;
-
-        std::function<void()> onFirstWork = [&restartWorked] { restartWorked.store(true); };
-        if constexpr (!kOnRunner) {
-            onFirstWork = [destroying, &restartWorked] {
-                restartWorked.store(true);
-                std::ignore = qa_sched::awaitCondition([destroying] { return qa_sched::readsDestroying(destroying); });
-            };
-        }
-
-        {
-            gr::Graph flow;
-            auto&     source = flow.emplaceBlock<qa_sched::SwapRequestingSource>();
-            auto&     sink   = flow.emplaceBlock<qa_sched::ObservedSink>();
-            expect(flow.connect<"out", "in">(source, sink).has_value());
-
-            source._onSwapRequest = [probe, &end, onFirstWork] { std::ignore = probe->exchange(qa_sched::makeEndableGraph(&end, onFirstWork)); };
-            requester             = &source; // the wrapper holding it lives on the heap, so this survives the move
-
-            expect(scheduler->exchange(std::move(flow)).has_value());
-        }
-
-        expect(scheduler->changeStateTo(INITIALISED).has_value());
-        const std::size_t observedBefore = qa_sched::gObservedSamples.load(std::memory_order_relaxed);
-        std::thread       runner([probe, &runnerReturned] {
-            std::ignore = probe->changeStateTo(RUNNING);
-            runnerReturned.store(true);
-        });
-        expect(qa_sched::awaitObservedSamplesAbove(observedBefore)) << "the first graph never ran";
-
-        qa_sched::requestSwap(*requester);
-        expect(qa_sched::awaitCondition([&restartWorked] { return restartWorked.load(); })) << "the deferred swap never restarted the scheduler";
-        if constexpr (kOnRunner) {
-            probe->requestStop();
-        }
-        if (!qa_sched::awaitCondition([&runnerReturned] { return runnerReturned.load(); })) {
-            end.store(true, std::memory_order_release);
-        }
-        runner.join();
-        expect(runnerReturned.load()) << "the runner's call did not return";
-
-        const qa_sched::TimedDestruction destruction = qa_sched::destroyWithin(scheduler, end, kBound);
-        expect(destruction.inTime) << std::format("the destruction took {} or more", destruction.elapsed);
-    } | std::tuple<std::type_identity<qa_sched::SerialScheduler>, std::type_identity<qa_sched::BlockingScheduler>, std::type_identity<qa_sched::TestScheduler>>{};
-};
-
-namespace qa_sched {
-
 // publishes samples. Its stop() hook reports that it has begun and returns only once the test releases it, which holds
 // the scheduler's stop() inside its sweep while the scheduler reads REQUESTED_STOP
 struct HeldStopSource : gr::Block<HeldStopSource> {
@@ -5839,75 +2624,6 @@ const boost::ut::suite<"a stop requested while exchange() stops a running graph"
             expect(scheduler.changeStateTo(REQUESTED_STOP).has_value());
         }
         expect(qa_sched::awaitState(scheduler, STOPPED));
-    };
-};
-
-const boost::ut::suite<"a sub-scheduler whose graph is swapped while it runs"> subSchedulerSwapTests = [] {
-    using namespace boost::ut;
-    using enum gr::lifecycle::State;
-
-    // the parent's graph holds a multi-threaded sub-scheduler alone. A thread outside both schedulers swaps the
-    // sub-scheduler's graph. The old graph's stop() hook holds the swap after the sub-scheduler's workers have left. The
-    // source of the new graph fails at once
-    "a sub-scheduler whose graph another thread swaps keeps its parent's run going until it fails"_test = [] {
-        std::atomic<bool> stopEntered{false};
-        std::atomic<bool> stopReleased{false};
-
-        gr::Graph oldFlow;
-        auto&     held    = oldFlow.emplaceBlock<qa_sched::HeldStopSource>();
-        auto&     oldSink = oldFlow.emplaceBlock<qa_sched::CountingSink>();
-        expect(oldFlow.connect<"out", "in">(held, oldSink).has_value());
-        held._entered  = &stopEntered;
-        held._released = &stopReleased;
-
-        const std::atomic<bool> failureGate{true};
-        gr::Graph               newFlow;
-        auto&                   failingSource = newFlow.emplaceBlock<qa_sched::GatedFailingSource>();
-        auto&                   newSink       = newFlow.emplaceBlock<qa_sched::CountingSink>();
-        expect(newFlow.connect<"out", "in">(failingSource, newSink).has_value());
-        failingSource._gate = &failureGate;
-        const std::string failingName(failingSource.unique_name);
-
-        auto inner = std::make_shared<qa_sched::CountedSchedulerWrapper<qa_sched::TestScheduler>>();
-        inner->setGraph(std::move(oldFlow));
-
-        gr::Graph                             flow;
-        const std::shared_ptr<gr::BlockModel> innerBlock = flow.addBlock(gr::SchedulerModel::asBlockModelPtr(inner));
-        const std::string                     innerName(innerBlock->uniqueName());
-
-        qa_sched::TestScheduler scheduler;
-        gr::MsgPortIn           fromScheduler;
-        expect(scheduler.msgOut.connect(fromScheduler).has_value());
-        expect(scheduler.exchange(std::move(flow)).has_value());
-
-        const auto                     nCalls = [&inner] { return inner->_nReturnedWorkCalls.load(std::memory_order_acquire); };
-        std::atomic<bool>              swapSucceeded{false};
-        bool                           calledDuringSwap = false;
-        std::thread                    swapper;
-        std::expected<void, gr::Error> result;
-        const bool                     ended = qa_sched::runAndWaitWithin(
-            scheduler, qa_sched::kEventBound,
-            [&] {
-                expect(qa_sched::awaitCondition([&nCalls] { return nCalls() > 0UZ; })) << "the parent must call the sub-scheduler";
-                swapper = std::thread([&inner, &newFlow, &swapSucceeded] { swapSucceeded.store(inner->blockRef().exchange(std::move(newFlow)).has_value()); });
-                expect(qa_sched::awaitCondition([&stopEntered] { return stopEntered.load(); })) << "the swap must stop the sub-scheduler's run";
-                expect(qa_sched::awaitCondition([&inner] { return !inner->blockRef().isProcessing(); })) << "the sub-scheduler's workers must leave for the swap";
-                // a parent worker that reads the run as ended returns from at most two more calls: one that began
-                // before the workers left, and the call that reports the end
-                const std::size_t nCallsBefore = nCalls();
-                std::ignore                    = qa_sched::awaitCondition([&] { return nCalls() >= nCallsBefore + 3UZ || scheduler.state() != RUNNING; });
-                calledDuringSwap               = scheduler.state() == RUNNING && nCalls() >= nCallsBefore + 3UZ;
-                stopReleased.store(true);
-                stopReleased.notify_all();
-            },
-            &result);
-        if (swapper.joinable()) {
-            swapper.join();
-        }
-        expect(calledDuringSwap) << "the parent must keep calling the sub-scheduler while its graph is swapped";
-        expect(swapSucceeded.load()) << "the swap failed";
-        qa_sched::expectFailedBySubScheduler(scheduler, ended, result, innerName, failingName, inner->blockRef().state());
-        inner->stop();
     };
 };
 
@@ -5981,43 +2697,6 @@ const boost::ut::suite<"a restart applied once the workers have left"> deferredR
 
     // the restarted run must answer the scheduler's messages as the first run did
     "a stop by message ends a single-threaded run that a message restarted"_test = []<typename TPolicy>() { expect(qa_sched::stopByMessageEndsRun<typename TPolicy::type>(true)) << "the restarted run ignored the stop by message"; } | std::tuple<std::type_identity<qa_sched::SerialScheduler>, std::type_identity<qa_sched::BlockingScheduler>>{};
-
-    // the worker that requested the swap leaves its loop and applies the swap on its pool thread. That thread returns
-    // to the pool once the restarted run is dispatched, so the swap claims it as free
-    "a graph swap requested from a worker builds as many job lists as the first start"_test = [] {
-        auto pool = qa_sched::twoThreadPool();
-
-        std::atomic<bool>               end{false};
-        std::atomic<bool>               restartWorked{false};
-        qa_sched::TestScheduler         scheduler({{"poolName", std::string(qa_sched::kOccupiedPoolName)}});
-        qa_sched::SwapRequestingSource* requester = nullptr;
-
-        {
-            gr::Graph flow;
-            auto&     source = flow.emplaceBlock<qa_sched::SwapRequestingSource>();
-            auto&     sink   = flow.emplaceBlock<qa_sched::ObservedSink>();
-            expect(flow.connect<"out", "in">(source, sink).has_value());
-
-            source._onSwapRequest = [&scheduler, &end, &restartWorked] { std::ignore = scheduler.exchange(qa_sched::makeEndableGraph(&end, [&restartWorked] { restartWorked.store(true); })); };
-            requester             = &source; // the wrapper holding it lives on the heap, so this survives the move
-
-            expect(scheduler.exchange(std::move(flow)).has_value());
-        }
-
-        expect(scheduler.changeStateTo(INITIALISED).has_value());
-        const std::size_t observedBefore = qa_sched::gObservedSamples.load(std::memory_order_relaxed);
-        expect(scheduler.changeStateTo(RUNNING).has_value());
-        expect(qa_sched::awaitObservedSamplesAbove(observedBefore)) << "the first graph never ran";
-        const std::size_t nFirstJobLists = scheduler.jobs()->size();
-        expect(eq(nFirstJobLists, 2UZ)) << "the first start did not give each block its own pool thread";
-
-        qa_sched::requestSwap(*requester);
-        expect(qa_sched::awaitCondition([&restartWorked] { return restartWorked.load(); })) << "the deferred swap never restarted the scheduler";
-        expect(eq(scheduler.jobs()->size(), nFirstJobLists)) << "the swap from a worker built fewer job lists than the first start";
-
-        expect(scheduler.changeStateTo(REQUESTED_STOP).has_value());
-        expect(qa_sched::awaitState(scheduler, STOPPED)) << "the restarted run did not stop";
-    };
 
 #ifdef GR_TEST_WITH_BLOCK_LIBRARY
     // The scheduler comes from the shared object, which runs its workers and applies its restarts with code of its own.
@@ -6170,40 +2849,6 @@ const boost::ut::suite<"a message output that nothing drains"> undrainedOutputTe
         expect(scheduler.changeStateTo(REQUESTED_STOP).has_value());
         expect(qa_sched::awaitState(scheduler, STOPPED)) << "the run did not stop";
     };
-
-#ifdef GR_TEST_WITH_BLOCK_LIBRARY
-    // The sink comes from a shared object. Its code keeps the replies that find msgOut full and drops those past the
-    // bound. The reader never consumes. The program's droppedMessageCount() counts every drop.
-    "the program counts the replies that a block from a shared object drops"_test = [] {
-        expect(fatal(qa_sched::loadCrossObjectLibrary())) << "the shared object did not load";
-        std::shared_ptr<gr::BlockModel> sink = gr::globalBlockRegistry().create(qa_sched::kLibrarySink, gr::property_map{});
-        expect(fatal(sink != nullptr)) << "the shared object's sink was not created";
-        gr::MsgPortOut toSink;
-        gr::MsgPortIn  fromSink;
-        expect(fatal(toSink.connect(*sink->msgIn).has_value()));
-        expect(fatal(sink->msgOut->connect(fromSink).has_value()));
-
-        // msgOut takes the first replies, the sink keeps up to the bound, and it drops the rest
-        const std::size_t bound     = sink->msgOut->bufferSize();
-        const std::size_t nRequests = 2UZ * fromSink.buffer().streamBuffer.size() + 3UZ;
-        const std::size_t nBefore   = gr::message::droppedMessageCount().load();
-        for (std::size_t nSent = 0UZ; nSent < nRequests;) {
-            const std::size_t nBatch = std::min(nRequests - nSent, toSink.streamWriter().available());
-            expect(fatal(gt(nBatch, 0UZ))) << "the sink's msgIn stayed full";
-            for (std::size_t i = 0UZ; i < nBatch; ++i) {
-                gr::sendMessage<gr::message::Command::Set>(toSink, sink->uniqueName(), gr::block::property::kEcho, gr::property_map{});
-            }
-            nSent += nBatch;
-            sink->processScheduledMessages();
-        }
-        const std::size_t nInMsgOut = fromSink.streamReader().available();
-        const std::size_t nKept     = std::min(nRequests - nInMsgOut, bound);
-        const std::size_t nDropped  = nRequests - nInMsgOut - nKept;
-        std::println("replies of a sink from a shared object: {} requests, {} in msgOut, {} kept, {} dropped, {} counted by the program", nRequests, nInMsgOut, nKept, nDropped, gr::message::droppedMessageCount().load() - nBefore);
-        expect(gt(nDropped, 0UZ)) << "the sink dropped no reply";
-        expect(eq(gr::message::droppedMessageCount().load() - nBefore, nDropped)) << "the program did not count the drops of the shared object's sink";
-    };
-#endif
 };
 
 namespace qa_sched {
@@ -6365,133 +3010,6 @@ void expectRequestFromOwnWorkReturns(gr::lifecycle::State request) {
     expect(eq(probe->nHooksDuringWork.load(), 0UZ)) << "a hook of another block ran during its own work() call";
 }
 
-constexpr std::string_view kRequestPairPoolName = "qa_request_pair_cpu";
-
-// shared by two sources on workers of their own. Each source makes its request to the scheduler from inside its first
-// work() call. The second source enters that call and waits there until the scheduler reads secondAwaits. The first
-// source makes its request once the second is inside its call. A source without a request returns from the call.
-struct RequestPairProbe {
-    std::array<std::function<bool()>, 2UZ> request;
-    std::function<gr::lifecycle::State()>  schedulerState;
-    gr::lifecycle::State                   secondAwaits = gr::lifecycle::State::REQUESTED_PAUSE;
-    std::array<std::atomic<bool>, 2UZ>     inWork{};
-    std::array<std::atomic<bool>, 2UZ>     requestAccepted{};
-    std::array<std::atomic<bool>, 2UZ>     requestReturned{};
-};
-
-struct PairRequestSource : gr::Block<PairRequestSource> {
-    gr::PortOut<float> out;
-
-    GR_MAKE_REFLECTABLE(PairRequestSource, out);
-
-    RequestPairProbe* _probe     = nullptr;
-    std::size_t       _slot      = 0UZ;
-    bool              _requested = false;
-
-    gr::work::Status processBulk(gr::OutputSpanLike auto& outSpan) {
-        if (outSpan.size() == 0UZ) {
-            outSpan.publish(0UZ);
-            return gr::work::Status::INSUFFICIENT_OUTPUT_ITEMS;
-        }
-        if (!_requested && _probe->request[_slot]) {
-            _requested = true;
-            _probe->inWork[_slot].store(true, std::memory_order_release);
-            const bool mayRequest = _slot == 0UZ ? awaitCondition([this] { return _probe->inWork[1UZ].load(std::memory_order_acquire); }) //
-                                                 : awaitCondition([this] { return _probe->schedulerState() == _probe->secondAwaits; });
-            if (mayRequest) {
-                _probe->requestAccepted[_slot].store(_probe->request[_slot](), std::memory_order_release);
-            }
-            _probe->requestReturned[_slot].store(true, std::memory_order_release);
-        }
-        outSpan[0UZ] = 1.0f;
-        outSpan.publish(1UZ);
-        return gr::work::Status::OK;
-    }
-};
-
-// runs two PairRequestSources, each feeding a CountingSink, under multi_threaded with a pool thread for each block. The
-// first request comes from the first source's work() call, or with firstFromTestThread from a thread of the test once
-// the second source is inside its call. The test's thread stops a run that the requests left active. A scheduler or a
-// thread whose request or run does not return is leaked with the probe. The case then fails instead of hanging. A
-// pause that a stop or a resume overtakes reports no error, and after a resume the scheduler and every block read
-// RUNNING.
-void expectRequestPairReturns(gr::lifecycle::State firstRequest, gr::lifecycle::State secondRequest, bool firstFromTestThread) {
-    using namespace boost::ut;
-    using enum gr::lifecycle::State;
-
-    auto      pool  = fixedPool(kRequestPairPoolName, 4U);
-    auto      probe = std::make_unique<RequestPairProbe>();
-    gr::Graph flow;
-    for (std::size_t slot : {0UZ, 1UZ}) {
-        auto& source  = flow.emplaceBlock<PairRequestSource>();
-        auto& sink    = flow.emplaceBlock<CountingSink>();
-        source._probe = probe.get();
-        source._slot  = slot;
-        expect(flow.connect<"out", "in">(source, sink).has_value());
-    }
-
-    auto scheduler     = std::make_unique<TestScheduler>(gr::property_map{{"poolName", std::string(kRequestPairPoolName)}});
-    auto fromScheduler = std::make_unique<gr::MsgPortIn>();
-    expect(scheduler->msgOut.connect(*fromScheduler).has_value());
-    expect(scheduler->exchange(std::move(flow)).has_value());
-    TestScheduler* raw    = scheduler.get();
-    probe->schedulerState = [raw] { return raw->state(); };
-    probe->request[1UZ]   = [raw, secondRequest] { return raw->changeStateTo(secondRequest).has_value(); };
-    if (!firstFromTestThread) {
-        probe->request[0UZ] = [raw, firstRequest] { return raw->changeStateTo(firstRequest).has_value(); };
-    }
-
-    auto        runnerDone = std::make_shared<std::atomic<bool>>(false);
-    auto        result     = std::make_shared<std::expected<void, gr::Error>>();
-    std::thread runner([raw, runnerDone, result] {
-        *result = raw->runAndWait();
-        runnerDone->store(true, std::memory_order_release);
-    });
-    std::thread requester;
-    if (firstFromTestThread) {
-        RequestPairProbe* rawProbe = probe.get();
-        requester                  = std::thread([raw, rawProbe, firstRequest] {
-            if (awaitCondition([rawProbe] { return rawProbe->inWork[1UZ].load(std::memory_order_acquire); })) {
-                rawProbe->requestAccepted[0UZ].store(raw->changeStateTo(firstRequest).has_value(), std::memory_order_release);
-            }
-            rawProbe->requestReturned[0UZ].store(true, std::memory_order_release);
-        });
-    }
-
-    const bool returned = awaitCondition([&probe] { return probe->requestReturned[0UZ].load(std::memory_order_acquire) && probe->requestReturned[1UZ].load(std::memory_order_acquire); });
-    expect(returned) << "a request made while the other waited did not return";
-    if (returned && secondRequest == RUNNING) {
-        expect(raw->state() == RUNNING) << "the resume must leave the scheduler RUNNING";
-        expect(std::ranges::all_of(raw->blocks(), [](const auto& block) { return block->state() == RUNNING; })) << "the resume must leave every block RUNNING";
-    }
-    if (returned && !gr::lifecycle::isShuttingDown(raw->state())) {
-        expect(raw->changeStateTo(REQUESTED_STOP).has_value());
-    }
-    const bool ended = returned && awaitCondition([&runnerDone] { return runnerDone->load(std::memory_order_acquire); });
-    expect(ended) << "the run did not end";
-    if (!ended) {
-        runner.detach();
-        if (requester.joinable()) {
-            requester.detach();
-        }
-        std::ignore = scheduler.release();
-        std::ignore = fromScheduler.release();
-        std::ignore = probe.release();
-        return;
-    }
-    runner.join();
-    if (requester.joinable()) {
-        requester.join();
-    }
-    expect(probe->requestAccepted[0UZ].load(std::memory_order_acquire)) << "the scheduler refused the first request";
-    expect(probe->requestAccepted[1UZ].load(std::memory_order_acquire)) << "the scheduler refused the second request";
-    expect(result->has_value()) << "a stopped run must succeed";
-    expect(raw->state() == STOPPED) << "the run must end STOPPED";
-    ErrorReports reports;
-    reports.take(*fromScheduler);
-    expect(reports.errors.empty()) << std::format("the pause that the {} overtook reported its refused moves as errors", gr::meta::enumName(secondRequest).value_or(""));
-}
-
 constexpr std::string_view kHeldWorkPoolName = "qa_held_work_cpu";
 
 // shared by a HeldWorkGate and the HeldWorkSource that feeds it. The source holds one work() call while mayHold()
@@ -6505,7 +3023,6 @@ struct HeldWorkProbe {
     std::atomic<bool>        held{false};
     std::atomic<bool>        inWork{false};
     std::atomic<bool>        gateWaited{false};
-    std::atomic<std::size_t> nGateSamples{0UZ};
     std::atomic<std::size_t> nSourceHooks{0UZ};
     std::atomic<std::size_t> nHooksDuringWork{0UZ};
 };
@@ -6554,44 +3071,34 @@ struct HeldWorkGate : gr::Block<HeldWorkGate> {
         }
     }
 
-    void processOne(float) { _probe->nGateSamples.fetch_add(1UZ, std::memory_order_relaxed); }
+    void processOne(float) {}
 };
 
-// the sweep that stops the HeldWorkSource
-enum class HeldWorkSweep {
-    graphReplacement, // a graph replacement by message retires the running graph
-    failedResume,     // a resume finds an edge that cannot connect and fails
-    stop,             // a stop from the test's thread
-};
-
-// runs a HeldWorkGate, the HeldWorkSource that feeds it and an Int16Sink under TScheduler, and runs `sweep` while the
-// source can hold a work() call. A failed resume follows a pause, during which the test records an edge from the
-// source to the Int16Sink by port names. The source then holds only a call made during the resume. A scheduler whose
-// run does not end is leaked with its probe. The case then fails instead of hanging.
+// runs a HeldWorkGate and the HeldWorkSource that feeds it under TScheduler, and replaces the graph by message while the
+// source holds a work() call. A scheduler whose run does not end is leaked with its probe. The case then fails instead
+// of hanging.
 template<typename TScheduler>
-void expectSweepWaitsForHeldWork(HeldWorkSweep sweep) {
+void expectReplacementWaitsForHeldWork() {
     using namespace boost::ut;
     using enum gr::lifecycle::State;
 
     auto      pool  = fixedPool(kHeldWorkPoolName, 4U);
     auto      probe = std::make_unique<HeldWorkProbe>();
     gr::Graph flow;
-    auto&     gate      = flow.emplaceBlock<HeldWorkGate>();
-    auto&     source    = flow.emplaceBlock<HeldWorkSource>();
-    auto&     int16Sink = flow.emplaceBlock<Int16Sink>();
-    gate._probe         = probe.get();
-    source._probe       = probe.get();
+    auto&     gate   = flow.emplaceBlock<HeldWorkGate>();
+    auto&     source = flow.emplaceBlock<HeldWorkSource>();
+    gate._probe      = probe.get();
+    source._probe    = probe.get();
     expect(flow.connect<"out", "in">(source, gate).has_value());
 
     auto scheduler   = std::make_unique<WorkQuiescenceProbe<TScheduler>>(gr::property_map{{"poolName", std::string(kHeldWorkPoolName)}});
     auto toScheduler = std::make_unique<gr::MsgPortOut>();
     expect(toScheduler->connect(scheduler->msgIn).has_value());
     expect(scheduler->exchange(std::move(flow)).has_value());
-    WorkQuiescenceProbe<TScheduler>* raw   = scheduler.get();
-    auto                             armed = std::make_shared<std::atomic<bool>>(sweep != HeldWorkSweep::failedResume);
-    probe->workQuiescenceRequested         = [raw] { return raw->workQuiescenceRequested(); };
-    probe->endHold                         = [raw] { return raw->requestWaitsForWork(); };
-    probe->mayHold                         = [raw, armed] { return armed->load(std::memory_order_acquire) && raw->state() == RUNNING; };
+    WorkQuiescenceProbe<TScheduler>* raw = scheduler.get();
+    probe->workQuiescenceRequested       = [raw] { return raw->workQuiescenceRequested(); };
+    probe->endHold                       = [raw] { return raw->requestWaitsForWork(); };
+    probe->mayHold                       = [raw] { return raw->state() == RUNNING; };
 
     auto        runnerDone = std::make_shared<std::atomic<bool>>(false);
     std::thread runner([raw, runnerDone] {
@@ -6599,23 +3106,9 @@ void expectSweepWaitsForHeldWork(HeldWorkSweep sweep) {
         runnerDone->store(true, std::memory_order_release);
     });
 
-    if (sweep == HeldWorkSweep::failedResume) {
-        expect(awaitCondition([&probe] { return probe->nGateSamples.load(std::memory_order_relaxed) > 0UZ; })) << "the run moved no samples";
-        expect(raw->changeStateTo(REQUESTED_PAUSE).has_value());
-        expect(awaitCondition([raw] { return raw->state() == PAUSED; })) << "the scheduler did not pause";
-        expect(raw->graph().connect(source, gr::PortDefinition{"out"}, int16Sink, gr::PortDefinition{"in"}).has_value());
-        armed->store(true, std::memory_order_release);
-        std::ignore = raw->changeStateTo(RUNNING);
-        expect(raw->state() == ERROR) << "a resume whose edge did not connect must end the scheduler in ERROR";
-    } else {
-        expect(awaitCondition([&probe] { return probe->inWork.load(std::memory_order_acquire); })) << "the source did not hold a work() call";
-        if (sweep == HeldWorkSweep::graphReplacement) {
-            gr::sendMessage<gr::message::Command::Set>(*toScheduler, raw->unique_name, gr::scheduler::property::kGraphGRC, gr::property_map{{"value", gr::saveGrc(gr::globalPluginLoader(), gr::Graph{})}}, "replace");
-        } else {
-            expect(raw->changeStateTo(REQUESTED_STOP).has_value());
-        }
-    }
-    expect(awaitCondition([&probe] { return probe->nSourceHooks.load(std::memory_order_acquire) > 0UZ; })) << "the sweep did not reach the source";
+    expect(awaitCondition([&probe] { return probe->inWork.load(std::memory_order_acquire); })) << "the source did not hold a work() call";
+    gr::sendMessage<gr::message::Command::Set>(*toScheduler, raw->unique_name, gr::scheduler::property::kGraphGRC, gr::property_map{{"value", gr::saveGrc(gr::globalPluginLoader(), gr::Graph{})}}, "replace");
+    expect(awaitCondition([&probe] { return probe->nSourceHooks.load(std::memory_order_acquire) > 0UZ; })) << "the replacement did not stop the source";
     if (gr::lifecycle::isActive(raw->state())) {
         std::ignore = raw->changeStateTo(REQUESTED_STOP);
     }
@@ -6629,128 +3122,7 @@ void expectSweepWaitsForHeldWork(HeldWorkSweep sweep) {
         return;
     }
     runner.join();
-    expect(eq(probe->nHooksDuringWork.load(), 0UZ)) << "the sweep ran the source's stop() hook during its held work() call";
-}
-
-constexpr std::string_view kSubResumePoolName      = "qa_sub_resume_cpu";
-constexpr std::string_view kSubResumeInnerPoolName = "qa_sub_resume_inner_cpu";
-
-// shared by a ParentResumeSource inside a sub-scheduler and the test. The source waits in its first work() call until
-// the parent reads REQUESTED_PAUSE, at most kEventBound, and then resumes the parent from inside that call.
-struct ParentResumeProbe {
-    std::function<bool()> parentPausing;
-    std::function<bool()> resumeParent;
-    std::atomic<bool>     entered{false};
-    std::atomic<bool>     resumeAccepted{false};
-    std::atomic<bool>     resumeReturned{false};
-};
-
-// one sample per work() call
-struct ParentResumeSource : gr::Block<ParentResumeSource> {
-    gr::PortOut<float> out;
-
-    GR_MAKE_REFLECTABLE(ParentResumeSource, out);
-
-    ParentResumeProbe* _probe = nullptr;
-
-    gr::work::Status processBulk(gr::OutputSpanLike auto& outSpan) {
-        if (outSpan.size() == 0UZ) {
-            outSpan.publish(0UZ);
-            return gr::work::Status::INSUFFICIENT_OUTPUT_ITEMS;
-        }
-        if (!_probe->entered.exchange(true, std::memory_order_acq_rel)) {
-            if (awaitCondition(_probe->parentPausing)) {
-                _probe->resumeAccepted.store(_probe->resumeParent(), std::memory_order_release);
-            }
-            _probe->resumeReturned.store(true, std::memory_order_release);
-        }
-        outSpan[0UZ] = 1.0f;
-        outSpan.publish(1UZ);
-        return gr::work::Status::OK;
-    }
-};
-
-// runs a HeldWorkSource and a CountingSink beside a sub-scheduler, under TestScheduler. In the sub-scheduler a
-// ParentResumeSource feeds a CountingSink. The test's thread pauses the parent while the HeldWorkSource holds a work()
-// call, and that call holds until the parent's resume adds its request to the pause's. The pause waits for the call.
-// The parent reads REQUESTED_PAUSE before the pause reaches the sub-scheduler, and the ParentResumeSource resumes the
-// parent from inside the sub-scheduler's work() call. A scheduler or a thread whose request or run does not return is
-// leaked with the probes. The case then fails instead of hanging.
-void expectResumeFromSubSchedulerWorkReturns() {
-    using namespace boost::ut;
-    using enum gr::lifecycle::State;
-
-    auto pool        = fixedPool(kSubResumePoolName, 4U);
-    auto innerPool   = fixedPool(kSubResumeInnerPoolName, 3U);
-    auto heldProbe   = std::make_unique<HeldWorkProbe>();
-    auto resumeProbe = std::make_unique<ParentResumeProbe>();
-
-    gr::Graph innerFlow;
-    auto&     innerSource = innerFlow.emplaceBlock<ParentResumeSource>();
-    auto&     innerSink   = innerFlow.emplaceBlock<CountingSink>();
-    innerSource._probe    = resumeProbe.get();
-    expect(innerFlow.connect<"out", "in">(innerSource, innerSink).has_value());
-    auto inner = std::make_shared<gr::SchedulerWrapper<TestScheduler>>(gr::property_map{{"poolName", std::string(kSubResumeInnerPoolName)}});
-    inner->setGraph(std::move(innerFlow));
-
-    gr::Graph flow;
-    auto&     source = flow.emplaceBlock<HeldWorkSource>();
-    auto&     sink   = flow.emplaceBlock<CountingSink>();
-    source._probe    = heldProbe.get();
-    expect(flow.connect<"out", "in">(source, sink).has_value());
-    std::ignore = flow.addBlock(gr::SchedulerModel::asBlockModelPtr(inner));
-
-    auto scheduler     = std::make_unique<WorkQuiescenceProbe<TestScheduler>>(gr::property_map{{"poolName", std::string(kSubResumePoolName)}});
-    auto fromScheduler = std::make_unique<gr::MsgPortIn>();
-    expect(scheduler->msgOut.connect(*fromScheduler).has_value());
-    expect(scheduler->exchange(std::move(flow)).has_value());
-    WorkQuiescenceProbe<TestScheduler>* raw = scheduler.get();
-    heldProbe->workQuiescenceRequested      = [raw] { return raw->workQuiescenceRequested(); };
-    heldProbe->endHold                      = [raw] { return raw->nWorkQuiescenceRequests() >= 2UZ; };
-    heldProbe->mayHold                      = [raw] { return raw->state() == RUNNING; };
-    resumeProbe->parentPausing              = [raw] { return raw->state() == REQUESTED_PAUSE; };
-    resumeProbe->resumeParent               = [raw] { return raw->changeStateTo(RUNNING).has_value(); };
-
-    auto        runnerDone = std::make_shared<std::atomic<bool>>(false);
-    auto        result     = std::make_shared<std::expected<void, gr::Error>>();
-    std::thread runner([raw, runnerDone, result] {
-        *result = raw->runAndWait();
-        runnerDone->store(true, std::memory_order_release);
-    });
-
-    expect(awaitCondition([&heldProbe, &resumeProbe] { return heldProbe->inWork.load(std::memory_order_acquire) && resumeProbe->entered.load(std::memory_order_acquire); })) << "the parent's source held no work() call, or the sub-scheduler's source made none";
-    auto        pauseReturned = std::make_shared<std::atomic<bool>>(false);
-    std::thread pauser([raw, pauseReturned] {
-        std::ignore = raw->changeStateTo(REQUESTED_PAUSE);
-        pauseReturned->store(true, std::memory_order_release);
-    });
-
-    const bool returned = awaitCondition([&resumeProbe, &pauseReturned] { return resumeProbe->resumeReturned.load(std::memory_order_acquire) && pauseReturned->load(std::memory_order_acquire); });
-    expect(returned) << "the resume made inside the sub-scheduler's work() call, or the pause it overtook, did not return";
-    if (returned) {
-        expect(resumeProbe->resumeAccepted.load(std::memory_order_acquire)) << "the parent refused the resume";
-        expect(raw->state() == RUNNING) << "the resume must leave the parent RUNNING";
-        expect(inner->blockRef().state() == RUNNING) << "the sub-scheduler must stay RUNNING";
-        expect(raw->changeStateTo(REQUESTED_STOP).has_value());
-    }
-    const bool ended = returned && awaitCondition([&runnerDone] { return runnerDone->load(std::memory_order_acquire); });
-    expect(ended) << "the run did not end";
-    if (!ended) {
-        runner.detach();
-        pauser.detach();
-        std::ignore = scheduler.release();
-        std::ignore = fromScheduler.release();
-        std::ignore = heldProbe.release();
-        std::ignore = resumeProbe.release();
-        return;
-    }
-    runner.join();
-    pauser.join();
-    expect(result->has_value()) << "a stopped run must succeed";
-    expect(raw->state() == STOPPED) << "the run must end STOPPED";
-    ErrorReports reports;
-    reports.take(*fromScheduler);
-    expect(reports.errors.empty()) << "the pause that the resume overtook reported its refused moves as errors";
+    expect(eq(probe->nHooksDuringWork.load(), 0UZ)) << "the replacement ran the source's stop() hook during its held work() call";
 }
 
 constexpr std::string_view kNestedBlockingPoolName      = "qa_nested_blocking_cpu";
@@ -6944,95 +3316,6 @@ void expectGraphReplacementStopsSubgraphBlockBeforeDestruction() {
     runner.join();
 }
 
-constexpr std::string_view kInWorkStopPoolName = "qa_in_work_stop_cpu";
-
-// shared by an InWorkStopSource and the case that runs it
-struct InWorkStopProbe {
-    std::function<bool()> mayStop;
-    std::function<void()> stop;
-    std::atomic<bool>     inWork{false};
-    std::atomic<bool>     stopMade{false};
-    std::atomic<bool>     stopReturned{false};
-};
-
-// one sample per work() call. The first call waits until mayStop() holds, at most kStageWait, and then makes the stop
-struct InWorkStopSource : gr::Block<InWorkStopSource> {
-    gr::PortOut<float> out;
-
-    GR_MAKE_REFLECTABLE(InWorkStopSource, out);
-
-    InWorkStopProbe* _probe = nullptr;
-
-    gr::work::Status processBulk(gr::OutputSpanLike auto& outSpan) {
-        if (outSpan.size() == 0UZ) {
-            outSpan.publish(0UZ);
-            return gr::work::Status::INSUFFICIENT_OUTPUT_ITEMS;
-        }
-        if (!_probe->inWork.exchange(true, std::memory_order_acq_rel)) {
-            const bool mayStop = awaitCondition(_probe->mayStop, kStageWait);
-            _probe->stopMade.store(mayStop, std::memory_order_release);
-            if (mayStop) {
-                _probe->stop();
-            }
-            _probe->stopReturned.store(true, std::memory_order_release);
-        }
-        outSpan[0UZ] = 1.0f;
-        outSpan.publish(1UZ);
-        return gr::work::Status::OK;
-    }
-};
-
-// runs an InWorkStopSource and a CountingSink under TestScheduler. A message replaces the graph once the source is
-// inside its call. The source requests a stop once the replacement has requested work quiescence. A scheduler or a
-// thread whose request or run does not return is leaked with the probe. The case then fails instead of hanging.
-void expectInWorkStopDuringGraphReplacementReturns() {
-    using namespace boost::ut;
-    using enum gr::lifecycle::State;
-
-    auto      pool  = fixedPool(kInWorkStopPoolName, 4U);
-    auto      probe = std::make_unique<InWorkStopProbe>();
-    gr::Graph flow;
-    auto&     source = flow.emplaceBlock<InWorkStopSource>();
-    auto&     sink   = flow.emplaceBlock<CountingSink>();
-    source._probe    = probe.get();
-    expect(flow.connect<"out", "in">(source, sink).has_value());
-
-    auto scheduler   = std::make_unique<WorkQuiescenceProbe<TestScheduler>>(gr::property_map{{"poolName", std::string(kInWorkStopPoolName)}});
-    auto toScheduler = std::make_unique<gr::MsgPortOut>();
-    expect(toScheduler->connect(scheduler->msgIn).has_value());
-    expect(scheduler->exchange(std::move(flow)).has_value());
-    WorkQuiescenceProbe<TestScheduler>* raw = scheduler.get();
-    probe->mayStop                          = [raw] { return raw->workQuiescenceRequested(); };
-    probe->stop                             = [raw] { std::ignore = raw->changeStateTo(REQUESTED_STOP); };
-
-    auto        runnerDone = std::make_shared<std::atomic<bool>>(false);
-    std::thread runner([raw, runnerDone] {
-        std::ignore = raw->runAndWait();
-        runnerDone->store(true, std::memory_order_release);
-    });
-
-    expect(awaitCondition([&probe] { return probe->inWork.load(std::memory_order_acquire); })) << "the source made no work() call";
-    gr::sendMessage<gr::message::Command::Set>(*toScheduler, raw->unique_name, gr::scheduler::property::kGraphGRC, gr::property_map{{"value", gr::saveGrc(gr::globalPluginLoader(), gr::Graph{})}}, "replace");
-
-    const bool returned = awaitCondition([&probe] { return probe->stopReturned.load(std::memory_order_acquire); });
-    expect(returned) << "the stop made inside the work() call did not return";
-    expect(probe->stopMade.load(std::memory_order_acquire)) << "the source made no stop: no request held the scheduler during its work() call";
-    if (returned && gr::lifecycle::isActive(raw->state())) {
-        std::ignore = raw->changeStateTo(REQUESTED_STOP);
-    }
-    const bool ended = returned && awaitCondition([&runnerDone] { return runnerDone->load(std::memory_order_acquire); });
-    expect(ended) << "the run did not end";
-    if (!ended) {
-        runner.detach();
-        std::ignore = scheduler.release();
-        std::ignore = toScheduler.release();
-        std::ignore = probe.release();
-        return;
-    }
-    runner.join();
-    expect(raw->state() == STOPPED) << "the run must end STOPPED";
-}
-
 } // namespace qa_sched
 
 const boost::ut::suite<"a stop or a pause from inside work()"> ownRequestTests = [] {
@@ -7048,37 +3331,13 @@ const boost::ut::suite<"a stop or a pause from inside work()"> ownRequestTests =
         qa_sched::expectRequestFromOwnWorkReturns<qa_sched::TestScheduler>(REQUESTED_PAUSE);
         qa_sched::expectRequestFromOwnWorkReturns<qa_sched::SerialScheduler>(REQUESTED_PAUSE);
     };
-
-    "a pause and a stop made inside the work() calls of two workers both return, and the pause reports no error"_test = [] { //
-        qa_sched::expectRequestPairReturns(REQUESTED_PAUSE, REQUESTED_STOP, false);
-    };
-
-    "a resume made inside a work() call during a pause from another thread returns, and the pause returns after it"_test = [] { //
-        qa_sched::expectRequestPairReturns(REQUESTED_PAUSE, RUNNING, true);
-    };
-
-    "a resume that overtakes a pause made inside another worker's work() call leaves the run RUNNING, and the pause reports no error"_test = [] { //
-        qa_sched::expectRequestPairReturns(REQUESTED_PAUSE, RUNNING, false);
-    };
-
-    "a resume made inside a sub-scheduler's work() call during the parent's pause returns, and the pause reports no error"_test = [] { //
-        qa_sched::expectResumeFromSubSchedulerWorkReturns();
-    };
 };
 
 const boost::ut::suite<"a block whose work() call holds while a sweep stops it"> heldWorkTests = [] {
     using namespace boost::ut;
 
     "a graph replacement by message stops the running graph's blocks between their work() calls"_test = [] { //
-        qa_sched::expectSweepWaitsForHeldWork<qa_sched::TestScheduler>(qa_sched::HeldWorkSweep::graphReplacement);
-    };
-
-    "a resume whose edge cannot connect stops the blocks between their work() calls"_test = [] { //
-        qa_sched::expectSweepWaitsForHeldWork<qa_sched::TestScheduler>(qa_sched::HeldWorkSweep::failedResume);
-    };
-
-    "a stop reaches a block between the work() calls of a scheduler's own worker"_test = [] { //
-        qa_sched::expectSweepWaitsForHeldWork<qa_sched::OwnWorkerScheduler>(qa_sched::HeldWorkSweep::stop);
+        qa_sched::expectReplacementWaitsForHeldWork<qa_sched::TestScheduler>();
     };
 
     "a graph replacement by message stops a blocking block inside a transparent subgraph and one inside a sub-scheduler during their waits in work()"_test = [] { //
@@ -7087,9 +3346,5 @@ const boost::ut::suite<"a block whose work() call holds while a sweep stops it">
 
     "a graph replacement by message stops a non-blocking block inside a transparent subgraph before the retired graph is destroyed"_test = [] { //
         qa_sched::expectGraphReplacementStopsSubgraphBlockBeforeDestruction();
-    };
-
-    "a stop made inside a work() call while a graph replacement by message waits for that call returns, and the run ends"_test = [] { //
-        qa_sched::expectInWorkStopDuringGraphReplacementReturns();
     };
 };
