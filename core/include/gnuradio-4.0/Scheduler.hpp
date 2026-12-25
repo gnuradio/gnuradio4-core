@@ -2989,21 +2989,31 @@ protected:
 
     enum class SubSchedulerStart { workerRunning, failed, stopped, noWorkerInTime };
 
-    // waits at most watchdog_timeout for a sub-scheduler's start to settle. A worker counts itself before its run can end
-    // in ERROR, so ERROR with no worker counted is a failed start. A stop that claims the start leaves no worker and no
-    // ERROR
+    // waits for a sub-scheduler's start to settle. The wait has no time limit while a thread carries out the start.
+    // Before that the start waits for its thread, and after it the workers wait for threads of their pool. Each of these
+    // two waits lasts at most watchdog_timeout. A worker counts itself before its run can end in ERROR, so ERROR with no
+    // worker counted is a failed start. A stop that claims the start leaves no worker and no ERROR. A stop or an error
+    // of this scheduler ends the wait as well: its sweep can wait for a lock that the caller holds, or for another
+    // sub-scheduler
     [[nodiscard]] SubSchedulerStart awaitSubSchedulerStart(const BlockModel& block, SchedulerModel& schedulerModel) const {
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(settings.watchdog_timeout.value);
+        const auto limit    = std::chrono::milliseconds(settings.watchdog_timeout.value);
+        auto       deadline = std::chrono::steady_clock::now() + limit;
         while (true) {
-            const lifecycle::State state = block.state();
+            const bool             isStarting = settings::detail::settingsOf(block).isStarting();
+            const lifecycle::State state      = block.state();
             if (schedulerModel.workerStarted()) {
                 return SubSchedulerStart::workerRunning;
             }
             if (state == lifecycle::State::ERROR) {
                 return SubSchedulerStart::failed;
             }
-            if (lifecycle::isShuttingDown(state)) {
+            if (lifecycle::isShuttingDown(state) || !lifecycle::isActive(this->state())) {
                 return SubSchedulerStart::stopped;
+            }
+            if (isStarting) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                deadline = std::chrono::steady_clock::now() + limit;
+                continue;
             }
             if (std::chrono::steady_clock::now() >= deadline) {
                 return SubSchedulerStart::noWorkerInTime;
