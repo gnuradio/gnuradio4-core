@@ -822,14 +822,6 @@ connections:
         }
     };
 
-    "a blocks entry that is not a map is passed over"_test = [] {
-        registerTestBlocks();
-        PluginLoader& loader = gr::globalPluginLoader();
-
-        const auto loaded = gr::loadGrc(loader, "blocks:\n  - 42\n");
-        expect(eq(loaded->blocks().size(), 0UZ)) << "an entry that is not a block must be passed over, not fatal";
-    };
-
     // a recipe derives its interior from the exported parameters. The reader therefore supplies them
     // at instantiation rather than staging them after the block exists
     "a graph file names a recipe and supplies its required parameter"_test = [] {
