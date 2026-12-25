@@ -44,6 +44,8 @@ inline std::expected<std::vector<recipe::ParameterDeclaration>, gr::Error> readR
                 declaration.defaultValue = value;
             } else if (keyView == "doc" && !valueView.empty()) {
                 declaration.doc.assign(valueView);
+            } else if (keyView != "name" && keyView != "type" && keyView != "doc") {
+                return std::unexpected(gr::Error(std::format("recipe_expression_parse: unknown key '{}' in an exported_parameters entry", recipe::detail::printableEcho(keyView))));
             }
         }
         if (declaration.name.empty() || declaration.type.empty()) {

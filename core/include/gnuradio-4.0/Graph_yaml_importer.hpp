@@ -277,8 +277,29 @@ inline void loadEntrySettings(BlockModel& block, const property_map& grcBlock, c
     return minBufferSize;
 }
 
-/// Loads a graph file's map into `resultGraph`, or the `graph` of one of its `SUBGRAPH` entries.
+/// The keys a graph's map holds, at a file's top level and in the `graph` of a `SUBGRAPH` entry. The loader reads the
+/// lists `blocks`, `connections` and, in a subgraph, `exported_ports`. The other keys describe the file, and the loader
+/// skips them.
+inline constexpr std::array<std::string_view, 6> kGraphKeys{"blocks", "connections", "exported_ports", "definition_metadata", "graph_version", "metadata"};
+inline constexpr std::array<std::string_view, 3> kGraphListKeys{"blocks", "connections", "exported_ports"};
+
+/// Throws for a key `kGraphKeys` lacks and for a list key that holds another type. A list key without a value is empty.
+inline void checkGraphKeys(const property_map& graph) {
+    for (const auto& [key, value] : graph) {
+        const std::string_view name(key);
+        if (!std::ranges::contains(kGraphKeys, name)) {
+            throw gr::exception(std::format("unknown key '{}' in a graph", name));
+        }
+        if (std::ranges::contains(kGraphListKeys, name) && !value.is_monostate() && value.get_if<Tensor<pmt::Value>>() == nullptr) {
+            throw gr::exception(std::format("{} is not a list", name));
+        }
+    }
+}
+
+/// Loads a graph file's map into `resultGraph`, or the `graph` of one of its `SUBGRAPH` entries. The map's keys are
+/// checked before any of its blocks is made.
 inline LoadedBlocks loadGraphFromMap(PluginLoader& loader, gr::Graph& resultGraph, const gr::property_map& yaml, const BlockSettings& overrides = {}, std::source_location location = std::source_location::current()) {
+    checkGraphKeys(yaml);
     LoadedBlocks createdBlocks;
 
     Tensor<pmt::Value> blks;
@@ -293,7 +314,7 @@ inline LoadedBlocks loadGraphFromMap(PluginLoader& loader, gr::Graph& resultGrap
     for (std::size_t position = 0UZ; position < blks.size(); ++position) {
         const auto _grcBlock = checked_access_ptr<const property_map, false>{blks[position].get_if<property_map>()};
         if (_grcBlock == nullptr) {
-            continue;
+            throw gr::exception(std::format("blocks[{}] is not a map", position));
         }
         const auto& grcBlock = *_grcBlock;
 
@@ -376,10 +397,12 @@ inline LoadedBlocks loadGraphFromMap(PluginLoader& loader, gr::Graph& resultGrap
             }
             schedulerId = getOrThrow(getProperty<std::string>(*schedulerPmt, "id"sv));
 
-            if (auto paramsIt = schedulerPmt->find("parameters"); paramsIt != schedulerPmt->end()) {
-                if (const auto params = checked_access_ptr<const property_map, false>{paramsIt->second.get_if<property_map>()}; params != nullptr) {
-                    schedulerParams = *params;
+            if (auto paramsIt = schedulerPmt->find("parameters"); paramsIt != schedulerPmt->end() && !paramsIt->second.is_monostate()) {
+                const auto params = checked_access_ptr<const property_map, false>{paramsIt->second.get_if<property_map>()};
+                if (params == nullptr) {
+                    throw gr::exception(std::format("Unable to create block '{}' of type '{}': scheduler parameters is not a map", blockName, blockType));
                 }
+                schedulerParams = *params;
             }
             // the scheduler's parameters win over the entry's, and the entry keeps its name
             schedulerParams.erase("name");

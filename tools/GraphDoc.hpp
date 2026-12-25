@@ -374,11 +374,13 @@ enum class LevelKind { Root, Subgraph };
 
         KeysRead schedulerRead;
         schedulerRead.add("id");
-        if (const pmt::Value* values = entryOf(*map, "parameters"); values != nullptr) {
-            if (const property_map* entries = mapOf(*values); entries != nullptr) {
-                block.schedulerParameters = sortedEntriesOf(*entries);
-                schedulerRead.add("parameters");
+        if (const pmt::Value* values = entryOf(*map, "parameters"); values != nullptr && !values->is_monostate()) {
+            const property_map* entries = mapOf(*values);
+            if (entries == nullptr) {
+                return std::unexpected(std::format("Unable to create block '{}' of type '{}': scheduler parameters is not a map", block.name, block.type));
             }
+            block.schedulerParameters = sortedEntriesOf(*entries);
+            schedulerRead.add("parameters");
         }
         for (NamedText& left : unreadKeysOf(*map, schedulerRead)) {
             unread.emplace_back(std::format("scheduler.{}", left.name), std::move(left.value));
@@ -409,7 +411,26 @@ enum class LevelKind { Root, Subgraph };
     return block;
 }
 
+/// The refusal of a level that holds a key the importer does not know, or another type where it reads a list.
+[[nodiscard]] inline std::expected<void, std::string> checkLevelKeys(const property_map& map) {
+    constexpr std::array<std::string_view, 6UZ> kKeys{"blocks", "connections", "exported_ports", "definition_metadata", "graph_version", "metadata"};
+    constexpr std::array<std::string_view, 3UZ> kListKeys{"blocks", "connections", "exported_ports"};
+    for (const auto& [key, value] : map) {
+        const std::string_view name(key);
+        if (!std::ranges::contains(kKeys, name)) {
+            return std::unexpected(std::format("unknown key '{}' in a graph", name));
+        }
+        if (std::ranges::contains(kListKeys, name) && !value.is_monostate() && listOf(value) == nullptr) {
+            return std::unexpected(std::format("{} is not a list", name));
+        }
+    }
+    return {};
+}
+
 inline ReadResult readLevel(const property_map& map, LevelKind kind) {
+    if (const std::expected<void, std::string> checked = checkLevelKeys(map); !checked.has_value()) {
+        return std::unexpected(checked.error());
+    }
     Level                  level;
     KeysRead               read;
     std::vector<NamedText> unread; ///< what the level holds below one of its own keys
@@ -420,9 +441,7 @@ inline ReadResult readLevel(const property_map& map, LevelKind kind) {
             for (std::size_t at = 0UZ; at < list->size(); ++at) {
                 const property_map* entry = mapOf((*list)[at]);
                 if (entry == nullptr) {
-                    // the importer passes over an entry that is not a map, so the document carries it as text
-                    unread.emplace_back(std::format("blocks[{}]", at), valueText((*list)[at]));
-                    continue;
+                    return std::unexpected(std::format("blocks[{}] is not a map", at));
                 }
                 std::expected<Block, std::string> block = readBlock(*entry);
                 if (!block.has_value()) {
