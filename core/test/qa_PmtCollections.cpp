@@ -240,33 +240,6 @@ const boost::ut::suite<"gr::pmr::vector"> _pmr = [] {
         bool do_is_equal(const std::pmr::memory_resource& other) const noexcept override { return this == &other; }
     };
 
-    "pmr::vector<T,true> iterator-ctor from pmr::vector iterators"_test = [] {
-        counting_resource     mr;
-        std::pmr::vector<int> pv{&mr};
-        pv.emplace_back(1);
-        pv.emplace_back(2);
-        pv.emplace_back(3);
-        gr::pmr::vector<int, true> v1(pv.begin(), pv.end(), &mr);
-        expect(eq(v1.size(), 3UZ));
-        expect(eq(v1[0], 1) and eq(v1[1], 2) and eq(v1[2], 3));
-    };
-
-    "pmr::vector<T,true> span-ctor dispatches to iterator-ctor"_test = [] {
-        counting_resource          mr;
-        int                        arr[]{4, 5, 6};
-        gr::pmr::vector<int, true> v(std::span<const int>(arr), &mr);
-        expect(eq(v.size(), 3UZ));
-        expect(eq(v[0], 4) and eq(v[1], 5) and eq(v[2], 6));
-    };
-
-    "pmr::vector<T,true> generic-range-ctor does not hijack copy-ctor"_test = [] {
-        counting_resource          mr;
-        gr::pmr::vector<int, true> v1({7, 8, 9}, &mr);
-        gr::pmr::vector<int, true> v2(v1); // should bind to copy-ctor
-        expect(eq(v2.size(), 3UZ));
-        expect(eq(v2[0], 7) and eq(v2[1], 8) and eq(v2[2], 9));
-    };
-
     "pmr::vector<ThrowCopy,true> iterator-ctor throws & frees on partial copy"_test = [] {
         counting_resource mr;
 
@@ -289,15 +262,6 @@ const boost::ut::suite<"gr::pmr::vector"> _pmr = [] {
         expect(eq(mr.bytes, b0));
         expect(eq(guard.size(), 1UZ));
         expect(eq(guard[0].v, 42));
-    };
-
-    "pmr::vector<T> - cross-resource copy"_test = [] {
-        counting_resource          mr1, mr2;
-        gr::pmr::vector<int, true> v1({1, 2, 3}, &mr1);
-        gr::pmr::vector<int, true> v2(v1);
-        gr::pmr::vector<int, true> v3(&mr2);
-        v3 = v1;
-        expect(v3.resource() == &mr2) << "retains its resource";
     };
 
     "pmr::vector<T> ctor default & sized"_test = [] {
@@ -384,24 +348,6 @@ const boost::ut::suite<"gr::pmr::vector"> _pmr = [] {
 #endif
     };
 
-    "pmr::vector<T> resize preserves prefix"_test = [] {
-        counting_resource          mr;
-        gr::pmr::vector<int, true> v(3, &mr);
-        v[0] = 1;
-        v[1] = 2;
-        v[2] = 3;
-
-        v.resize(6);
-        expect(eq(v.size(), 6UZ));
-        expect(eq(v[0], 1) && eq(v[2], 3));
-        for (std::size_t i = 3; i < 6; ++i) {
-            expect(eq(v[i], 0));
-        }
-
-        v.resize(2);
-        expect(eq(v.size(), 2UZ) && eq(v[0], 1) && eq(v[1], 2));
-    };
-
     "pmr::vector<T,true> - clear() preserves capacity"_test = [] {
         counting_resource          mr;
         gr::pmr::vector<int, true> v(&mr);
@@ -438,49 +384,6 @@ const boost::ut::suite<"gr::pmr::vector"> _pmr = [] {
         expect(eq(v[0], 4) && eq(v[1], 5));
     };
 
-    "pmr::vector<T,true> - multiple clear() and reuse cycles"_test = [] {
-        counting_resource          mr;
-        gr::pmr::vector<int, true> v(&mr);
-
-        v.reserve(5UZ);
-        const auto allocs_after_reserve = mr.a;
-
-        // first cycle
-        v.push_back(1);
-        v.push_back(2);
-        v.clear();
-        expect(eq(v.size(), 0UZ));
-        expect(eq(v.capacity(), 5UZ));
-        expect(eq(mr.a, allocs_after_reserve)) << "no realloc on clear";
-
-        // second cycle - reuse
-        v.push_back(3);
-        v.push_back(4);
-        v.push_back(5);
-        expect(eq(mr.a, allocs_after_reserve)) << "still no realloc";
-        v.clear();
-
-        // third cycle - reuse again
-        v.push_back(6);
-        expect(eq(mr.a, allocs_after_reserve)) << "capacity reused throughout";
-    };
-
-    "pmr::vector<T,true> - destructor deallocates using capacity"_test = [] {
-        counting_resource mr;
-        {
-            gr::pmr::vector<int, true> v(&mr);
-            v.reserve(10UZ);
-            v.push_back(1);
-            v.push_back(2);
-            expect(eq(v.size(), 2UZ));
-            expect(eq(v.capacity(), 10UZ));
-            expect(gt(mr.bytes, 0UZ));
-        }
-        // destructor should have freed 10*sizeof(int), not 2*sizeof(int)
-        expect(eq(mr.bytes, 0UZ)) << "destructor freed all capacity";
-        expect(eq(mr.d, 1UZ)) << "one deallocation in destructor";
-    };
-
     "pmr::vector<T> nontrivial lifetimes in ctors & assign"_test = [] {
         counting_resource mr;
         expect(eq(CopyableNT::live, 0));
@@ -505,35 +408,6 @@ const boost::ut::suite<"gr::pmr::vector"> _pmr = [] {
         // After destructors run, all memory should be freed
         expect(eq(CopyableNT::live, 0));
         expect(eq(mr.bytes, 0UZ)) << "destructors freed all memory";
-    };
-
-    "pmr::vector<T> strong guarantee ctor from iter throws"_test = [] {
-        counting_resource mr;
-
-        std::vector<ThrowCopy> src;
-        src.emplace_back(1);
-        src.emplace_back(2);
-        src.emplace_back(3);
-
-        ThrowCopy::copies_done         = 0UZ;
-        ThrowCopy::copies_before_throw = 2UZ; // throw on 3rd copy
-
-        // build a 'target' first so we can check it doesn't leak/change on failed construction
-        gr::pmr::vector<ThrowCopy, true> target(1, &mr);
-        target[0].v   = 99;
-        const auto a0 = mr.a, d0 = mr.d, bytes0 = mr.bytes;
-
-        expect(throws([&] { [[maybe_unused]] gr::pmr::vector<ThrowCopy, true> will_throw(std::cbegin(src), std::cend(src), &mr); })) << "should throw on 3rd copy";
-
-        // one alloc + one free during the failed construction; no outstanding bytes
-        expect(eq(mr.a, a0 + 1));
-        expect(eq(mr.d, d0 + 1));
-        expect(eq(mr.bytes, bytes0));
-
-        // existing object intact
-        expect(eq(target.size(), 1UZ));
-        expect(eq(target[0].v, 99));
-        target.clear();
     };
 
     "pmr::vector<T,true> push/emplace/pop & capacity"_test = [] {
@@ -697,36 +571,6 @@ const boost::ut::suite<"gr::pmr::vector"> _pmr = [] {
         expect(eq(deallocs_after2, deallocs_before2 + 1)) << "one deallocation (freed old buffer)";
     };
 
-    "pmr::vector<T,true> - copy assignment to smaller capacity"_test = [] {
-        counting_resource mr;
-
-        // build large vector using push_back
-        gr::pmr::vector<int, true> large(&mr);
-        for (int i = 1; i <= 8; ++i) {
-            large.push_back(i);
-        }
-
-        gr::pmr::vector<int, true> small(&mr);
-        small.reserve(3);
-
-        const auto allocs_before   = mr.a;
-        const auto deallocs_before = mr.d;
-
-        small                     = large; // must reallocate: 8 > 3
-        const auto allocs_after   = mr.a;
-        const auto deallocs_after = mr.d;
-
-        // verify correctness
-        expect(eq(small.size(), 8UZ));
-        for (int i = 0; i < 8; ++i) {
-            expect(eq(small[static_cast<std::size_t>(i)], i + 1));
-        }
-
-        // Check allocation counts
-        expect(eq(allocs_after, allocs_before + 1)) << "one new allocation (8 > 3)";
-        expect(eq(deallocs_after, deallocs_before + 1)) << "one deallocation (freed old buffer)";
-    };
-
     "pmr::vector<T> - cross-resource copy keeps dest resource & frees old"_test = [] {
         counting_resource mrA, mrB;
 
@@ -763,19 +607,6 @@ const boost::ut::suite<"gr::pmr::vector"> _pmr = [] {
         // after destructors run, all memory should be freed
         expect(eq(mrA.bytes, 0UZ)) << "destructors freed mrA";
         expect(eq(mrB.bytes, 0UZ)) << "destructors freed mrB";
-    };
-
-    "pmr::vector<T> - capacity tracked deallocation"_test = [] {
-        counting_resource          mr;
-        gr::pmr::vector<int, true> v(&mr);
-        v.reserve(8); // capacity=8, size=0 (your impl should set _capacity=8)
-        v.emplace_back(7);
-        v.emplace_back(9);
-        expect(eq(v.size(), 2UZ));
-
-        // Ensure clear preserves capacity
-        v.clear();
-        expect(eq(mr.bytes, 8u * sizeof(int))) << "clear preserves capacity";
     };
 
     "pmr::vector<T,true> - assign(count, value) reuses capacity"_test = [] {

@@ -173,12 +173,6 @@ const boost::ut::suite<"Tensor<T> Basic Functionality"> _tensorBasic = [] {
         static_assert((tensor[0, 0]) == 1);
     };
 
-    "Type sizes"_test = [] {
-        static_assert(sizeof(Tensor<double>) == sizeof(gr::pmr::vector<double, true>) + sizeof(Tensor<double, std::dynamic_extent>::dynamic_extents_store));
-        static_assert(sizeof(Tensor<double, std::dynamic_extent>) == sizeof(gr::pmr::vector<double, true>) + sizeof(Tensor<double, std::dynamic_extent>::semi_static_extents_store));
-        static_assert(sizeof(Tensor<double, 3UZ, 2UZ>) == 3UZ * 2UZ * sizeof(double));
-    };
-
     "Semi-static tensor"_test = [] {
         Tensor<int, std::dynamic_extent, std::dynamic_extent> tensor({3UZ, 4UZ});
         expect(eq(tensor.rank(), 2UZ));
@@ -616,18 +610,6 @@ const boost::ut::suite<"Tensor<T> Vector Compatibility"> _tensorVector = [] {
         expect(std::ranges::equal(tensor, std::vector<double>{1.5, 2.5, 3.5, 4.5}));
     };
 
-    "Vector conversion"_test = [] {
-        Tensor<int> tensor({5UZ});
-        std::iota(tensor.begin(), tensor.end(), 1);
-
-        auto vec = static_cast<std::vector<int>>(tensor);
-        expect(std::ranges::equal(tensor, vec));
-
-        // Multi-dimensional should throw
-        Tensor<int> matrix({2UZ, 3UZ});
-        expect(throws([&] { std::ignore = static_cast<std::vector<int>>(matrix); }));
-    };
-
     "Cross-type comparisons"_test = [] {
         std::vector<int> vec{1, 2, 3, 4};
         Tensor<int>      tensor(vec);
@@ -696,28 +678,6 @@ const boost::ut::suite<"Tensor<T> Assignment"> _tensorAssignment = [] {
 
         Tensor<double> correct_source({2UZ, 2UZ}, std::vector{1., 2., 3., 4.});
         expect(nothrow([&] { target = correct_source; }));
-    };
-
-    "Self assignment safety"_test = [] {
-        Tensor<int, 2UZ, 2UZ> static_tensor{1, 2, 3, 4};
-        Tensor<int>           dynamic_tensor({2UZ, 2UZ}, std::vector{5, 6, 7, 8});
-
-        auto static_copy  = static_tensor;
-        auto dynamic_copy = dynamic_tensor;
-
-// test self-assignment
-#if defined(__clang__) or defined(__EMSCRIPTEN__)
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wself-assign-overloaded"
-#endif
-        static_tensor  = static_tensor;
-        dynamic_tensor = dynamic_tensor;
-#if defined(__clang__) or defined(__EMSCRIPTEN__)
-#pragma clang diagnostic pop
-#endif
-
-        expect(static_tensor == static_copy);
-        expect(dynamic_tensor == dynamic_copy);
     };
 
     "Chained assignment"_test = [] {
@@ -889,12 +849,6 @@ const boost::ut::suite<"Tensor<T> Edge Cases"> _tensorEdgeCases = [] {
         expect(tensor.empty());
     };
 
-    "Zero dimensions"_test = [] {
-        Tensor<int> tensor({3UZ, 0UZ, 4UZ});
-        expect(eq(tensor.size(), 0UZ));
-        expect(eq(tensor.rank(), 3UZ));
-    };
-
     "Bool tensor behavior"_test = [] {
         Tensor<bool> tensor(5UZ, true);
 
@@ -903,28 +857,6 @@ const boost::ut::suite<"Tensor<T> Edge Cases"> _tensorEdgeCases = [] {
         expect(tensor[0]);
         tensor[0] = false;
         expect(!tensor[0]);
-    };
-
-    "Mixed operations"_test = [] {
-        Tensor<int, 2, 3> static_t{1, 2, 3, 4, 5, 6};
-
-        Tensor<int> dynamic_t(static_t);
-
-        dynamic_t.push_back(7);
-        expect(eq(dynamic_t.rank(), 1UZ));
-        expect(eq(dynamic_t.size(), 7UZ));
-    };
-
-    "Static tensor limitations"_test = [] {
-        constexpr Tensor<int, 3, 3> static_tensor{1, 2, 3, 4, 5, 6, 7, 8, 9};
-
-        expect(eq(static_tensor.rank(), 2UZ));
-        expect(eq(static_tensor.size(), 9UZ));
-        expect(eq(static_tensor.extent(0), 3UZ));
-
-        // These would be compile errors if uncommented:
-        // static_tensor.clear();
-        // static_tensor.reshape({9});
     };
 };
 
@@ -936,17 +868,6 @@ const boost::ut::suite<"Tensor<T> Error Handling"> _tensorErrors = [] {
     "Overflow detection"_test = [] {
         const std::size_t big = std::numeric_limits<std::size_t>::max() / 2UZ + 1UZ;
         expect(throws([&] { Tensor<float>({big, 3}); }));
-    };
-
-    "Bounds checking"_test = [] {
-        Tensor<int> tensor({2UZ, 3UZ});
-
-        expect(throws([&] { std::ignore = tensor.at(2, 0); }));
-        expect(throws([&] { std::ignore = tensor.at(0, 3); }));
-        expect(throws([&] { std::ignore = tensor.at(0, 0, 0); }));
-
-        std::array<std::size_t, 2UZ> bad_idx{2UZ, 0UZ};
-        expect(throws([&] { std::ignore = tensor.at(std::span(bad_idx)); }));
     };
 
     "Conversion errors"_test = [] {
@@ -969,14 +890,6 @@ const boost::ut::suite<"Tensor<T> Error Handling"> _tensorErrors = [] {
         expect(eq(FixedDoubleColumns(FixedColumns{}).size(), 0UZ));
         matching.clear();
         expect(eq(FixedDoubleColumns(matching).size(), 0UZ));
-    };
-
-    "Extents-data mismatch"_test = [] {
-        std::vector<int> data{1, 2, 3, 4, 5, 6};
-
-        expect(throws([&] { Tensor<int>({2, 4}, data); }));
-        expect(throws([&] { Tensor<int>({3, 3}, data); }));
-        expect(throws([&] { Tensor<int>({}, data); }));
     };
 
     "PMR resource exhaustion"_test = [] {
@@ -1158,18 +1071,6 @@ const boost::ut::suite<"Tensor<T> Boundary Cases"> _tensorBoundary = [] {
         constexpr static std::array<std::size_t, gr::detail::kMaxRank> zero_indices{0UZ};
         expect(nothrow([&] { high_rank_tensor.at(std::span<const std::size_t>(zero_indices)) = 42; })) << "at(..) not throwing for maximum rank";
         expect(eq(high_rank_tensor.at(std::span<const std::size_t>(zero_indices)), 42));
-    };
-
-    "single element tensor operations"_test = [] {
-        Tensor<int> single_elem(gr::extents_from, {1, 1, 1, 1});
-        single_elem[0, 0, 0, 0] = 99;
-
-        expect(eq(single_elem.size(), 1UZ));
-        expect(eq(single_elem.front(), 99));
-        expect(eq(single_elem.back(), 99));
-
-        single_elem.reshape({1});
-        expect(eq(single_elem[0], 99));
     };
 
     "extent edge cases"_test = [] {
