@@ -1925,6 +1925,20 @@ const boost::ut::suite<"a block asks what changed"> changedTests = [] {
     using namespace qa_changed;
     using Names = std::vector<std::string>;
 
+    "an empty settings call returns without waiting for a later change"_test = [] {
+        ChangeWatcher block;
+        expect(fatal(block.check({}).has_value()));
+        const auto start  = std::chrono::steady_clock::now();
+        const auto result = block.set(gr::property_map{}, std::chrono::seconds(2));
+        expect(std::chrono::steady_clock::now() - start < std::chrono::seconds(1));
+        expect(fatal(result.has_value()));
+        expect(result->empty());
+        expect(eq(block.seen.size(), 1UZ)) << "only setup ran the hook";
+        expect(block.set({{"cutoff", 0.1f}}).has_value());
+        expect(fatal(eq(block.seen.size(), 2UZ)));
+        expect(block.seen.back() == Names{"cutoff"});
+    };
+
     "changed() reads true for every setting at the setup, and afterwards for each setting whose value the batch changed"_test = [] {
         ChangeWatcher block;
         expect(fatal(block.check({}).has_value()));

@@ -1112,6 +1112,11 @@ std::expected<Values, Rejected> SettingsBase::set(const property_map& changes, T
     if (!merged) {
         return std::unexpected(std::move(merged.error()));
     }
+    // An empty call has no batch of its own. Waiting for the next batch
+    // would wait for a later, unrelated change or the caller's timeout.
+    if (merged->sent.empty()) {
+        return Values{};
+    }
     return finish(*merged, calledAt, timeout);
 }
 
