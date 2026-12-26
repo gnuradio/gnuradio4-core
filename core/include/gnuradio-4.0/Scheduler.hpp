@@ -2465,7 +2465,7 @@ protected:
 
         [[maybe_unused]] auto currentProgress    = this->_graph->progress().value();
         [[maybe_unused]] auto currentWake        = _wake->value();
-        [[maybe_unused]] auto currentDraining    = gr::detail::drainingCalls();
+        [[maybe_unused]] auto retriesBefore      = gr::detail::workRetryCount();
         std::size_t           inactiveCycleCount = 0UZ;
         std::size_t           idleIterations     = 0UZ;
         std::size_t           nPassesToMessages  = 0UZ; // the passes before the next message pass
@@ -2477,7 +2477,7 @@ protected:
                 // optionally tracking progress and block if there is none
                 currentProgress = progress->value();
                 currentWake     = _wake->value();
-                currentDraining = gr::detail::drainingCalls();
+                retriesBefore   = gr::detail::workRetryCount();
             }
 
             // A message waiting at msgIn or from the run's blocks restarts the idle back-off. A multi_threaded_blocking
@@ -2582,16 +2582,15 @@ protected:
                 const std::size_t waitFrom      = isMultiThreaded(executionPolicy()) ? currentProgress : progressAfter;
                 inactiveCycleCount              = currentProgress == progressAfter ? inactiveCycleCount + 1UZ : 0UZ;
                 const bool parkDue              = isMultiThreaded(executionPolicy()) ? idleIterations >= kIdleBackoffPasses + settings.pool_park_count : inactiveCycleCount > settings.timeout_inactivity_count;
-                // A draining block that does not wait on its outputs, and an epilogue waiting for room in its outputs,
-                // end after a bound of calls in which nothing they wait on moved. A parked worker would make one such
-                // call per park. The worker therefore does not park after a pass in which it called such a block.
-                const bool calledDrainingBlock = gr::detail::drainingCalls() != currentDraining;
+                // A drain or epilogue counts stalled calls. A deferred settings apply may have consumed its only wake.
+                // In either case the worker needs another pass with the usual idle backoff.
+                const bool retry = gr::detail::workRetryCount() != retriesBefore;
 
                 // parking in a non-RUNNING state would delay the worker's next state read by up to timeout_ms, and a
                 // worker of a stopped run leaves instead. activeState can come from a message pass before a pause. The
                 // worker therefore reads the state again. A pause publishes REQUESTED_PAUSE before its wake. A worker
                 // that still reads RUNNING here read _wake before that wake, and the wake ends its park.
-                if (activeState == RUNNING && parkDue && !calledDrainingBlock && gr::atomic_ref(_run.generation).load_acquire() == generation && this->state() == RUNNING) {
+                if (activeState == RUNNING && parkDue && !retry && gr::atomic_ref(_run.generation).load_acquire() == generation && this->state() == RUNNING) {
                     // allow a scheduler process to wait on progress before retrying (N.B. intended to save CPU/battery power)
                     // work, or a wake since the top of this pass, ends the park. A wake does not count as progress
                     const auto parkEnds = std::chrono::steady_clock::now() + std::chrono::milliseconds(settings.timeout_ms.value);
