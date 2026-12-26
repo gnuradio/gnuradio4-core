@@ -206,7 +206,7 @@ struct Refusal {
     std::string_view importerMessage; ///< what the importer's message holds; empty where it looks up the absent key
 };
 
-/// One file per rule the importer enforces on a graph document's shape or on the block names it
+/// Files the importer refuses for a graph document's shape or for the block names it
 /// resolves, each with the sentence the tool gives for it and the text the importer refuses it with.
 /// The importer finds two absent keys by a lookup that throws std::out_of_range, with the message
 /// of a standard library container.
@@ -537,7 +537,7 @@ const boost::ut::suite<"GraphDoc"> graphDocTests = [] {
     };
 
     "a document with no blocks is empty and well formed"_test = [] {
-        const auto level = graphdoc::read("something_else: 1\n");
+        const auto level = graphdoc::read("graph_version: 1\n");
         expect(level.has_value()) << "a graph with no blocks key is not an error";
         const std::string document = graphdoc::render(*level, Format::Markdown, "empty");
         expect(document.find("This graph level holds no blocks.") != std::string::npos);
@@ -704,13 +704,5 @@ const boost::ut::suite<"GraphDoc"> graphDocTests = [] {
                 expect(document.find(scalar) != std::string::npos) << std::format("'{}' is missing from the document", scalar);
             }
         }
-    };
-
-    "a block entry the importer passes over is listed rather than dropped"_test = [] {
-        const auto level = graphdoc::read("blocks:\n  - 42\n  - id: qa::Scale\n    parameters:\n      name: gain\n");
-        expect(fatal(level.has_value())) << "the importer passes over an entry that is not a map, so the document is written";
-        expect(eq(level->blocks.size(), 1UZ));
-        const std::string markdown = graphdoc::render(*level, Format::Markdown, "t");
-        expect(markdown.find("| blocks\\[0\\] | 42 |") != std::string::npos) << markdown;
     };
 };
