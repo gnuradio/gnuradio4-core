@@ -672,7 +672,7 @@ namespace detail {
 /// (framework settings and the expression constants), unknown type words, mistyped defaults.
 [[nodiscard]] inline std::expected<void, gr::Error> validateDeclarations(std::span<const ParameterDeclaration> declarations) {
     // a parameter may not shadow a word the grammar already spells: the constants, and the one function
-    static constexpr std::array<std::string_view, 9> kReservedNames{"name", "compute_domain", "disconnect_on_done", "enabled", "ui_constraints", "meta_information", "pi", "tau_circle", "clamp"};
+    static constexpr std::array<std::string_view, 8> kReservedNames{"name", "compute_domain", "disconnect_on_done", "enabled", "meta_information", "pi", "tau_circle", "clamp"};
     for (std::size_t index = 0; index < declarations.size(); ++index) {
         const auto& declaration = declarations[index];
         if (!detail::knownTypeWord(declaration.type)) {

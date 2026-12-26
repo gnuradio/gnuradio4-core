@@ -706,6 +706,16 @@ public:
         return result;
     }
 
+    [[nodiscard]] std::optional<RegisteredTypeDescription> describeBlock(std::string_view name) const {
+        if (_registry->contains(name)) {
+            return _registry->describe(name);
+        }
+        if (auto* plugin = pluginForBlockName(name)) {
+            return plugin->describeBlock(name);
+        }
+        return std::nullopt;
+    }
+
     /// Instantiates `name` and keeps the reason a YAML definition refuses. The block is null when no
     /// block, plugin or definition is registered under `name`. An error carries the reason the
     /// definition gave. A block constructor's exception propagates, and a setting refused inside a definition throws
@@ -812,8 +822,9 @@ public:
     BlockRegistry&     registry() { return *_registry; }
     SchedulerRegistry& schedulerRegistry() { return *_schedulerRegistry; }
 
-    auto availableBlocks() const { return _registry->keys(); }
-    auto availableSchedulers() const { return _schedulerRegistry->keys(); }
+    auto                                                   availableBlocks() const { return _registry->keys(); }
+    [[nodiscard]] std::optional<RegisteredTypeDescription> describeBlock(std::string_view name) const { return _registry->describe(name); }
+    auto                                                   availableSchedulers() const { return _schedulerRegistry->keys(); }
 
     /// see the non-WASM PluginLoader::instantiateOrError
     std::expected<std::shared_ptr<gr::BlockModel>, gr::Error> instantiateOrError(std::string_view name, const property_map& params = {}) {

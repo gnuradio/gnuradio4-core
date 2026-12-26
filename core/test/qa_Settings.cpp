@@ -833,7 +833,7 @@ const boost::ut::suite<"settings of a derived scheduler"> derivedSchedulerTests 
         expect(fatal(scheduler.check({}).has_value()));
         expect(eq(scheduler.get<gr::Size_t>("chunk_size").value_or(0U), 4U));
         expect(eq(scheduler.get<gr::Size_t>("timeout_ms").value_or(0U), 100U)) << "a key of the core";
-        const property_map& metadata = gr::settings::detail::declarationTable<ChunkScheduler>().keyMetadata;
+        const property_map& metadata = gr::settings::detail::declarationTable<ChunkScheduler>().metadata;
         expect(metadata.contains("chunk_size::maximum") && metadata.contains("chunk_size::documentation") && metadata.contains("chunk_size::update_policy"));
         expect(metadata.contains("poolName::update_policy")) << "the core's keys keep their declarations";
 

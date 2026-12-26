@@ -258,7 +258,6 @@ void writeKeyMetadata(property_map& metaInformation, std::string_view key, const
     if (declaration.annotated) {
         put("documentation", declaration.documentation);
         put("unit", declaration.unit);
-        put("visible", declaration.visible);
     }
     if (!declaration.choices.empty()) {
         put("enum_values", declaration.choices);
@@ -382,17 +381,8 @@ void finishDeclarationTable(DeclarationTable& table) {
     }
     for (const auto& [name, declaration] : table.keys) {
         if (declaration.source != DeclarationSource::core) {
-            writeKeyMetadata(table.keyMetadata, name, declaration);
+            writeKeyMetadata(table.metadata, name, declaration);
         }
-    }
-}
-
-void writeMetadata(const DeclarationTable& table, std::string_view blockDescription, property_map& metaInformation) {
-    if (!blockDescription.empty()) {
-        metaInformation.insert_or_assign(std::pmr::string("description"), pmt::Value(blockDescription));
-    }
-    for (const auto& [key, value] : table.keyMetadata) {
-        metaInformation.insert_or_assign(key, value);
     }
 }
 
