@@ -7,8 +7,7 @@
 
 namespace gr::trigger {
 
-constexpr inline std::string_view SEPARATOR = "/";
-constexpr inline std::string_view RANGE_OP  = ",";
+constexpr inline std::string_view RANGE_OP = ",";
 
 enum class MatchResult {
     Matching,    ///< tag matches
@@ -76,29 +75,12 @@ namespace detail {
     return str.substr(first, last - first + 1);
 }
 
-inline void parse(const std::string_view& trigger, std::string& triggerName, bool& triggerNameEnds, std::string& triggerCtx, bool& triggerCtxEnds) {
-    if (const size_t first_pos = trigger.find(SEPARATOR); first_pos != std::string::npos) {
-        if (trigger.find(SEPARATOR, first_pos + SEPARATOR.size()) != std::string::npos) {
-            throw gr::exception(std::format("invalid trigger input: multiple '{}' separators found: '{}'", SEPARATOR, trigger));
-        }
-
-        // separator found, split the trigger name and context
-        triggerName = trim(trigger.substr(0, first_pos));
-        triggerCtx  = trim(trigger.substr(first_pos + SEPARATOR.size()));
-        if (triggerNameEnds = triggerName.starts_with('^'); triggerNameEnds) {
-            triggerName = trim(triggerName.substr(1));
-        }
-        if (triggerCtxEnds = triggerCtx.starts_with('^'); triggerCtxEnds) {
-            triggerCtx = trim(triggerCtx.substr(1));
-        }
-    } else { // no separator, the whole string is considered as trigger name
-        triggerName = trim(trigger);
-        if (triggerNameEnds = triggerName.starts_with('^'); triggerNameEnds) {
-            triggerName = trim(triggerName.substr(1));
-        }
-        triggerCtx = "";
+inline void parse(std::string_view trigger, std::string& triggerName, bool& triggerNameEnds) {
+    triggerName = trim(trigger);
+    if (triggerNameEnds = triggerName.starts_with('^'); triggerNameEnds) {
+        triggerName = std::string(trim(std::string_view(triggerName).substr(1)));
     }
-};
+}
 } // namespace detail
 
 namespace BasicTriggerNameCtxMatcher {
@@ -108,13 +90,9 @@ constexpr const char* kFilter                  = "filter";
 constexpr const char* kStartDefined            = "startDefined";
 constexpr const char* kStopDefined             = "stopDefined";
 constexpr const char* kStartTriggerName        = "startTriggerName";
-constexpr const char* kStartCtx                = "startCtx";
 constexpr const char* kStopTriggerName         = "stopTriggerName";
-constexpr const char* kStopCtx                 = "stopCtx";
 constexpr const char* kStartTriggerNameEnds    = "startTriggerNameEnds";
-constexpr const char* kStartCtxEnds            = "startCtxEnds";
 constexpr const char* kStopTriggerNameEnds     = "stopTriggerNameEnds";
-constexpr const char* kStopCtxEnds             = "stopCtxEnds";
 constexpr const char* kTriggerActive           = "triggerActive";
 constexpr const char* kWaitingForStartNonMatch = "waitingForStartNonMatch";
 constexpr const char* kWaitingForStopNonMatch  = "waitingForStopNonMatch";
@@ -154,13 +132,9 @@ inline void verifyFilterState(std::string_view matchCriteria, property_map& stat
     state[key::kStartDefined]         = false;
     state[key::kStopDefined]          = false;
     state[key::kStartTriggerName]     = ""s;
-    state[key::kStartCtx]             = ""s;
     state[key::kStopTriggerName]      = ""s;
-    state[key::kStopCtx]              = ""s;
     state[key::kStartTriggerNameEnds] = false;
-    state[key::kStartCtxEnds]         = false;
     state[key::kStopTriggerNameEnds]  = false;
-    state[key::kStopCtxEnds]          = false;
 
     // reset state
     reset(state);
@@ -188,58 +162,47 @@ inline void verifyFilterState(std::string_view matchCriteria, property_map& stat
     if (!startPart.empty()) {
         const auto _startTriggerName    = state[key::kStartTriggerName].value_or(std::string_view{});
         const auto startTriggerNameEnds = checked_access_ptr<bool, false>{state[key::kStartTriggerNameEnds].get_if<bool>()};
-        const auto _startCtx            = state[key::kStartCtx].value_or(std::string_view{});
-        const auto startCtxEnds         = checked_access_ptr<bool, false>{state[key::kStartCtxEnds].get_if<bool>()};
-        if (_startTriggerName.data() == nullptr || startTriggerNameEnds == nullptr || _startCtx.data() == nullptr || startCtxEnds == nullptr) {
+        if (_startTriggerName.data() == nullptr || startTriggerNameEnds == nullptr) {
             return;
         }
         std::string startTriggerName(_startTriggerName);
-        std::string startCtx(_startCtx);
-        detail::parse(startPart, startTriggerName, *startTriggerNameEnds, startCtx, *startCtxEnds);
+        detail::parse(startPart, startTriggerName, *startTriggerNameEnds);
         state[key::kStartTriggerName] = std::move(startTriggerName);
-        state[key::kStartCtx]         = std::move(startCtx);
         state[key::kStartDefined]     = true;
     } else {
         state[key::kStartTriggerName] = ""s;
-        state[key::kStartCtx]         = ""s;
     }
 
     if (!stopPart.empty()) {
         const auto _stopTriggerName    = state[key::kStopTriggerName].value_or(std::string_view{});
         const auto stopTriggerNameEnds = checked_access_ptr<bool, false>{state[key::kStopTriggerNameEnds].get_if<bool>()};
-        const auto _stopCtx            = state[key::kStopCtx].value_or(std::string_view{});
-        const auto stopCtxEnds         = checked_access_ptr<bool, false>{state[key::kStopCtxEnds].get_if<bool>()};
-        if (_stopTriggerName.data() == nullptr || stopTriggerNameEnds == nullptr || _stopCtx.data() == nullptr || stopCtxEnds == nullptr) {
+        if (_stopTriggerName.data() == nullptr || stopTriggerNameEnds == nullptr) {
             return;
         }
         std::string stopTriggerName(_stopTriggerName);
-        std::string stopCtx(_stopCtx);
-        detail::parse(stopPart, stopTriggerName, *stopTriggerNameEnds, stopCtx, *stopCtxEnds);
+        detail::parse(stopPart, stopTriggerName, *stopTriggerNameEnds);
         state[key::kStopTriggerName] = std::move(stopTriggerName);
-        state[key::kStopCtx]         = std::move(stopCtx);
         state[key::kStopDefined]     = true;
     } else {
         state[key::kStopTriggerName] = ""s;
-        state[key::kStopCtx]         = ""s;
     }
 
     if (isSingleTrigger(state) && /* checked in isSingleTrigger*/ *state[key::kStopDefined].get_if<bool>()) {
         std::swap(state[key::kStartTriggerName], state[key::kStopTriggerName]);
-        std::swap(state[key::kStartCtx], state[key::kStopCtx]);
         state[key::kStopTriggerName] = ""s;
-        state[key::kStopCtx]         = ""s;
     }
 
     const auto startTriggerName = state[key::kStartTriggerName].value_or(std::string_view{});
     const auto stopTriggerName  = state[key::kStopTriggerName].value_or(std::string_view{});
-    const auto startCtx         = state[key::kStartCtx].value_or(std::string_view{});
-    const auto stopCtx          = state[key::kStopCtx].value_or(std::string_view{});
-    assert(startTriggerName.data() && stopTriggerName.data() && startCtx.data() && stopCtx.data());
-    if (startTriggerName == stopTriggerName && startCtx == stopCtx) {
+    assert(startTriggerName.data() && stopTriggerName.data());
+    if (startTriggerName == stopTriggerName) {
         state[key::kStartDefined]    = true;
         state[key::kStopDefined]     = false;
         state[key::kStopTriggerName] = ""s;
-        state[key::kStopCtx]         = ""s;
+    }
+
+    if (isSingleTrigger(state) && (state[key::kStartTriggerNameEnds].value_or(false) || state[key::kStopTriggerNameEnds].value_or(false))) {
+        throw gr::exception(std::format("'^' needs a range of two different triggers: '{}'", matchCriteria));
     }
 
     const auto startDefined      = checked_access_ptr<bool, false>{state[key::kStartDefined].get_if<bool>()};
@@ -259,38 +222,21 @@ inline void verifyFilterState(std::string_view matchCriteria, property_map& stat
     }
     const auto triggerActive    = checked_access_ptr<bool, false>{filterState[key::kTriggerActive].get_if<bool>()};
     const auto startTriggerName = filterState[key::kStartTriggerName].value_or(std::string_view{});
-    const auto startCtx         = filterState[key::kStartCtx].value_or(std::string_view{});
     const auto stopTriggerName  = filterState[key::kStopTriggerName].value_or(std::string_view{});
-    const auto stopCtx          = filterState[key::kStopCtx].value_or(std::string_view{});
-    if (triggerActive == nullptr || startTriggerName.data() == nullptr || startCtx.data() == nullptr || stopTriggerName.data() == nullptr || stopCtx.data() == nullptr) {
+    if (triggerActive == nullptr || startTriggerName.data() == nullptr || stopTriggerName.data() == nullptr) {
         return trigger::MatchResult::Ignore;
     }
-    /// std::println("filter {} -> '{}'/'{}' & '{}'/'{}'\nfilter state: {}", filterDefinition, startTriggerName, startCtx, stopTriggerName, stopCtx, filterState);
 
     std::string triggerName;
-    std::string triggerCtx;
     if (tag.map.contains(tag::TRIGGER_NAME.key()) && tag.map.at(tag::TRIGGER_NAME.key()).holds<std::string>()) {
         const auto str = tag.map.at(tag::TRIGGER_NAME.key()).value_or(std::string_view{});
         if (str.data() != nullptr) {
             triggerName = str;
         }
     }
-    if (tag.map.contains(tag::CONTEXT.key()) && tag.map.at(tag::CONTEXT.key()).holds<std::string>()) {
-        const auto str = tag.map.at(tag::CONTEXT.key()).value_or(std::string_view{});
-        if (str.data()) {
-            triggerCtx = str;
-        }
-    }
 
-    if (isSingleTrigger(filterState)) {
-        bool triggerMatch = startTriggerName.empty() || triggerName == startTriggerName;
-        bool contextMatch = startCtx.empty() || startCtx.contains(triggerCtx);
-        if (triggerMatch && contextMatch) {
-            const auto startTriggerNameEnds            = checked_access_ptr<bool, false>{filterState[key::kStartTriggerNameEnds].get_if<bool>()};
-            const auto startCtxEnds                    = checked_access_ptr<bool, false>{filterState[key::kStartCtxEnds].get_if<bool>()};
-            filterState[key::kWaitingForStartNonMatch] = startTriggerNameEnds != nullptr && startCtxEnds != nullptr && (*startTriggerNameEnds || *startCtxEnds);
-            return MatchResult::Matching;
-        }
+    if (isSingleTrigger(filterState) && (startTriggerName.empty() || triggerName == startTriggerName)) {
+        return MatchResult::Matching;
     }
 
     if (*startDefined && *stopDefined) {
@@ -304,13 +250,10 @@ inline void verifyFilterState(std::string_view matchCriteria, property_map& stat
         };
         if (!*triggerActive || waitingForStartNonMatch()) {
             const bool triggerMatch = startTriggerName.empty() || triggerName == startTriggerName;
-            const bool contextMatch = startCtx.empty() || triggerCtx.contains(startCtx);
-
-            if (triggerMatch && contextMatch) {
+            if (triggerMatch) {
                 filterState[key::kTriggerActive]           = true;
                 const auto startTriggerNameEnds            = checked_access_ptr<bool, false>{filterState[key::kStartTriggerNameEnds].get_if<bool>()};
-                const auto startCtxEnds                    = checked_access_ptr<bool, false>{filterState[key::kStartCtxEnds].get_if<bool>()};
-                filterState[key::kWaitingForStartNonMatch] = startTriggerNameEnds != nullptr && startCtxEnds != nullptr && (*startTriggerNameEnds || *startCtxEnds);
+                filterState[key::kWaitingForStartNonMatch] = startTriggerNameEnds != nullptr && *startTriggerNameEnds;
                 return waitingForStartNonMatch() ? MatchResult::Ignore : MatchResult::Matching;
             } else if (waitingForStartNonMatch()) {
                 filterState[key::kWaitingForStartNonMatch] = false;
@@ -318,16 +261,13 @@ inline void verifyFilterState(std::string_view matchCriteria, property_map& stat
             }
         } else {
             const bool triggerMatch = stopTriggerName.empty() || triggerName == stopTriggerName;
-            const bool contextMatch = stopCtx.empty() || triggerCtx.contains(stopCtx);
-
-            if ((triggerMatch && contextMatch) || waitingForStopNonMatch()) {
+            if (triggerMatch || waitingForStopNonMatch()) {
                 const auto stopTriggerNameEnds            = checked_access_ptr<bool, false>{filterState[key::kStopTriggerNameEnds].get_if<bool>()};
-                const auto stopCtxEnds                    = checked_access_ptr<bool, false>{filterState[key::kStopCtxEnds].get_if<bool>()};
-                filterState[key::kWaitingForStopNonMatch] = stopTriggerNameEnds != nullptr && stopCtxEnds != nullptr && (*stopTriggerNameEnds || *stopCtxEnds);
+                filterState[key::kWaitingForStopNonMatch] = stopTriggerNameEnds != nullptr && *stopTriggerNameEnds;
                 if (!waitingForStopNonMatch()) {
                     reset(filterState);
                     return MatchResult::NotMatching;
-                } else if (!triggerMatch || !contextMatch) {
+                } else if (!triggerMatch) {
                     reset(filterState);
                     return MatchResult::NotMatching;
                 }
@@ -341,6 +281,13 @@ inline void verifyFilterState(std::string_view matchCriteria, property_map& stat
 
 static_assert(Matcher<decltype(&filter)>);
 
+/**
+ * @brief Matches a tag's trigger name against a single trigger `name` or a range `[name, name]`.
+ *
+ * A name in the filter matches a tag with the same trigger name. An empty text matches no tag, and `[]` matches every
+ * tag. In a range, a `^` before a name puts that end at the first later tag without that trigger name. A `^` in a
+ * single trigger, or in a range whose two ends are the same trigger, is an error.
+ */
 struct Filter {
     [[nodiscard]] inline trigger::MatchResult operator()(std::string_view filterDefinition, const Tag& tag, property_map& filterState) const { return filter(filterDefinition, tag, filterState); }
 };
