@@ -1141,7 +1141,6 @@ The constants in `gr::tag::` hold the `gr:` keys.
 | `"gr:trigger_name"`                   | `std::string` | trigger identifier                 |
 | `"gr:trigger_time"`                   | `uint64_t`    | UTC timestamp [ns]                 |
 | `"gr:trigger_offset"`                 | `float`       | sample delay w.r.t. trigger [s]    |
-| `"gr:context"`                        | `std::string` | multiplexing context key           |
 | `"gr:end_of_stream"`                  | `bool`        | end-of-stream marker               |
 | `"gr:reset_default"`                  | `bool`        | reset block to stored defaults     |
 
