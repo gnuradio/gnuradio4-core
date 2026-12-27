@@ -31,9 +31,8 @@
  * way as the first two. Their registrations record a version, or none. Three shared objects that register a block
  * without being plugins differ in the same way, and register as a generated registration unit does.
  */
-// ABI 10's SchedulerModel has no stopAfterDrain slot. Do not let a version
-// rollback silently admit that vtable into a host which invokes drain.
-static_assert(GR_PLUGIN_CURRENT_ABI_VERSION >= 11);
+// ABI 19 lacks the virtual describeBlock entry and the declaration callback in BlockRegistration.
+static_assert(GR_PLUGIN_CURRENT_ABI_VERSION >= 20);
 
 namespace qa_plugin_abi_version {
 

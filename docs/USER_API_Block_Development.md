@@ -261,6 +261,7 @@ fields. An empty collection keeps its name and reports `instantiated: false`.
 Sample bounds describe instantiated ports only.
 
 Plugin ABI 20 requires a coordinated rebuild of hosts, schedulers and block libraries.
+ABI 19 hosts and plugins lack the declaration lookup interface. Rebuild all plugins with the same SDK as the host before switching plugin directories.
 Remove `gr::Drawable` and `gr::Visible` from block definitions. Keep rendering and layout
 in the consumer. Keep type declarations in the block source and application-authored metadata in the instance map.
 Use a clean plugin directory for each SDK. The loader checks the plugin interface and block
