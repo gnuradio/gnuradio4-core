@@ -179,8 +179,8 @@ const boost::ut::suite DoubleMappedAllocatorTests = [] {
         std::iota(vec.begin(), vec.end(), 1);
         for (std::size_t i = 0UZ; i < vec.size(); ++i) {
             expect(eq(vec[i], static_cast<std::int32_t>(i + 1)));
-            // to note: can safely read beyond size for this special vector
-            expect(eq(vec[size + i], vec[i])); // identical to mirrored copy
+            // the mirror lies beyond the vector's size, and operator[] of a debug build aborts there
+            expect(eq(vec.data()[size + i], vec[i])); // identical to mirrored copy
         }
     };
 
@@ -206,7 +206,7 @@ const boost::ut::suite DoubleMappedAllocatorTests = [] {
         for (std::size_t round = 0UZ; round < 8UZ; ++round) {
             std::vector<int32_t, Allocator> vec(size, gr::double_mapped_memory_resource::allocator<int32_t>());
             vec[0] = static_cast<std::int32_t>(round);
-            expect(eq(vec[size], vec[0])) << "the mirror must follow the first half";
+            expect(eq(vec.data()[size], vec[0])) << "the mirror must follow the first half";
         }
 
         expect(eq(countMappings(), nBefore)) << "each buffer must give back both halves of its mapping";
