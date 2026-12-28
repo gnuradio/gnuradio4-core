@@ -428,3 +428,37 @@ if (!result) {
 ```cpp
 std::size_t bytes = memory_usage(value);  // total allocation including PMR heap
 ```
+
+## BinaryPmt — binary serialization
+
+```cpp
+#include <gnuradio-4.0/BinaryPmt.hpp>
+
+std::expected<std::vector<std::byte>, gr::pmt::binary::Error> bytes = gr::pmt::binary::serialize(value);
+if (bytes) {
+    std::expected<gr::pmt::Value, gr::pmt::binary::Error> copy = gr::pmt::binary::deserialize(*bytes);
+}
+```
+
+`deserialize()` is safe for untrusted input: malformed data gives an `Error` with a byte offset and a message.
+Both functions refuse a value nested in more than 64 containers.
+
+Layout, version 1. Every number is little-endian; sizes, counts and extents are `uint64`.
+
+| Part                  | Bytes                                                                              |
+| --------------------- | ---------------------------------------------------------------------------------- |
+| header, once          | `GR4B`, `uint8` version                                                            |
+| each value            | `uint8` `ContainerType`, `uint8` `ValueType`, payload                              |
+| empty value           | no payload                                                                         |
+| number, bool, complex | the number; a bool is one byte, 0 or 1; a complex is its real, then imaginary part |
+| string                | size, characters                                                                   |
+| map                   | count, then each key (as a string payload) and value, sorted by key                |
+| tensor                | `uint8` rank, extents, element count, elements in row-major order                  |
+
+Elements of a numeric tensor are plain numbers, those of a string tensor are string payloads, and those of a
+`Tensor<Value>` are complete values without the header.
+
+`BinaryMessage.hpp` does the same for a `gr::Message`, with `serialize(message)` and `deserializeMessage(bytes)`.
+The message is encoded as a map with the keys `client_request_id`, `cmd` (`uint8`), `endpoint`, `data` or `error`,
+`protocol`, `rbac` and `service_name`. An `error` holds `message` and `time_ns` (`int64`, since the Unix epoch); the
+source location of the error is not sent.
