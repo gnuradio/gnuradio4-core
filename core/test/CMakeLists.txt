@@ -119,106 +119,109 @@ endif()
 
 # Each program under compile_fail/ must fail to compile, with the guard's own diagnostic: a predicate that is true
 # proves nothing about whether the static_assert reads it. The targets are excluded from the default build, and the
-# nested build they drive shares one binary directory, so they may not run concurrently.
+# nested build they drive shares one binary directory, so they may not run concurrently. The guards do not depend on the
+# target platform, and Emscripten's compiler is a Clang, so the native builds cover them.
+if(NOT EMSCRIPTEN)
+  # adds a program from compile_fail/; the arguments after SOURCE_NAME name the cases it compiles
+  function(add_compile_fail_program TARGET_NAME SOURCE_NAME)
+    add_executable(${TARGET_NAME} EXCLUDE_FROM_ALL compile_fail/${SOURCE_NAME}.cpp)
+    target_compile_definitions(${TARGET_NAME} PRIVATE ${ARGN})
+    target_include_directories(${TARGET_NAME} PRIVATE ${CMAKE_BINARY_DIR}/include ${CMAKE_CURRENT_BINARY_DIR})
+    target_link_libraries(${TARGET_NAME} PRIVATE gnuradio-options gnuradio-core)
+  endfunction()
 
-# adds a program from compile_fail/; the arguments after SOURCE_NAME name the cases it compiles
-function(add_compile_fail_program TARGET_NAME SOURCE_NAME)
-  add_executable(${TARGET_NAME} EXCLUDE_FROM_ALL compile_fail/${SOURCE_NAME}.cpp)
-  target_compile_definitions(${TARGET_NAME} PRIVATE ${ARGN})
-  target_include_directories(${TARGET_NAME} PRIVATE ${CMAKE_BINARY_DIR}/include ${CMAKE_CURRENT_BINARY_DIR})
-  target_link_libraries(${TARGET_NAME} PRIVATE gnuradio-options gnuradio-core)
-endfunction()
-
-# adds a test that builds one case and passes when the output holds GUARD_TEXT
-function(
-  add_compile_fail_case
-  TEST_NAME
-  SOURCE_NAME
-  GUARD_TEXT)
-  add_compile_fail_program(${TEST_NAME} ${SOURCE_NAME} ${TEST_NAME})
-  add_test(NAME ${TEST_NAME} COMMAND ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --target ${TEST_NAME} --config
-                                     $<CONFIG>)
-  set_tests_properties(
-    ${TEST_NAME}
-    PROPERTIES PASS_REGULAR_EXPRESSION
-               "${GUARD_TEXT}"
-               RESOURCE_LOCK
-               gr_core_build_tree
-               TIMEOUT
-               300)
-endfunction()
-
-foreach(TEST_NAME cf_KeepsTagOffsets_forwardtags_deduced cf_Resampling_forwardtags_deduced)
-  add_compile_fail_case(${TEST_NAME} ${TEST_NAME}
-                        "calls a forwardTags\\(\\) that hasForwardTagsOverride\\(\\) does not see")
-endforeach()
-
-# the cases of each program, with the text of the guard that refuses each
-set(_COMPILE_FAIL_PROGRAMS
-    cf_DroppedTagKeys
-    cf_Settings
-    cf_PortCountFor
-    cf_Limits)
-set(cf_DroppedTagKeys_CASES
-    "cf_DroppedTagKeys_twice|A block declares at most one DroppedTagKeys list"
-    "cf_DroppedTagKeys_leading_colon|a DroppedTagKeys key is domain:name, with no leading colon and no space")
-set(cf_Settings_CASES
-    "cf_Settings_base_name_const|a block's member takes the name of a setting of its base block, which is reserved"
-    "cf_Settings_direct_setting|a block declares each setting of its own in its struct Settings"
-    "cf_Settings_struct_check_without_member|a check that takes `const Settings& s` needs the block to reflect a member of type `Settings`"
-    "cf_Settings_hook_without_settings|the settings hook takes the block's settings"
-    "cf_Settings_call_name_member|a block's member takes the name of one of the block's settings calls, which are reserved"
-    "cf_Settings_status_setting_name|a member of struct Status takes the name of a setting of the block"
-    "cf_Settings_notification_level_member|notification_level is a scheduler's setting, which no block declares as a member"
-    "cf_Settings_list_leaves_out_member|the GR_MAKE_REFLECTABLE of a block's struct Settings or Status lists each of its members"
-    "cf_Settings_older_hook|the settings hook is `applySettings`, and a member named settingsChanged is no hook"
-    "cf_Settings_mutable_check|the check hook is `std::optional<gr::Refused> checkSettings.const Settings& s. const`")
-set(cf_PortCountFor_CASES
-    "cf_PortCountFor_float|PortCountFor annotates an integer setting"
-    "cf_PortCountFor_no_collection|PortCountFor names a dynamic port collection of the block"
-    "cf_PortCountFor_twice|PortCountFor: two settings size one port collection")
-set(cf_Limits_CASES
-    "cf_Limits_type_cannot_hold|a predicate of Limits names a value the setting's type cannot hold"
-    "cf_Limits_short_form|Limits takes predicates alone: Min, Max, Over, Under and OneOf"
-    "cf_Limits_two_lower_ends|Limits holds one lower end at most: Min or Over"
-    "cf_Limits_two_upper_ends|Limits holds one upper end at most: Max or Under"
-    "cf_Limits_ends_out_of_order|the lower end of Limits lies below its upper end, or at it where Min and Max both include it"
-    "cf_Limits_oneof_repeated|OneOf lists each value once"
-    "cf_Limits_oneof_excluded|each value OneOf lists passes the other predicates of Limits"
-    "cf_Limits_enum_end|Limits on an enumeration takes OneOf alone: Min, Max, Over and Under bound a number"
-    "cf_Limits_enum_other_type|a predicate of Limits names a value the setting's type cannot hold")
-foreach(PROGRAM IN LISTS _COMPILE_FAIL_PROGRAMS)
-  set(CASE_NAMES ${${PROGRAM}_CASES})
-  list(TRANSFORM CASE_NAMES REPLACE "\\|.*" "")
-  set(GUARD_TEXTS ${${PROGRAM}_CASES})
-  list(TRANSFORM GUARD_TEXTS REPLACE "^[^|]*\\|" "")
-  if(MSVC)
-    # MSVC may stop at one case's errors before it reaches the next, so each case is a program of its own
-    foreach(
-      CASE_NAME
-      GUARD_TEXT
-      IN
-      ZIP_LISTS
-      CASE_NAMES
-      GUARD_TEXTS)
-      add_compile_fail_case(${CASE_NAME} ${PROGRAM} "${GUARD_TEXT}")
-    endforeach()
-  else()
-    # one build shows every case; the script needs the text of each guard, and PASS_REGULAR_EXPRESSION passes at any one
-    add_compile_fail_program(${PROGRAM} ${PROGRAM} ${CASE_NAMES})
-    # Clang stops after 20 errors otherwise
-    target_compile_options(${PROGRAM} PRIVATE $<$<CXX_COMPILER_ID:Clang,AppleClang>:-ferror-limit=0>)
-    add_test(NAME ${PROGRAM}
-             COMMAND ${CMAKE_COMMAND} -DBUILD_DIR=${CMAKE_BINARY_DIR} -DTARGET=${PROGRAM} -DCONFIG=$<CONFIG>
-                     "-DGUARD_TEXTS=${GUARD_TEXTS}" -P ${CMAKE_CURRENT_SOURCE_DIR}/compile_fail/CompileFail.cmake)
+  # adds a test that builds one case and passes when the output holds GUARD_TEXT
+  function(
+    add_compile_fail_case
+    TEST_NAME
+    SOURCE_NAME
+    GUARD_TEXT)
+    add_compile_fail_program(${TEST_NAME} ${SOURCE_NAME} ${TEST_NAME})
+    add_test(NAME ${TEST_NAME} COMMAND ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --target ${TEST_NAME} --config
+                                       $<CONFIG>)
     set_tests_properties(
-      ${PROGRAM}
-      PROPERTIES RESOURCE_LOCK
+      ${TEST_NAME}
+      PROPERTIES PASS_REGULAR_EXPRESSION
+                 "${GUARD_TEXT}"
+                 RESOURCE_LOCK
                  gr_core_build_tree
                  TIMEOUT
                  300)
-  endif()
-endforeach()
+  endfunction()
+
+  foreach(TEST_NAME cf_KeepsTagOffsets_forwardtags_deduced cf_Resampling_forwardtags_deduced)
+    add_compile_fail_case(${TEST_NAME} ${TEST_NAME}
+                          "calls a forwardTags\\(\\) that hasForwardTagsOverride\\(\\) does not see")
+  endforeach()
+
+  # the cases of each program, with the text of the guard that refuses each
+  set(_COMPILE_FAIL_PROGRAMS
+      cf_DroppedTagKeys
+      cf_Settings
+      cf_PortCountFor
+      cf_Limits)
+  set(cf_DroppedTagKeys_CASES
+      "cf_DroppedTagKeys_twice|A block declares at most one DroppedTagKeys list"
+      "cf_DroppedTagKeys_leading_colon|a DroppedTagKeys key is domain:name, with no leading colon and no space")
+  set(cf_Settings_CASES
+      "cf_Settings_base_name_const|a block's member takes the name of a setting of its base block, which is reserved"
+      "cf_Settings_direct_setting|a block declares each setting of its own in its struct Settings"
+      "cf_Settings_struct_check_without_member|a check that takes `const Settings& s` needs the block to reflect a member of type `Settings`"
+      "cf_Settings_hook_without_settings|the settings hook takes the block's settings"
+      "cf_Settings_call_name_member|a block's member takes the name of one of the block's settings calls, which are reserved"
+      "cf_Settings_status_setting_name|a member of struct Status takes the name of a setting of the block"
+      "cf_Settings_notification_level_member|notification_level is a scheduler's setting, which no block declares as a member"
+      "cf_Settings_list_leaves_out_member|the GR_MAKE_REFLECTABLE of a block's struct Settings or Status lists each of its members"
+      "cf_Settings_older_hook|the settings hook is `applySettings`, and a member named settingsChanged is no hook"
+      "cf_Settings_mutable_check|the check hook is `std::optional<gr::Refused> checkSettings.const Settings& s. const`")
+  set(cf_PortCountFor_CASES
+      "cf_PortCountFor_float|PortCountFor annotates an integer setting"
+      "cf_PortCountFor_no_collection|PortCountFor names a dynamic port collection of the block"
+      "cf_PortCountFor_twice|PortCountFor: two settings size one port collection")
+  set(cf_Limits_CASES
+      "cf_Limits_type_cannot_hold|a predicate of Limits names a value the setting's type cannot hold"
+      "cf_Limits_short_form|Limits takes predicates alone: Min, Max, Over, Under and OneOf"
+      "cf_Limits_two_lower_ends|Limits holds one lower end at most: Min or Over"
+      "cf_Limits_two_upper_ends|Limits holds one upper end at most: Max or Under"
+      "cf_Limits_ends_out_of_order|the lower end of Limits lies below its upper end, or at it where Min and Max both include it"
+      "cf_Limits_oneof_repeated|OneOf lists each value once"
+      "cf_Limits_oneof_excluded|each value OneOf lists passes the other predicates of Limits"
+      "cf_Limits_enum_end|Limits on an enumeration takes OneOf alone: Min, Max, Over and Under bound a number"
+      "cf_Limits_enum_other_type|a predicate of Limits names a value the setting's type cannot hold")
+  foreach(PROGRAM IN LISTS _COMPILE_FAIL_PROGRAMS)
+    set(CASE_NAMES ${${PROGRAM}_CASES})
+    list(TRANSFORM CASE_NAMES REPLACE "\\|.*" "")
+    set(GUARD_TEXTS ${${PROGRAM}_CASES})
+    list(TRANSFORM GUARD_TEXTS REPLACE "^[^|]*\\|" "")
+    if(MSVC)
+      # MSVC may stop at one case's errors before it reaches the next, so each case is a program of its own
+      foreach(
+        CASE_NAME
+        GUARD_TEXT
+        IN
+        ZIP_LISTS
+        CASE_NAMES
+        GUARD_TEXTS)
+        add_compile_fail_case(${CASE_NAME} ${PROGRAM} "${GUARD_TEXT}")
+      endforeach()
+    else()
+      # one build shows every case; the script needs the text of each guard, and PASS_REGULAR_EXPRESSION passes at any
+      # one
+      add_compile_fail_program(${PROGRAM} ${PROGRAM} ${CASE_NAMES})
+      # Clang stops after 20 errors otherwise
+      target_compile_options(${PROGRAM} PRIVATE $<$<CXX_COMPILER_ID:Clang,AppleClang>:-ferror-limit=0>)
+      add_test(NAME ${PROGRAM}
+               COMMAND ${CMAKE_COMMAND} -DBUILD_DIR=${CMAKE_BINARY_DIR} -DTARGET=${PROGRAM} -DCONFIG=$<CONFIG>
+                       "-DGUARD_TEXTS=${GUARD_TEXTS}" -P ${CMAKE_CURRENT_SOURCE_DIR}/compile_fail/CompileFail.cmake)
+      set_tests_properties(
+        ${PROGRAM}
+        PROPERTIES RESOURCE_LOCK
+                   gr_core_build_tree
+                   TIMEOUT
+                   300)
+    endif()
+  endforeach()
+endif()
 
 if(GR_ENABLE_BLOCK_REGISTRY)
   # The wiring half includes Runtime.hpp alone. The factory half is the only place a block type is named.
