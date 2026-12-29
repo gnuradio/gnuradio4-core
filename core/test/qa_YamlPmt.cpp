@@ -1180,6 +1180,17 @@ notes: |
         testYAML("port: \"in\"\t# a tab before the comment", port);
         expect(!yaml::deserialize("ports: [\"in\"#1, out\n]").has_value());
     };
+
+    "a key given twice in one map is refused with its line and name"_test = [] {
+        for (const auto& [src, line] : {std::pair{"gain: 1\nrate: 2\ngain: 3\n"sv, 3UZ}, std::pair{"rate: 2\nsettings: {gain: 1, 'gain': 3}\n"sv, 2UZ}}) {
+            const auto result = yaml::deserialize(src);
+            expect(!result.has_value()) << src;
+            if (!result) {
+                expect(eq(result.error().line, line)) << src;
+                expect(result.error().message.contains("gain")) << result.error().message;
+            }
+        }
+    };
 };
 
 const boost::ut::suite<"core schema scalar resolution"> _yamlScalarResolution = [] {
