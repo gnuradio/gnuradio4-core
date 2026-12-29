@@ -58,7 +58,7 @@ namespace {
 
 BlockModel* modelOf(const std::shared_ptr<void>& handle) noexcept { return static_cast<BlockModel*>(handle.get()); }
 
-// a refusal that names no key: by a handle itself, or of a run
+// a refusal by a handle itself, which names no key
 [[nodiscard]] settings::Rejected refusal(std::string reason) { return settings::Rejected{settings::Rejection{.key = {}, .reason = std::move(reason)}}; }
 
 // the block a handle's `set` and `check` reach; the scheduler's settings are given to `Runtime::create()` alone
@@ -663,38 +663,35 @@ std::expected<void, RuntimeError> Runtime::runAndWait() {
     return result;
 }
 
-std::expected<settings::Values, settings::Rejected> Runtime::start() {
+std::expected<settings::Values, RuntimeError> Runtime::start() {
+    constexpr std::string_view where = "Runtime::start";
     if (!_impl) {
-        return std::unexpected(refusal("runtime handle is empty"));
+        return std::unexpected(localError("runtime handle is empty", where));
     }
     Impl&            impl = *_impl;
     std::unique_lock lock(impl.runMutex);
     if (impl.runInProgress()) {
-        return std::unexpected(refusal("a run is in progress"));
+        return std::unexpected(localError("a run is in progress", where));
     }
     if (impl.runThread.joinable()) { // the thread of an ended run, which does not take runMutex again
         impl.runThread.join();
     }
     const std::uint64_t run = ++impl.nRunsStarted;
     try {
-        impl.runThread = std::thread([&impl] { impl.endRun(impl.runToEnd("Runtime::start")); });
+        impl.runThread = std::thread([&impl, where] { impl.endRun(impl.runToEnd(where)); });
     } catch (const std::system_error& error) {
-        impl.lastResult = std::unexpected(localError(std::format("the run's thread did not start: {}", error.what()), "Runtime::start"));
+        impl.lastResult = std::unexpected(localError(std::format("the run's thread did not start: {}", error.what()), where));
         ++impl.nRunsReturned;
         ++impl.nRunsEnded;
-        return std::unexpected(refusal(impl.lastResult.error().message));
+        return std::unexpected(impl.lastResult.error());
     }
     // the scheduler's settings run once every block has started and its workers are released
     impl.runEnded.wait(lock, [&impl, run] { return impl.runningRun >= run || impl.nRunsEnded >= run; });
-    // a run that ended on an error after its start returns the values, and result() reports the error. A start that a
-    // block that is not ready refused returns what held each such block. Another run that ended before the release, by a
-    // failed start or by a stop asked during the start (no error), returns one entry naming the scheduler
+    // a run that ended on an error after its start returns the values, and result() reports the error. A run that
+    // ended before the release returns the error of its start. A run that a stop ended during the start has no error, and
+    // the call returns one that says so
     if (impl.runningRun < run) {
-        if (!impl.lastResult.has_value() && !impl.lastResult.error().rejected.empty()) {
-            return std::unexpected(impl.lastResult.error().rejected);
-        }
-        std::string reason = impl.lastResult.has_value() ? std::string("stopped during the start") : impl.lastResult.error().message;
-        return std::unexpected(settings::Rejected{settings::Rejection{.key = std::string(impl.schedulerBlock->uniqueName()), .reason = std::move(reason)}});
+        return std::unexpected(impl.lastResult.has_value() ? localError("stopped during the start", where) : impl.lastResult.error());
     }
     lock.unlock();
     return impl.runValues();
@@ -718,21 +715,21 @@ std::expected<void, RuntimeError> Runtime::pause() {
     return {};
 }
 
-std::expected<settings::Values, settings::Rejected> Runtime::resume() {
+std::expected<settings::Values, RuntimeError> Runtime::resume() {
+    constexpr std::string_view where = "Runtime::resume";
     if (!_impl) {
-        return std::unexpected(refusal("runtime handle is empty"));
+        return std::unexpected(localError("runtime handle is empty", where));
     }
     BlockModel& scheduler = *_impl->schedulerBlock;
-    const auto  refusal   = [&scheduler](std::string reason) { return settings::Rejected{settings::Rejection{.key = std::string(scheduler.uniqueName()), .reason = std::move(reason)}}; };
     if (scheduler.state() != lifecycle::State::PAUSED) {
-        return std::unexpected(refusal(std::format("the scheduler is {}, not paused", gr::meta::enumName(scheduler.state()).value_or("?"))));
+        return std::unexpected(localError(std::format("the scheduler is {}, not paused", gr::meta::enumName(scheduler.state()).value_or("?")), where));
     }
     if (std::expected<void, Error> resumed = scheduler.changeStateTo(lifecycle::State::RUNNING); !resumed) {
-        return std::unexpected(refusal(resumed.error().message));
+        return std::unexpected(toRuntimeError(resumed.error()));
     }
     if (scheduler.state() != lifecycle::State::RUNNING) { // the resume could not connect an edge, or a stop overtook it
         const std::optional<Error> failed = _impl->scheduler->startError();
-        return std::unexpected(refusal(failed ? failed->message : std::format("the scheduler is {} after the resume", gr::meta::enumName(scheduler.state()).value_or("?"))));
+        return std::unexpected(failed ? toRuntimeError(*failed) : localError(std::format("the scheduler is {} after the resume", gr::meta::enumName(scheduler.state()).value_or("?")), where));
     }
     return _impl->runValues();
 }

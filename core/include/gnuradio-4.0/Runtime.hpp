@@ -247,11 +247,10 @@ public:
     /// Runs the graph as `runAndWait()` does, on a thread the Runtime owns. Returns once the scheduler is running or the
     /// run has ended. `result()` reports how the run ended. The values hold, as `<unique name>.<key>`, each change that
     /// waited for the start and failed or is still pending, and each key the start hook failed; a key in force as given
-    /// has no entry. The
-    /// refusal holds one entry for a call made while a run is in progress, the entries of `RuntimeError::rejected` for a
-    /// start that a block that is not ready refused, and otherwise one entry naming the scheduler: "stopped during the
-    /// start" when a stop ended the run before the graph ran, or the error of a start that left the graph not running.
-    [[nodiscard]] std::expected<settings::Values, settings::Rejected> start();
+    /// has no entry. A failed start returns the error `runAndWait()` returns for it. The call also fails, with
+    /// `rejected` empty, while a run is in progress and when a stop ends the run before the graph runs. `result()` is
+    /// success after such a stop.
+    [[nodiscard]] std::expected<settings::Values, RuntimeError> start();
 
     /// Pauses the run in progress and returns once it is paused. A change set while paused waits for `resume()`. The
     /// error says why a graph that is not running does not pause.
@@ -259,9 +258,9 @@ public:
 
     /// Resumes a paused run and returns once the graph runs again and each change held while paused has applied, or
     /// the scheduler's settings timeout has passed. The values hold, as `<unique name>.<key>`, each change held while
-    /// paused that failed or is still pending; a failed change leaves the graph running. The refusal holds one entry naming the
-    /// scheduler, for a graph that is not paused or that the resume leaves not running.
-    [[nodiscard]] std::expected<settings::Values, settings::Rejected> resume();
+    /// paused that failed or is still pending; a failed change leaves the graph running. The error says why
+    /// a graph that is not paused does not resume, or why the resume leaves it not running.
+    [[nodiscard]] std::expected<settings::Values, RuntimeError> resume();
 
     /// Requests the stop of the run in progress, by `start()` or by `runAndWait()` on another thread, and returns once
     /// the run has ended. Without a run in progress it does nothing.

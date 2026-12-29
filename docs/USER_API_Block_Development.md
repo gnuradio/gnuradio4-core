@@ -936,11 +936,11 @@ An entry of a `gr::RuntimeError`'s `rejected` names the block in its key by the 
 `gr::blocks::fft::FFT<float>#3.fft_length`, and a scheduler's own key by the scheduler's unique name;
 an entry that names no key reads the unique name alone. A block inside a subgraph, a definition or a
 nested scheduler reads its own unique name, and so do the values `Runtime::start()` and
-`Runtime::resume()` return. A start that a block that is not ready refuses returns what holds the block
-not ready in the same form, as the refusal of `Runtime::start()` and as the `rejected` of
-`runAndWait()`'s error. A unique name reads `<type>#<number>`, so a host that needs the block and
-the key apart splits at the first dot after the `#`. A refusal at load names a block the failed load
-does not keep; its message names the block by the name the document gives.
+`Runtime::resume()` return. When a block that is not ready refuses a start, the `rejected` of the error of
+`Runtime::start()` or `runAndWait()` holds its entries in the same form. `rejected` is empty for any
+other failed start. A unique name reads `<type>#<number>`, so a host that needs
+the block and the key apart splits at the first dot after the `#`. A refusal at load names a block the
+failed load does not keep; its message names the block by the name the document gives.
 A rule that relates two settings names both, with the setting a host most likely changes attached.
 
 The apply hook runs **before** the next processing call, once per
