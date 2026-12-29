@@ -40,7 +40,7 @@ constexpr const auto& timingSettings(const T& block) {
 }
 
 template<typename T>
-concept HasSampleRate = requires(const T& t) { { timingSettings(t).sample_rate } -> std::convertible_to<float>; };
+concept HasSampleRate = requires(const T& t) { { timingSettings(t).sample_rate } -> std::convertible_to<double>; };
 
 template<typename T>
 concept HasChunkSize = requires(const T& t) { { timingSettings(t).chunk_size } -> std::convertible_to<gr::Size_t>; };
@@ -85,7 +85,7 @@ constexpr const auto& getClockPort(const T& block) {
  *    Suitable for HW drivers with external timing.
  *
  * Requirements for derived class, members of its `struct Settings settings` where it has one:
- * - `sample_rate` member (float, required)
+ * - `sample_rate` member (float or double, required)
  * - `chunk_size` member (gr::Size_t, optional - defaults to sample_rate/10)
  * - `use_internal_thread` member (bool, optional - defaults to true)
  * - clock port named `clk_in` or `clk` of type PortIn<std::uint8_t[, Optional]> (optional)
@@ -160,16 +160,16 @@ private:
     [[nodiscard]] constexpr Derived&       self() noexcept { return *static_cast<Derived*>(this); }
     [[nodiscard]] constexpr const Derived& self() const noexcept { return *static_cast<const Derived*>(this); }
 
-    [[nodiscard]] float getSampleRate() const {
+    [[nodiscard]] double getSampleRate() const {
         static_assert(blocking_sync::detail::HasSampleRate<Derived>, "Derived class must have 'sample_rate' member, in its struct Settings where it has one");
-        return static_cast<float>(blocking_sync::detail::timingSettings(self()).sample_rate);
+        return static_cast<double>(blocking_sync::detail::timingSettings(self()).sample_rate);
     }
 
     [[nodiscard]] gr::Size_t getChunkSize() const {
         if constexpr (blocking_sync::detail::HasChunkSize<Derived>) {
             return static_cast<gr::Size_t>(blocking_sync::detail::timingSettings(self()).chunk_size);
         } else {
-            return static_cast<gr::Size_t>(std::max(1.f, getSampleRate() / 10.f));
+            return static_cast<gr::Size_t>(std::max(1.0, getSampleRate() / 10.0));
         }
     }
 
@@ -188,8 +188,8 @@ private:
     }
 
     [[nodiscard]] std::chrono::microseconds getChunkPeriod() const {
-        const float chunkSize = static_cast<float>(getChunkSize());
-        const auto  periodUs  = static_cast<long>(1e6f * chunkSize / getSampleRate());
+        const double chunkSize = static_cast<double>(getChunkSize());
+        const auto   periodUs  = static_cast<long>(1e6 * chunkSize / getSampleRate());
         return std::chrono::microseconds(periodUs);
     }
 
@@ -201,7 +201,7 @@ private:
         }
         const TimePoint now            = ClockSourceType::now();
         const double    elapsedSeconds = std::chrono::duration<double>(now - _blockingSync_lastUpdateTime).count();
-        const auto      sampleRate     = static_cast<double>(getSampleRate());
+        const double    sampleRate     = getSampleRate();
         const auto      samplesNeeded  = static_cast<std::size_t>(elapsedSeconds * sampleRate);
         const auto      chunkSize      = static_cast<std::size_t>(getChunkSize());
 
@@ -340,7 +340,7 @@ private:
 
             TimePoint nextWakeUp = ClockSourceType::now();
 
-            while (timer->running.load(std::memory_order_acquire) && getSampleRate() > 0.f && lifecycle::isActive(self().state())) {
+            while (timer->running.load(std::memory_order_acquire) && getSampleRate() > 0.0 && lifecycle::isActive(self().state())) {
                 const auto period = getChunkPeriod();
                 nextWakeUp += period;
                 {
