@@ -1186,6 +1186,7 @@ notes: |
         port["port"] = "in"s;
         testYAML("port: \"in\"\t# a tab before the comment", port);
         testYAML("port:\t\"in\"", port);
+        testYAML("\xef\xbb\xbfport: in", port); // the byte order mark some editors write
         gr::property_map ports;
         ports["ports"] = Tensor<pmt::Value>{pmt::Value("in"), pmt::Value("out")};
         testYAML("ports: [in,\t\"out\"]", ports);
