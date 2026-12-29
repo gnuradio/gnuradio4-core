@@ -1181,6 +1181,36 @@ notes: |
         expect(!yaml::deserialize("ports: [\"in\"#1, out\n]").has_value());
     };
 
+    "a multi-line text drops the indentation of its first line and keeps the rest"_test = [] {
+        constexpr std::string_view src = R"yaml(
+script: |
+
+    if ready:
+        start()
+
+    stop()
+  # a comment below the text
+folded: >-
+ one
+ two
+list:
+  - |-
+      first
+        second
+centered: "  title\ntext\n"
+)yaml";
+
+        gr::property_map expected;
+        expected["script"]   = "\nif ready:\n    start()\n\nstop()\n"s;
+        expected["folded"]   = "one two"s;
+        expected["list"]     = Tensor<pmt::Value>{pmt::Value("first\n  second")};
+        expected["centered"] = "  title\ntext\n"s;
+
+        testYAML(src, expected);
+
+        expect(!yaml::deserialize("script: |\n    start()\n  stop: 1\n").has_value()) << "a line between the key and the text belongs to neither";
+    };
+
     "a key given twice in one map is refused with its line and name"_test = [] {
         for (const auto& [src, line] : {std::pair{"gain: 1\nrate: 2\ngain: 3\n"sv, 3UZ}, std::pair{"rate: 2\nsettings: {gain: 1, 'gain': 3}\n"sv, 2UZ}}) {
             const auto result = yaml::deserialize(src);
