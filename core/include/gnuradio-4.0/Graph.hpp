@@ -650,14 +650,16 @@ public:
         return std::ranges::any_of(_edges, [&](const Edge& e) { return e == edge; });
     }
 
-    // appends the edge as given, without the checks that connect() and emplaceEdge() run on an input that an edge takes
+    // appends the edge as given, or returns an error when the graph lists an equal edge. connect() and emplaceEdge() also
+    // check an input that an edge takes
     template<typename T>
     requires std::same_as<std::remove_cvref_t<T>, Edge>
-    [[nodiscard]] std::expected<std::reference_wrapper<Edge>, Error> addEdge(T&& edge, std::source_location location = std::source_location::current()) {
+    [[nodiscard]] std::expected<void, Error> addEdge(T&& edge, std::source_location location = std::source_location::current()) {
         if (containsEdge(edge)) {
             return std::unexpected(Error(std::format("Edge already exists in graph:\n{}", edge), location));
         }
-        return std::ref(_edges.emplace_back(std::forward<T>(edge)));
+        _edges.emplace_back(std::forward<T>(edge));
+        return {};
     }
 
     [[maybe_unused]] bool removeEdge(const Edge& edge) {
