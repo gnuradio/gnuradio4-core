@@ -293,7 +293,7 @@ unprintable_chars: !!str "\0\x01\x02\x03\x04\x05\x00\x06\x07\x08\x09\x0A\x0B\x0C
 value2: !!str "string" #comment
 value: !!str "a string" extra
 )";
-        expect(eq(formatResult(yaml::deserialize(extraCharacters)), "Error in 3:25: Unexpected characters after scalar value"sv));
+        expect(eq(formatResult(yaml::deserialize(extraCharacters)), "Error in 3:25: Unexpected characters after the value"sv));
 
         constexpr std::string_view extraMultiline = R"(
 value: |- extra
@@ -1268,6 +1268,11 @@ last: |
             "a: b: 1\n"sv,                // a map on the line of its key
             "a:\n  - 1\n    - 2\n"sv,     // a list item indented further than the first
             "a:\n  - - 1\n    - 2\n"sv,   // a list on the line of the item that holds it
+            "a: [1, 2] b\n"sv,            // text after a list
+            "{a: 1}\nb: 2\n"sv,           // a key after the map of the document
+            "a: [b: 1]\n"sv,              // a map without braces in a list
+            "a: {b, c: 1}\n"sv,           // a key without a value
+            "a: [1, , 2]\n"sv,            // an empty list element
         };
         for (const std::string_view src : kRefused) {
             expect(!yaml::deserialize(src).has_value()) << src;
