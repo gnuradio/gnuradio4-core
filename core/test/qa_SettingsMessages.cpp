@@ -467,18 +467,18 @@ const suite<"the runtime's runs report their settings"> runTests = [] {
         expect(fatal(runtime.has_value())) << (runtime ? std::string{} : runtime.error().message);
         expect(fatal(runtime->start().has_value()));
 
-        const std::expected<Values, Rejected> notPaused = runtime->resume();
+        const std::expected<Values, gr::RuntimeError> notPaused = runtime->resume();
         expect(fatal(!notPaused.has_value())) << "a running graph resumed";
-        expect(fatal(eq(notPaused.error().size(), 1UZ)));
-        expect(eq(notPaused.error().front().key, runtime->scheduler().uniqueName()));
+        expect(notPaused.error().rejected.empty()) << gr::settings::describeRejected(notPaused.error().rejected);
+        expect(notPaused.error().message.contains("not paused")) << notPaused.error().message;
 
         expect(fatal(runtime->pause().has_value()));
         expect(runtime->state() == gr::Runtime::State::Paused);
         expect(fatal(gain.set(property_map{{"gain", 20.f}, {"code", std::string("D")}}, gr::settings::noWait).has_value()));
-        const std::expected<Values, Rejected> resumed = runtime->resume();
-        expect(fatal(resumed.has_value())) << textOf(resumed);
+        const std::expected<Values, gr::RuntimeError> resumed = runtime->resume();
+        expect(fatal(resumed.has_value())) << (resumed ? std::string{} : resumed.error().message);
         const std::string gainKey = std::format("{}.gain", handle->uniqueName());
-        expect(fatal(resumed->contains(gainKey))) << textOf(resumed);
+        expect(fatal(resumed->contains(gainKey))) << textOf(*resumed);
         expect(resumed->at(gainKey).state == Entry::State::failed);
         expect(resumed->at(gainKey).reason.contains("refuses")) << resumed->at(gainKey).reason;
         const std::string codeKey = std::format("{}.code", handle->uniqueName());

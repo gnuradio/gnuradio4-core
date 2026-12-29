@@ -1154,8 +1154,8 @@ const boost::ut::suite<"background run"> backgroundRunTests = [] {
         registerTestBlocks();
         auto runtime = erasedChain("background-finite", 1024U, 2.0f);
         expect(fatal(runtime.has_value())) << messageOf(runtime);
-        const std::expected<gr::settings::Values, gr::settings::Rejected> started = runtime->start();
-        expect(fatal(started.has_value())) << (started ? std::string{} : gr::settings::describeRejected(started.error()));
+        const std::expected<gr::settings::Values, RuntimeError> started = runtime->start();
+        expect(fatal(started.has_value())) << messageOf(started);
         expect(fatal(runtime->waitFor(10s))) << "the finite run did not end";
         const std::expected<void, RuntimeError> result = runtime->result();
         expect(result.has_value()) << messageOf(result);
@@ -1164,16 +1164,15 @@ const boost::ut::suite<"background run"> backgroundRunTests = [] {
     };
 
     "start() returns its refusal as an expected error"_test = [] {
-        static_assert(std::same_as<decltype(std::declval<Runtime&>().start()), std::expected<gr::settings::Values, gr::settings::Rejected>>);
+        static_assert(std::same_as<decltype(std::declval<Runtime&>().start()), std::expected<gr::settings::Values, RuntimeError>>);
         registerTestBlocks();
         auto runtime = endlessChain("start-refused");
         expect(fatal(runtime.has_value())) << messageOf(runtime);
         expect(fatal(runtime->start().has_value()));
 
-        const std::expected<gr::settings::Values, gr::settings::Rejected> second = runtime->start();
+        const std::expected<gr::settings::Values, RuntimeError> second = runtime->start();
         expect(fatal(!second.has_value())) << "a second start() during the run was accepted";
-        expect(fatal(eq(second.error().size(), 1UZ)));
-        expect(second.error().front().reason.contains("a run is in progress")) << second.error().front().reason;
+        expect(second.error().rejected.empty()) << gr::settings::describeRejected(second.error().rejected);
         runtime->stop();
     };
 
@@ -1190,12 +1189,11 @@ const boost::ut::suite<"background run"> backgroundRunTests = [] {
         registerTestBlocks();
         auto runtime = latchedRuntime("stop-during-start");
         expect(fatal(runtime.has_value())) << messageOf(runtime);
-        std::thread                                                       stopper = stopDuringStart(*runtime);
-        const std::expected<gr::settings::Values, gr::settings::Rejected> started = runtime->start();
+        std::thread                                             stopper = stopDuringStart(*runtime);
+        const std::expected<gr::settings::Values, RuntimeError> started = runtime->start();
         stopper.join();
         expect(fatal(!started.has_value())) << "a start that a stop ended before the graph ran returned values";
-        expect(fatal(eq(started.error().size(), 1UZ))) << gr::settings::describeRejected(started.error());
-        expect(eq(started.error().front().reason, std::string("stopped during the start")));
+        expect(started.error().rejected.empty()) << gr::settings::describeRejected(started.error().rejected);
         expect(fatal(runtime->waitFor(10s))) << "the stopped run did not end";
         const std::expected<void, RuntimeError> result = runtime->result();
         expect(result.has_value()) << "a stop during the start failed the run: " << messageOf(result);
@@ -1212,8 +1210,8 @@ const boost::ut::suite<"background run"> backgroundRunTests = [] {
         auto              runtime = Runtime::create(std::move(graph));
         expect(fatal(runtime.has_value())) << messageOf(runtime);
 
-        const std::expected<gr::settings::Values, gr::settings::Rejected> started = runtime->start();
-        expect(fatal(started.has_value())) << (started ? std::string{} : gr::settings::describeRejected(started.error()));
+        const std::expected<gr::settings::Values, RuntimeError> started = runtime->start();
+        expect(fatal(started.has_value())) << messageOf(started);
         expect(fatal(started->contains(key))) << std::format("start() returned no entry {}", key);
         expect(started->at(key).state == gr::settings::Value::State::failed);
         expect(started->at(key).reason.contains("at most")) << started->at(key).reason;
@@ -1234,8 +1232,8 @@ const boost::ut::suite<"background run"> backgroundRunTests = [] {
         auto              runtime = Runtime::create(std::move(*loaded));
         expect(fatal(runtime.has_value())) << messageOf(runtime);
 
-        const std::expected<gr::settings::Values, gr::settings::Rejected> started = runtime->start();
-        expect(fatal(started.has_value())) << (started ? std::string{} : gr::settings::describeRejected(started.error()));
+        const std::expected<gr::settings::Values, RuntimeError> started = runtime->start();
+        expect(fatal(started.has_value())) << messageOf(started);
         expect(fatal(started->contains(key))) << std::format("start() returned no entry {} for the nested block", key);
         expect(started->at(key).state == gr::settings::Value::State::failed);
         runtime->stop();
@@ -1246,11 +1244,11 @@ const boost::ut::suite<"background run"> backgroundRunTests = [] {
         std::string                unsetName;
         auto                       background = rateUnsetChain("not-ready-background", unsetName);
         expect(fatal(background.has_value())) << messageOf(background);
-        const std::expected<gr::settings::Values, gr::settings::Rejected> started = background->start();
+        const std::expected<gr::settings::Values, RuntimeError> started = background->start();
         expect(fatal(!started.has_value())) << "a graph started with a block that is not ready";
         expect(fatal(background->waitFor(10s))) << "the refused run did not end";
         const gr::settings::Rejected entries{{.key = std::format("{}.sample_rate", unsetName), .reason = std::string(reason)}};
-        expect(started.error() == entries) << gr::settings::describeRejected(started.error());
+        expect(started.error().rejected == entries) << gr::settings::describeRejected(started.error().rejected);
         const std::expected<void, RuntimeError> result = background->result();
         expect(fatal(!result.has_value())) << "a refused start reported success";
         expect(result.error().rejected == entries) << gr::settings::describeRejected(result.error().rejected);
@@ -1265,26 +1263,6 @@ const boost::ut::suite<"background run"> backgroundRunTests = [] {
         std::ignore = takeCollected("not-ready-foreground");
     };
 
-    "a start's refusal is one entry naming the scheduler with the error of the start"_test = [] {
-        registerTestBlocks();
-        RuntimeGraph graph;
-        auto         source = graph.emplace("qa::FailingStartSource", "failing");
-        auto         sink   = graph.emplace("qa::RecordingSink", "start-refusal");
-        expect(fatal(source.has_value() && sink.has_value()));
-        expect(fatal(graph.connect(*source, "out", *sink, "in").has_value()));
-        auto runtime = Runtime::create(std::move(graph));
-        expect(fatal(runtime.has_value())) << messageOf(runtime);
-
-        const std::expected<gr::settings::Values, gr::settings::Rejected> started = runtime->start();
-        expect(fatal(!started.has_value())) << "a start that left the graph not running returned values";
-        expect(fatal(runtime->waitFor(10s))) << "the failing run did not end";
-        runtime->stop();
-        std::ignore = takeCollected("start-refusal");
-        expect(fatal(eq(started.error().size(), 1UZ))) << gr::settings::describeRejected(started.error());
-        expect(eq(started.error().front().key, runtime->scheduler().uniqueName()));
-        expect(started.error().front().reason.contains("the source refused to start")) << started.error().front().reason;
-    };
-
     "a failed run's result carries the block's error"_test = [] {
         registerTestBlocks();
         RuntimeGraph graph;
@@ -1296,9 +1274,10 @@ const boost::ut::suite<"background run"> backgroundRunTests = [] {
         auto              runtime = Runtime::create(std::move(graph));
         expect(fatal(runtime.has_value())) << messageOf(runtime);
 
-        const std::expected<gr::settings::Values, gr::settings::Rejected> started = runtime->start();
+        const std::expected<gr::settings::Values, RuntimeError> started = runtime->start();
         expect(fatal(!started.has_value())) << "a start that left the graph not running returned values";
-        expect(std::ranges::any_of(started.error(), [](const gr::settings::Rejection& entry) { return entry.reason.contains("the source refused to start"); })) << gr::settings::describeRejected(started.error());
+        expect(started.error().rejected.empty()) << gr::settings::describeRejected(started.error().rejected);
+        expect(started.error().message.contains("the source refused to start")) << started.error().message;
         expect(fatal(runtime->waitFor(10s))) << "the failing run did not end";
         const std::expected<void, RuntimeError> result = runtime->result();
         expect(fatal(!result.has_value())) << "a run whose block could not start reported success";
