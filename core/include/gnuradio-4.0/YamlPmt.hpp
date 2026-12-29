@@ -680,11 +680,23 @@ inline std::pair<std::size_t, std::size_t> findString(std::string_view sv, std::
     return {std::string_view::npos, std::string_view::npos}; // Unterminated quote
 }
 
+// a ':' separates a key from its value when a space or the end of the text follows it
+inline std::size_t findKeySeparator(std::string_view sv) {
+    std::size_t pos = sv.find(':');
+    while (pos != std::string_view::npos && pos + 1UZ < sv.size() && !std::isspace(static_cast<unsigned char>(sv[pos + 1UZ]))) {
+        pos = sv.find(':', pos + 1UZ);
+    }
+    return pos;
+}
+
 template<typename Fnc>
 std::expected<pmt::Value, ParseError> parseNextString(ParseContext& ctx, std::string_view extraDelimiters, Fnc fnc) {
     auto [offset, length] = findString(ctx.remainingLine(), extraDelimiters);
     if (offset == std::string_view::npos) {
         return std::unexpected(ctx.makeError("Unterminated quote"));
+    }
+    if (offset == 0UZ && !extraDelimiters.empty() && findKeySeparator(ctx.remainingLine().substr(0UZ, length)) != std::string_view::npos) {
+        return std::unexpected(ctx.makeError("Parser limitation: A map in a flow list or map needs braces, and a text with ': ' needs quotes"));
     }
     ctx.consume(offset);
     const auto fncResult = fnc(offset, ctx.remainingLine().substr(0, length));
@@ -742,6 +754,16 @@ inline std::expected<pmt::Value, ParseError> parsePlainScalar(ParseContext& ctx,
         // Anything else: string
         return parseAs<std::string>(sv).transform(value_construct);
     });
+}
+
+// moves to the next line; only a comment may follow a value
+inline std::expected<void, ParseError> finishLine(ParseContext& ctx) {
+    ctx.consumeSpaces(" \t");
+    if (!ctx.atEndOfLine() && !isCommentStart(ctx.currentLine(), ctx.columnIdx)) {
+        return std::unexpected(ctx.makeError("Unexpected characters after the value"));
+    }
+    ctx.skipToNextLine();
+    return {};
 }
 
 inline std::expected<pmt::Value, ParseError> parseScalar(ParseContext& ctx, std::string_view typeTag, int currentIndentLevel) {
@@ -835,12 +857,9 @@ inline std::expected<pmt::Value, ParseError> parseScalar(ParseContext& ctx, std:
         return std::unexpected(result.error());
     }
 
-    ctx.consumeSpaces(" \t");
-    if (!ctx.atEndOfLine() && !isCommentStart(ctx.currentLine(), ctx.columnIdx)) {
-        return std::unexpected(ctx.makeError("Unexpected characters after scalar value"));
+    if (const auto endOfLine = finishLine(ctx); !endOfLine) {
+        return std::unexpected(endOfLine.error());
     }
-
-    ctx.skipToNextLine();
 
     return result;
 }
@@ -873,21 +892,8 @@ inline std::expected<std::string, ParseError> parseKey(ParseContext& ctx, std::s
     }
 
     // not quoted
-    std::size_t colonPos = [](auto sv) {
-        for (std::size_t pos = 0UZ; pos < sv.size(); ++pos) {
-            pos = sv.find(':', pos);
-            if (pos == std::string_view::npos) {
-                return pos;
-            }
-            if (pos == sv.size() - 1 || std::isspace(static_cast<unsigned char>(sv[pos + 1]))) {
-                return pos;
-            }
-        }
-        return std::string_view::npos;
-    }(ctx.remainingLine());
-
-    std::size_t commentPos = findComment(ctx.remainingLine());
-    if (colonPos == std::string_view::npos || (commentPos != std::string_view::npos && commentPos < colonPos)) {
+    const std::size_t colonPos = findKeySeparator(ctx.remainingLine().substr(0UZ, length));
+    if (colonPos == std::string_view::npos) {
         return std::unexpected(ctx.makeError("Could not find key/value separator ':'"));
     }
     std::string key(ctx.remainingLine().substr(0, colonPos));
@@ -993,6 +999,9 @@ std::expected<pmt::Value, ParseError> parseFlow(ParseContext& ctx, std::string_v
         };
 
         if constexpr (Type == FlowType::List) {
+            if (ctx.startsWith(',')) {
+                return makeError("Expected a list element");
+            }
             std::expected<pmt::Value, ParseError> value = parseElementValue();
             if (!value.has_value()) {
                 return ReturnType{std::unexpected(value.error())};
@@ -1000,7 +1009,7 @@ std::expected<pmt::Value, ParseError> parseFlow(ParseContext& ctx, std::string_v
             result.emplace_back(value.value());
         } else {
             const std::size_t                      keyPos = ctx.columnIdx;
-            std::expected<std::string, ParseError> key    = parseKey(ctx, ",");
+            std::expected<std::string, ParseError> key    = parseKey(ctx, ",}");
             if (!key.has_value()) {
                 return ReturnType{std::unexpected(key.error())};
             }
@@ -1047,10 +1056,11 @@ inline std::expected<pmt::Value::Map, ParseError> parseMap(ParseContext& ctx, in
     ctx.consumeWhitespaceAndComments();
     if (ctx.consumeIfStartsWith("{")) {
         auto result = parseFlow<FlowType::Map>(ctx, "", parentIndentLevel);
-        ctx.skipToNextLine();
-
         if (!result) {
             return std::unexpected(result.error());
+        }
+        if (const auto endOfLine = finishLine(ctx); !endOfLine) {
+            return std::unexpected(endOfLine.error());
         }
 
         auto ptr = result->get_if<pmt::Value::Map>();
@@ -1154,7 +1164,12 @@ inline std::expected<pmt::Value, ParseError> parseList(ParseContext& ctx, std::s
     ctx.consumeWhitespaceAndComments();
     if (ctx.consumeIfStartsWith("[")) {
         auto l = parseFlow<FlowType::List>(ctx, typeTag, parentIndentLevel);
-        ctx.skipToNextLine();
+        if (!l) {
+            return l;
+        }
+        if (const auto endOfLine = finishLine(ctx); !endOfLine) {
+            return std::unexpected(endOfLine.error());
+        }
         return l;
     }
 
@@ -1275,7 +1290,12 @@ inline std::expected<pmt::Value::Map, ParseError> deserialize(std::string_view y
     detail::ParseContext ctx{.lines = lines, .lastLineHasLineBreak = yaml_str.ends_with('\n')};
     ctx.consumeWhitespaceAndComments();
     ctx.consumeIfStartsWith("---");
-    return detail::parseMap(ctx, -1);
+    auto map = detail::parseMap(ctx, -1);
+    ctx.consumeWhitespaceAndComments();
+    if (map && !ctx.atEndOfDocument()) {
+        return std::unexpected(ctx.makeError("Unexpected characters after the map of the document"));
+    }
+    return map;
 }
 
 namespace detail {
