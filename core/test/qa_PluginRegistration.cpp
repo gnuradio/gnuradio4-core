@@ -129,8 +129,9 @@ void expectQueuedSamplesAndTagsPassReplacement(gr::Graph& flow, QueueSource<floa
     expect(fatal(eq(sink.in.streamReader().available(), kAtOutput))) << "the stage did not pass the first samples to its output";
     publishCounting(source.out, kAtOutput, kAtInput, kInputTags);
 
-    auto [replaced, replacement] = flow.replaceBlock(stage->uniqueName(), replacementType, {});
-    expect(fatal(replacement != nullptr));
+    auto exchanged = flow.replaceBlock(stage->uniqueName(), replacementType, {});
+    expect(fatal(exchanged.has_value())) << "the stage was not replaced";
+    auto& [replaced, replacement]          = *exchanged;
     const gr::BlockModel& replacedModel    = *replaced;
     const gr::BlockModel& replacementModel = *replacement;
     const std::type_info& replacedInfo     = typeid(replacedModel);
@@ -173,13 +174,9 @@ void expectSharedObjectStageRefused(std::string_view stageType) {
     expect(fatal(flow.connect<"out", "in">(stage, sink).has_value()));
     expect(fatal(flow.connectPendingEdges())) << "the graph did not connect";
 
-    std::string refusal;
-    try {
-        std::ignore = flow.replaceBlock(stage.unique_name, stageType, {});
-    } catch (const gr::exception& e) {
-        refusal = e.what();
-    }
-    expect(refusal.contains("cannot take the buffers of port")) << "the replacement was not refused at a port, got: " << refusal;
+    const auto refused = flow.replaceBlock(stage.unique_name, stageType, {});
+    expect(fatal(!refused.has_value())) << "the replacement was accepted";
+    expect(refused.error().message.contains("cannot take the buffers of port")) << "the replacement was not refused at a port, got: " << refused.error().message;
     expect(flow.blocks()[1UZ]->uniqueName() == stage.unique_name) << "the refused replacement changed the graph";
 }
 

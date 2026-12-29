@@ -3761,17 +3761,23 @@ protected:
             }
         }
 
-        const std::shared_ptr<BlockModel>& newBlock = [&]() -> const std::shared_ptr<BlockModel>& {
+        const std::expected<std::shared_ptr<BlockModel>, Error> newBlock = [&]() -> std::expected<std::shared_ptr<BlockModel>, Error> {
             WorkQuiescenceGuard quiescence(this); // _blocks is traversed by every worker and by forEachBlock
-            return checkedBlock ? targetGraph->addBlock(std::move(checkedBlock)) : targetGraph->emplaceBlock(blockType, blockProperties);
+            if (checkedBlock) {
+                return targetGraph->addBlock(std::move(checkedBlock));
+            }
+            return targetGraph->emplaceBlock(blockType, blockProperties);
         }();
+        if (!newBlock) {
+            return std::unexpected(newBlock.error());
+        }
 
-        auto adopted = adoptBlock(newBlock);
+        auto adopted = adoptBlock(*newBlock);
         if (!adopted) {
             return std::unexpected(adopted.error());
         }
 
-        auto replyData            = serializeBlock(gr::globalPluginLoader(), newBlock, BlockSerializationFlags::All);
+        auto replyData            = serializeBlock(gr::globalPluginLoader(), *newBlock, BlockSerializationFlags::All);
         replyData["_targetGraph"] = targetGraph->unique_name.value();
         addJobList(replyData, *adopted);
         return replyData;
@@ -4326,9 +4332,11 @@ protected:
             std::shared_ptr<BlockModel>        oldBlock;
             {
                 std::lock_guard childLock(_childLifecycleMutex);
-                auto [replaced, replacement] = targetGraph->replaceBlock(uniqueName, type, properties);
-                oldBlock                     = std::move(replaced);
-                newBlock                     = std::move(replacement);
+                auto            replaced = targetGraph->replaceBlock(uniqueName, type, properties);
+                if (!replaced) {
+                    return std::unexpected(std::move(replaced.error()));
+                }
+                std::tie(oldBlock, newBlock) = std::move(*replaced);
                 adopted                      = adoptBlock(newBlock, runGeneration() == generation ? heldBy : std::nullopt);
                 if (adopted) {
                     restarts = restartStoppedEndpoints(stopped, generation, newBlock);

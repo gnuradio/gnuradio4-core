@@ -615,11 +615,11 @@ public:
         }
     }
 
-    // addBlock() and emplaceBlock() initialize a block before it joins the graph: init() throws for a setting the
-    // block does not declare or a value it refuses, and the graph then holds the blocks it held before the call. A
+    // addBlock() and emplaceBlock<TBlock>() initialize a block before it joins the graph: init() throws for a setting
+    // the block does not declare or a value it refuses, and the graph then holds the blocks it held before the call. A
     // block initialized here holds its changes while the graph is stopped; a scheduler refuses to start a graph that
     // holds a block added without init()
-    std::shared_ptr<BlockModel> const& addBlock(std::shared_ptr<BlockModel> block, bool initBlock = true) {
+    std::shared_ptr<BlockModel> addBlock(std::shared_ptr<BlockModel> block, bool initBlock = true) {
         if (initBlock) {
             block->init(_progress, this->compute_domain);
         }
@@ -640,7 +640,11 @@ public:
         return *rawBlockRef;
     }
 
-    [[maybe_unused]] std::shared_ptr<BlockModel> const& emplaceBlock(std::string_view type, property_map initialSettings);
+    // Builds a block of the named type and adds it. An unknown type, a recipe that cannot be built and a setting the
+    // block refuses each return an error, and the graph then holds the blocks it held before the call. An exception
+    // from the constructor of a registered block or scheduler passes, except settings::RefusedSettings, and so does
+    // std::bad_alloc. While a recipe is built, every standard exception returns as an error
+    [[nodiscard]] std::expected<std::shared_ptr<BlockModel>, Error> emplaceBlock(std::string_view type, property_map initialSettings);
 
     bool containsEdge(const Edge& edge) const {
         return std::ranges::any_of(_edges, [&](const Edge& e) { return e == edge; });
@@ -700,8 +704,9 @@ public:
     // The new block's ports take over the edges and the buffers of the named block's ports: the samples and tags queued
     // there stay queued, and every reader keeps its position. The new block needs a port of the same definition, type
     // and domain for each port that an edge names, and no span may be outstanding on those ports. A refused replacement
-    // throws and leaves the graph as it was. A block whose port the graph exports cannot be replaced.
-    std::pair<std::shared_ptr<BlockModel>, std::shared_ptr<BlockModel>> replaceBlock(std::string_view uniqueName, std::string_view type, const property_map& properties);
+    // returns an error and leaves the graph as it was. A block whose port the graph exports cannot be replaced. The
+    // exceptions that pass are those of emplaceBlock().
+    [[nodiscard]] std::expected<std::pair<std::shared_ptr<BlockModel>, std::shared_ptr<BlockModel>>, Error> replaceBlock(std::string_view uniqueName, std::string_view type, const property_map& properties);
 
     // returns the edges the new one displaced from its stream input. An edge into a message input that an edge already
     // takes is refused before the ports are connected, and the error names both edges. After the connection, the

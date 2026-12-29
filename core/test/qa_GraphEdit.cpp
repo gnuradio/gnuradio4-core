@@ -505,16 +505,6 @@ template<typename TPredicate>
     return names;
 }
 
-// the message of the gr::exception that emplace throws, empty when it returns
-[[nodiscard]] std::string refusal(auto emplace) {
-    try {
-        emplace();
-    } catch (const gr::exception& e) {
-        return e.message;
-    }
-    return {};
-}
-
 struct CountingResource : std::pmr::memory_resource {
     std::size_t nAllocations = 0UZ;
 
@@ -696,17 +686,17 @@ const boost::ut::suite<"graph editing"> graphEditTests = [] {
         const std::string canaryType{gr::meta::type_name<qa_edit::LoaderCanary>()};
         expect(gr::globalPluginLoader().instantiate(canaryType) == nullptr) << "the canary resolves globally, so this test cannot discriminate the loaders";
 
-        gr::Graph                              flow(localLoader);
-        const std::shared_ptr<gr::BlockModel>& wrapped = flow.emplaceBlock("gr::Graph", {{"name", std::string("inner")}});
-        expect(fatal(wrapped != nullptr));
-        expect(eq(std::string{wrapped->name()}, std::string{"inner"})) << "the emplaced subgraph dropped its settings";
+        gr::Graph  flow(localLoader);
+        const auto wrapped = flow.emplaceBlock("gr::Graph", {{"name", std::string("inner")}});
+        expect(fatal(wrapped.has_value()));
+        expect(eq(std::string{(*wrapped)->name()}, std::string{"inner"})) << "the emplaced subgraph dropped its settings";
 
-        gr::Graph* inner = wrapped->graph();
+        gr::Graph* inner = (*wrapped)->graph();
         expect(fatal(inner != nullptr));
-        expect(nothrow([&] { std::ignore = inner->emplaceBlock(canaryType, {}); })) << "a type the parent's loader resolves must resolve inside the subgraph";
+        expect(inner->emplaceBlock(canaryType, {}).has_value()) << "a type the parent's loader resolves must resolve inside the subgraph";
 
         auto& toReplace = flow.emplaceBlock<qa_edit::Source>();
-        expect(nothrow([&] { std::ignore = flow.replaceBlock(toReplace.unique_name, canaryType, {}); })) << "replaceBlock must consult the graph's own loader";
+        expect(flow.replaceBlock(toReplace.unique_name, canaryType, {}).has_value()) << "replaceBlock must consult the graph's own loader";
     };
 
     "a block emplaced by name with a setting it does not declare stays out of the graph"_test = [] {
@@ -718,14 +708,16 @@ const boost::ut::suite<"graph editing"> graphEditTests = [] {
         const std::size_t nBlocksBefore = flow.blocks().size();
         const std::string namesBefore   = qa_edit::blockNames(flow);
 
-        const std::string refused = qa_edit::refusal([&] { std::ignore = flow.emplaceBlock(tunableType, {{"gian", 2.0f}}); });
-        expect(refused.contains("gian")) << "the refusal must reach the caller as thrown, got: " << refused;
-        expect(eq(flow.blocks().size(), nBlocksBefore)) << "the block stayed in the graph after throwing: " << refused;
-        expect(eq(qa_edit::blockNames(flow), namesBefore)) << "the graph holds other blocks after throwing: " << refused;
+        const auto refused = flow.emplaceBlock(tunableType, {{"gian", 2.0f}});
+        expect(fatal(!refused.has_value())) << "a setting the block does not declare was accepted";
+        expect(refused.error().message.contains("gian")) << "the error must name the setting, got: " << refused.error().message;
+        expect(eq(flow.blocks().size(), nBlocksBefore)) << "the refused block stayed in the graph";
+        expect(eq(qa_edit::blockNames(flow), namesBefore)) << "the graph holds other blocks after the refusal";
 
-        const std::shared_ptr<gr::BlockModel>& accepted = flow.emplaceBlock(tunableType, {{"gain", 2.0f}});
+        const auto accepted = flow.emplaceBlock(tunableType, {{"gain", 2.0f}});
+        expect(fatal(accepted.has_value())) << "a block with settings it declares was refused";
         expect(eq(flow.blocks().size(), nBlocksBefore + 1UZ)) << "a block with settings it declares must join the graph";
-        const std::expected<float, gr::settings::Rejected> gain = accepted->get<float>("gain");
+        const std::expected<float, gr::settings::Rejected> gain = (*accepted)->get<float>("gain");
         expect(fatal(gain.has_value())) << "the accepted block reports no gain setting";
         expect(eq(gain.value_or(0.0f), 2.0f)) << "the accepted block must apply its settings";
     };
@@ -747,7 +739,7 @@ const boost::ut::suite<"graph editing"> graphEditTests = [] {
         }
 
         const auto held = stage.in.streamReader().get<gr::SpanReleasePolicy::ProcessNone>(kQueued);
-        expect(throws([&] { std::ignore = flow.replaceBlock(stage.unique_name, gr::meta::type_name<qa_edit::Tunable>(), {}); })) << "the block was replaced under its held span";
+        expect(!flow.replaceBlock(stage.unique_name, gr::meta::type_name<qa_edit::Tunable>(), {}).has_value()) << "the block was replaced under its held span";
         expect(eq(flow.edges()[0UZ].destinationBlock()->uniqueName(), std::string_view(stage.unique_name))) << "a refused replacement repointed the edge";
         expect(eq(stage.in.streamReader().available(), kQueued)) << "a refused replacement moved the queued samples";
     };
@@ -1096,8 +1088,7 @@ const boost::ut::suite<"graph editing"> graphEditTests = [] {
         auto& hostSink   = flow.emplaceBlock<qa_edit::Sink>();
         expect(flow.connect<"out", "in">(hostSource, hostSink).has_value());
         expect(fatal(flow.connectPendingEdges())) << "the host edge did not connect";
-        const std::string refused = qa_edit::refusal([&] { std::ignore = flow.replaceBlock(hostSink.unique_name, gr::meta::type_name<qa_edit::DeviceSink>(), {}); });
-        expect(!refused.empty()) << "a device sink took over the host source's edge";
+        expect(!flow.replaceBlock(hostSink.unique_name, gr::meta::type_name<qa_edit::DeviceSink>(), {}).has_value()) << "a device sink took over the host source's edge";
         expect(hostSink.in.isConnected()) << "a refused replacement released the host sink's input";
 #endif
     };
