@@ -1302,6 +1302,9 @@ std::string serialize(const pmt::Value::Map& map, std::span<const std::string_vi
 }
 
 inline std::expected<pmt::Value::Map, ParseError> deserialize(std::string_view yaml_str) {
+    if (constexpr std::string_view kByteOrderMark = "\xef\xbb\xbf"; yaml_str.starts_with(kByteOrderMark)) {
+        yaml_str.remove_prefix(kByteOrderMark.size());
+    }
     std::vector<std::string_view> lines = detail::split(yaml_str, "\n");
     // YAML 1.2 (5.4 "Line Break Characters") treats CR LF as a single line break, so a document written
     // with Windows line endings has to parse identically to one written with UNIX line endings. The views
@@ -1313,7 +1316,7 @@ inline std::expected<pmt::Value::Map, ParseError> deserialize(std::string_view y
     }
     detail::ParseContext ctx{.lines = lines, .lastLineHasLineBreak = yaml_str.ends_with('\n')};
     ctx.consumeWhitespaceAndComments();
-    ctx.consumeIfStartsWith("---");
+    ctx.consumeIfStartsWithToken("---");
     auto map = detail::parseMap(ctx, -1);
     ctx.consumeWhitespaceAndComments();
     if (map && !ctx.atEndOfDocument()) {
