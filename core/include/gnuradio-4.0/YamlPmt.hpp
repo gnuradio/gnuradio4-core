@@ -70,7 +70,7 @@ inline std::string escapeString(std::string_view str, bool escapeForQuotedString
             result.append("\\r");
         } else if (c == '\b') {
             result.append("\\b");
-        } else if (std::iscntrl(static_cast<unsigned char>(c)) && c != '\n') {
+        } else if ((static_cast<unsigned char>(c) < 0x20 || c == 0x7f) && c != '\n') {
             result.append(std::format("\\x{:02x}", static_cast<unsigned char>(c)));
         } else {
             result.push_back(c);
@@ -476,6 +476,17 @@ inline std::expected<std::string, ValueParseError> resolveYamlEscapes_quoted(std
             case 't': result.push_back('\t'); break;
             case 'r': result.push_back('\r'); break;
             case '"': result.push_back('"'); break;
+            case '/': result.push_back('/'); break;
+            case ' ': result.push_back(' '); break;
+            case '\t': result.push_back('\t'); break;
+            case 'a': result.push_back('\a'); break;
+            case 'e': result.push_back('\x1b'); break;
+            case 'f': result.push_back('\f'); break;
+            case 'v': result.push_back('\v'); break;
+            case 'N': result.append("\xc2\x85"); break;     // next line, U+0085
+            case '_': result.append("\xc2\xa0"); break;     // no-break space, U+00A0
+            case 'L': result.append("\xe2\x80\xa8"); break; // line separator, U+2028
+            case 'P': result.append("\xe2\x80\xa9"); break; // paragraph separator, U+2029
             case '0': result.push_back('\0'); break;
             case 'x': {
                 if (i + 2 >= str.size()) {
@@ -489,11 +500,18 @@ inline std::expected<std::string, ValueParseError> resolveYamlEscapes_quoted(std
                     result.push_back(str[i]);
                     break;
                 }
-                result.append(*byte);
+                // the two digits are a code point, and one above 0x7f takes two bytes in UTF-8
+                if (const auto codePoint = static_cast<unsigned char>(byte->front()); codePoint > 0x7f) {
+                    result.push_back(static_cast<char>(0xc0 | (codePoint >> 6)));
+                    result.push_back(static_cast<char>(0x80 | (codePoint & 0x3f)));
+                } else {
+                    result.append(*byte);
+                }
                 i += 2;
                 break;
             }
-            case 'u': {
+            case 'u':
+            case 'U': {
                 return std::unexpected(ValueParseError{i, "Parser limitation: Unicode escape sequences are not supported"});
             }
             default:
