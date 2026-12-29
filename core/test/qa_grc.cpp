@@ -924,8 +924,10 @@ connections:
         const RecipeAssetRoot assets;
         auto                  loader = recipeLoader({assets.path.string()});
 
-        gr::Graph                          graph(loader);
-        const std::shared_ptr<BlockModel>& composite = graph.emplaceBlock("qa::GainRecipe", {{"name", std::string("demod")}, {"gain_factor", 3.5f}});
+        gr::Graph  graph(loader);
+        const auto emplaced = graph.emplaceBlock("qa::GainRecipe", {{"name", std::string("demod")}, {"gain_factor", 3.5f}});
+        expect(fatal(emplaced.has_value()));
+        const std::shared_ptr<BlockModel>& composite = *emplaced;
         expect(gr::settings::detail::settingsOf(*composite).savedValues().contains("gain_factor")) << "the parameter the recipe is built with is given";
         expect(eq(composite->typeName(), std::string_view("gr::Graph"))) << "a message to its graph finds a graph";
         expect(eq(composite->recipeType(), std::string_view("qa::GainRecipe")));
@@ -971,14 +973,10 @@ connections:
         const RecipeAssetRoot assets;
         auto                  loader = recipeLoader({assets.path.string()});
 
-        gr::Graph   graph(loader);
-        std::string reported;
-        try {
-            graph.emplaceBlock("qa::GainRecipe", {{"name", std::string("demod")}});
-            expect(false) << "a recipe without its required parameter must not be placed";
-        } catch (const gr::exception& e) {
-            reported = e.message;
-        }
+        gr::Graph  graph(loader);
+        const auto refused = graph.emplaceBlock("qa::GainRecipe", {{"name", std::string("demod")}});
+        expect(fatal(!refused.has_value())) << "a recipe without its required parameter must not be placed";
+        const std::string& reported = refused.error().message;
         expect(reported.contains("demod")) << reported;
         expect(reported.contains("qa::GainRecipe")) << reported;
         expect(reported.contains("gain_factor")) << reported;
@@ -989,15 +987,20 @@ connections:
         const RecipeAssetRoot assets;
         auto                  loader = recipeLoader({assets.path.string()});
 
-        gr::Graph         graph(loader);
-        const std::string replacedName(graph.emplaceBlock("qa::Scale", {{"name", std::string("scale")}, {"gain", 2.0f}})->uniqueName());
+        gr::Graph  graph(loader);
+        const auto scale = graph.emplaceBlock("qa::Scale", {{"name", std::string("scale")}, {"gain", 2.0f}});
+        expect(fatal(scale.has_value()));
 
         const property_map metadata{{"application:label", "receiver"}};
         graph.blocks().front()->metaInformation() = metadata;
-        const auto [original, replacement]        = graph.replaceBlock(replacedName, "qa::Scale", {});
+        const auto registered                     = graph.replaceBlock((*scale)->uniqueName(), "qa::Scale", {});
+        expect(fatal(registered.has_value()));
+        const std::shared_ptr<BlockModel>& replacement = registered->second;
         expect(replacement->metaInformation() == metadata);
 
-        const auto [oldBlock, composite] = graph.replaceBlock(replacement->uniqueName(), "qa::GainRecipe", {{"name", std::string("demod")}, {"gain_factor", 3.5f}});
+        const auto exchanged = graph.replaceBlock(replacement->uniqueName(), "qa::GainRecipe", {{"name", std::string("demod")}, {"gain_factor", 3.5f}});
+        expect(fatal(exchanged.has_value()));
+        const std::shared_ptr<BlockModel>& composite = exchanged->second;
 
         property_map expected = metadata;
         expected.emplace("role", "demod");
@@ -1022,38 +1025,48 @@ connections:
         const RecipeAssetRoot assets;
         auto                  loader = recipeLoader({assets.path.string()});
         gr::Graph             graph(loader);
-        std::ignore                     = graph.emplaceBlock("qa::Scale", {{"name", std::string("before")}});
+        expect(graph.emplaceBlock("qa::Scale", {{"name", std::string("before")}}).has_value());
         const std::size_t nBlocksBefore = graph.blocks().size();
         const std::string namesBefore   = blockNames(graph);
 
-        const std::string unknown = refusalOf([&] { std::ignore = graph.emplaceBlock("qa::GainRecipe", {{"gain_factor", 3.5f}, {"misspelled", 7.0f}}); });
-        expect(unknown.contains("misspelled") && unknown.contains("unknown setting")) << unknown;
-        const std::string refused = refusalOf([&] { std::ignore = graph.emplaceBlock("qa::GainRecipe", {{"name", std::string("demod")}, {"gain_factor", 3.5f}, {"compute_domain", 7.0f}}); });
+        const auto unknown = graph.emplaceBlock("qa::GainRecipe", {{"gain_factor", 3.5f}, {"misspelled", 7.0f}});
+        expect(fatal(!unknown.has_value())) << "a setting the recipe does not declare was accepted";
+        expect(unknown.error().message.contains("misspelled") && unknown.error().message.contains("unknown setting")) << unknown.error().message;
+        const auto result = graph.emplaceBlock("qa::GainRecipe", {{"name", std::string("demod")}, {"gain_factor", 3.5f}, {"compute_domain", 7.0f}});
+        expect(fatal(!result.has_value())) << "a setting the recipe refuses was accepted";
+        const std::string& refused = result.error().message;
         expect(refused.contains("'demod'") && refused.contains("qa::GainRecipe") && refused.contains("compute_domain")) << "the refusal names the block, its type and the key: " << refused;
         expect(eq(graph.blocks().size(), nBlocksBefore)) << "the refused recipe joined the graph";
         expect(eq(blockNames(graph), namesBefore));
 
-        const std::shared_ptr<BlockModel>& accepted = graph.emplaceBlock("qa::GainRecipe", {{"name", std::string("demod")}, {"gain_factor", 3.5f}, {"disconnect_on_done", false}});
+        const auto accepted = graph.emplaceBlock("qa::GainRecipe", {{"name", std::string("demod")}, {"gain_factor", 3.5f}, {"disconnect_on_done", false}});
+        expect(fatal(accepted.has_value()));
         expect(eq(graph.blocks().size(), nBlocksBefore + 1UZ)) << "a recipe with settings it takes joins the graph";
-        expect(!disconnectsOnDone(*accepted)) << "a setting the recipe does not export is in force once the recipe is in the graph";
+        expect(!disconnectsOnDone(**accepted)) << "a setting the recipe does not export is in force once the recipe is in the graph";
     };
 
     "replaceBlock with a setting a recipe refuses leaves the replaced block in place"_test = [] {
         const RecipeAssetRoot assets;
         auto                  loader = recipeLoader({assets.path.string()});
         gr::Graph             graph(loader);
-        std::ignore = graph.emplaceBlock("qa::Scale", {{"name", std::string("before")}});
-        const std::string replacedName(graph.emplaceBlock("qa::Scale", {{"name", std::string("scale")}})->uniqueName());
+        expect(graph.emplaceBlock("qa::Scale", {{"name", std::string("before")}}).has_value());
+        const auto scale = graph.emplaceBlock("qa::Scale", {{"name", std::string("scale")}});
+        expect(fatal(scale.has_value()));
+        const std::string replacedName((*scale)->uniqueName());
         const std::size_t nBlocksBefore = graph.blocks().size();
         const std::string namesBefore   = blockNames(graph);
 
-        const std::string refused = refusalOf([&] { std::ignore = graph.replaceBlock(replacedName, "qa::GainRecipe", {{"name", std::string("demod")}, {"gain_factor", 3.5f}, {"compute_domain", 7.0f}}); });
+        const auto result = graph.replaceBlock(replacedName, "qa::GainRecipe", {{"name", std::string("demod")}, {"gain_factor", 3.5f}, {"compute_domain", 7.0f}});
+        expect(fatal(!result.has_value())) << "a setting the recipe refuses was accepted";
+        const std::string& refused = result.error().message;
         expect(refused.contains("'demod'") && refused.contains("qa::GainRecipe") && refused.contains("compute_domain")) << "the refusal names the block, its type and the key: " << refused;
         expect(eq(graph.blocks().size(), nBlocksBefore));
         expect(eq(blockNames(graph), namesBefore)) << "the block to be replaced left the graph";
 
         graph.blocks().back()->metaInformation()["role"] = std::string("monitor");
-        const auto [oldBlock, composite]                 = graph.replaceBlock(replacedName, "qa::GainRecipe", {{"name", std::string("demod")}, {"gain_factor", 3.5f}, {"disconnect_on_done", false}});
+        const auto exchanged                             = graph.replaceBlock(replacedName, "qa::GainRecipe", {{"name", std::string("demod")}, {"gain_factor", 3.5f}, {"disconnect_on_done", false}});
+        expect(fatal(exchanged.has_value()));
+        const auto& [oldBlock, composite] = *exchanged;
         expect(composite->metaInformation().at("role") == pmt::Value(std::string("monitor")));
         expect(eq(std::string(oldBlock->uniqueName()), replacedName)) << "a recipe with settings it takes replaces the block";
         expect(eq(graph.blocks().size(), nBlocksBefore));
@@ -1064,7 +1077,7 @@ connections:
         const RecipeAssetRoot assets;
         auto                  loader = recipeLoader({assets.path.string()});
         gr::Graph             graph(loader);
-        std::ignore                     = graph.emplaceBlock("qa::Scale", {{"name", std::string("before")}});
+        expect(graph.emplaceBlock("qa::Scale", {{"name", std::string("before")}}).has_value());
         const std::size_t nBlocksBefore = graph.blocks().size();
         const std::string namesBefore   = blockNames(graph);
 
