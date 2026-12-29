@@ -1544,14 +1544,7 @@ struct TensorView : TensorBase<T, false, Ex...> {
     template<typename U, std::size_t... VEx>
     requires(std::same_as<std::remove_const_t<T>, std::remove_const_t<U>> && (std::is_const_v<T> || !std::is_const_v<U>))
     TensorView(const TensorView<U, VEx...>& other) {
-        base_t::checkRank(other.rank());
-        if constexpr (sizeof...(Ex) == 0UZ) {
-            base_t::_metaInfo.rank = other.rank();
-        }
-        if constexpr (!detail::all_static_v<Ex...>) {
-            std::copy_n(other.extents().begin(), other.rank(), base_t::_metaInfo.extents.begin());
-            std::copy_n(other.strides().begin(), other.rank(), base_t::_metaInfo.strides.begin());
-        }
+        takeLayout(other);
 
         base_t::_data._data     = const_cast<base_t::element_type*>(other.data());
         base_t::_data._size     = other.size();
@@ -1562,15 +1555,7 @@ struct TensorView : TensorBase<T, false, Ex...> {
     template<typename U, std::size_t... TEx>
     requires(std::same_as<std::remove_const_t<T>, std::remove_const_t<U>>)
     explicit TensorView(Tensor<U, TEx...>& tensor) {
-        base_t::checkRank(tensor.rank());
-        if constexpr (sizeof...(Ex) == 0UZ) {
-            base_t::_metaInfo.rank = tensor.rank();
-        }
-
-        if constexpr (!detail::all_static_v<Ex...>) {
-            std::copy_n(tensor.extents().begin(), tensor.rank(), base_t::_metaInfo.extents.begin());
-            std::copy_n(tensor.strides().begin(), tensor.rank(), base_t::_metaInfo.strides.begin());
-        }
+        takeLayout(tensor);
 
         base_t::_data._data     = tensor.data(); // alias
         base_t::_data._size     = tensor.size();
@@ -1585,14 +1570,7 @@ struct TensorView : TensorBase<T, false, Ex...> {
     template<typename U, std::size_t... VEx>
     requires(std::is_const_v<T> && std::same_as<std::remove_const_t<T>, std::remove_const_t<U>>)
     TensorView& operator=(const TensorView<U, VEx...>& other) {
-        base_t::checkRank(other.rank());
-        if constexpr (sizeof...(Ex) == 0UZ) {
-            base_t::_metaInfo.rank = other.rank();
-        }
-        if constexpr (!detail::all_static_v<Ex...>) {
-            std::copy_n(other.extents().begin(), other.rank(), base_t::_metaInfo.extents.begin());
-            std::copy_n(other.strides().begin(), other.rank(), base_t::_metaInfo.strides.begin());
-        }
+        takeLayout(other);
 
         base_t::_data._data     = const_cast<base_t::element_type*>(other.data());
         base_t::_data._size     = other.size();
@@ -1600,6 +1578,35 @@ struct TensorView : TensorBase<T, false, Ex...> {
         base_t::_data._resource = nullptr;
 
         return *this;
+    }
+
+private:
+    // Takes the extents and strides of the source. Throws when an extent in the type differs from the source's, except for a
+    // default-constructed or cleared source, whose extents are all 0. A view with all extents in its type stores no strides
+    // and reads its elements in row-major order, so it refuses other strides too.
+    template<typename TSource>
+    void takeLayout(const TSource& source) {
+        base_t::checkRank(source.rank());
+        if constexpr (sizeof...(Ex) == 0UZ) {
+            base_t::_metaInfo.rank = source.rank();
+        } else {
+            constexpr std::array<std::size_t, sizeof...(Ex)> fixed{Ex...};
+            const bool                                       cleared = !detail::all_static_v<Ex...> && std::ranges::all_of(source.extents(), [](std::size_t given) { return given == 0UZ; });
+            if (!cleared && !std::ranges::equal(fixed, source.extents(), [](std::size_t inType, std::size_t given) { return inType == std::dynamic_extent || inType == given; })) {
+                throw std::runtime_error("TensorView: the extents differ from those in the type");
+            }
+        }
+
+        if constexpr (!detail::all_static_v<Ex...>) {
+            std::copy_n(source.extents().begin(), source.rank(), base_t::_metaInfo.extents.begin());
+            std::copy_n(source.strides().begin(), source.rank(), base_t::_metaInfo.strides.begin());
+        } else if constexpr ((Ex * ... * 1UZ) != 0UZ) {
+            for (std::size_t i = 0UZ; i < sizeof...(Ex); ++i) {
+                if (source.extent(i) > 1UZ && source.stride(i) != base_t::stride(i)) {
+                    throw std::runtime_error("TensorView: a view with fixed extents needs contiguous elements in row-major order");
+                }
+            }
+        }
     }
 };
 
