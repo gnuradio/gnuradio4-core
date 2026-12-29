@@ -1223,6 +1223,17 @@ none: |-
 
 only_empty: |
 
+folded: >
+  one
+  line
+
+  two
+    - a
+    - b
+
+  three
+  four
+
 end: "text\n\n"
 last: |
   text)yaml";
@@ -1231,6 +1242,7 @@ last: |
         expected["kept"]       = "one\n\nthree\n"s;
         expected["none"]       = "text"s;
         expected["only_empty"] = ""s;
+        expected["folded"]     = "one line\ntwo\n  - a\n  - b\n\nthree four\n"s;
         expected["end"]        = "text\n\n"s;
         expected["last"]       = "text"s;
 
