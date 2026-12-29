@@ -40,6 +40,7 @@ float* ptr = get_buffer();
 TensorView<float> raw{ptr, std::array{rows, cols}};
 TensorView<float> row0 = tensor.slice({{0, 1}});         // first row, as a 1×cols view
 TensorView<float> sub  = tensor.slice({{1, 3}, {0, 2}}); // submatrix: rows [1, 3), columns [0, 2)
+TensorView<const float> flipped = constTensor.transpose(); // a const tensor gives a read-only view
 
 // disambiguate ambiguous initializer_list cases
 // N.B. Tensor<int>{{1,2,3}} and Tensor<float>{{1,2,3}} do not compile: rank-3 shape or 1D data?

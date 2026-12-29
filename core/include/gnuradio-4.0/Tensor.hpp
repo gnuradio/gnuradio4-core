@@ -117,7 +117,7 @@ struct tensor_traits {
 
 template<typename E, bool managed, std::size_t... Ex>
 struct tensor_traits<TensorBase<E, managed, Ex...>> {
-    using value_type                                     = E;
+    using value_type                                     = std::remove_const_t<E>;
     static constexpr bool        is_view                 = !managed;
     static constexpr bool        static_rank             = (sizeof...(Ex) > 0UZ);
     static constexpr std::size_t rank                    = sizeof...(Ex);
@@ -152,7 +152,7 @@ concept TensorViewOf = TensorOf<Tensor, T> && tensor_traits<std::remove_cvref_t<
 template<typename T, bool managed, std::size_t... Ex>
 struct TensorBase {
     static_assert(!std::is_same_v<T, std::string>);
-    using value_type   = T;
+    using value_type   = std::remove_const_t<T>;
     using element_type = std::remove_const_t<T>;
 
     struct static_extents_store {
@@ -402,7 +402,7 @@ struct TensorBase {
     // clang-format off
     template<bool IsConst>
     class strided_iterator {
-        using TPtr = std::conditional_t<IsConst, const element_type*, element_type*>;
+        using TPtr = std::conditional_t<IsConst, const element_type*, T*>;
         using TIter = std::conditional_t<IsConst, typename container_type::const_iterator, typename container_type::iterator>;
 
     public:
@@ -462,7 +462,7 @@ struct TensorBase {
     };
     // clang-format on
 
-    using iterator       = std::conditional_t<detail::all_static_v<Ex...> || managed, typename container_type::iterator, strided_iterator<false>>;
+    using iterator       = std::conditional_t<detail::all_static_v<Ex...> || managed, std::conditional_t<std::is_const_v<T>, typename container_type::const_iterator, typename container_type::iterator>, strided_iterator<false>>;
     using const_iterator = std::conditional_t<detail::all_static_v<Ex...> || managed, typename container_type::const_iterator, strided_iterator<true>>;
 
     // --- iterators / STL compat ---
@@ -563,7 +563,9 @@ struct TensorBase {
         return at(std::span<const std::size_t>(a));
     }
 
-    constexpr void fill(const T& value) noexcept {
+    constexpr void fill(const T& value) noexcept
+    requires(!std::is_const_v<T>)
+    {
         if constexpr (detail::all_static_v<Ex...>) {
             for (auto& elem : _data) {
                 elem = value;
@@ -624,7 +626,9 @@ struct TensorBase {
         recomputeStrides();
     }
 
-    [[nodiscard]] TensorView<T> slice(std::initializer_list<std::pair<std::size_t, std::size_t>> ranges) const {
+    // slice() and transpose() return a view of the elements. The view of a const tensor is read-only
+    [[nodiscard]] TensorView<const T> slice(std::initializer_list<std::pair<std::size_t, std::size_t>> ranges) const { return const_cast<TensorBase&>(*this).slice(ranges); }
+    [[nodiscard]] TensorView<T>       slice(std::initializer_list<std::pair<std::size_t, std::size_t>> ranges) {
         assert(ranges.size() <= rank());
 
         std::vector<std::size_t> new_extents;
@@ -647,10 +651,11 @@ struct TensorBase {
             }
         }
 
-        return TensorView(const_cast<T*>(_data.data()) + offset, new_extents, new_strides);
+        return TensorView<T>(_data.data() + offset, new_extents, new_strides);
     }
 
-    [[nodiscard]] TensorView<T> transpose() const {
+    [[nodiscard]] TensorView<const T> transpose() const { return const_cast<TensorBase&>(*this).transpose(); }
+    [[nodiscard]] TensorView<T>       transpose() {
         const std::size_t                         r = rank();
         std::array<std::size_t, detail::kMaxRank> new_extents{};
         std::array<std::size_t, detail::kMaxRank> new_strides{};
@@ -658,10 +663,11 @@ struct TensorBase {
             new_extents[i] = extents()[r - 1 - i];
             new_strides[i] = strides()[r - 1 - i];
         }
-        return TensorView<T>(const_cast<T*>(_data.data()), std::span<std::size_t>{new_extents.data(), r}, std::span<std::size_t>{new_strides.data(), r});
+        return TensorView<T>(_data.data(), std::span<std::size_t>{new_extents.data(), r}, std::span<std::size_t>{new_strides.data(), r});
     }
 
-    [[nodiscard]] TensorView<T> transpose(std::initializer_list<std::size_t> axes) const {
+    [[nodiscard]] TensorView<const T> transpose(std::initializer_list<std::size_t> axes) const { return const_cast<TensorBase&>(*this).transpose(axes); }
+    [[nodiscard]] TensorView<T>       transpose(std::initializer_list<std::size_t> axes) {
         const auto r = rank();
         assert(axes.size() == r);
         // (Optional sanity) ensure axes is a permutation of [0..r)
@@ -681,7 +687,7 @@ struct TensorBase {
             new_strides[i] = strides()[axis];
             ++i;
         }
-        return TensorView<T>(const_cast<T*>(_data.data()), std::span<std::size_t>{new_extents.data(), r}, std::span<std::size_t>{new_strides.data(), r});
+        return TensorView<T>(_data.data(), std::span<std::size_t>{new_extents.data(), r}, std::span<std::size_t>{new_strides.data(), r});
     }
 
     template<typename U, bool OtherManaged, std::size_t... OtherEx>
@@ -1492,11 +1498,11 @@ struct TensorView : TensorBase<T, false, Ex...> {
     static_assert(!std::is_same_v<T, std::string>);
     using base_t = TensorBase<T, false, Ex...>;
     using base_t::base_t;
-    using value_type      = T;
-    using pointer         = value_type*;
-    using const_pointer   = const value_type*;
-    using reference       = value_type&;
-    using const_reference = const value_type&;
+    using value_type      = std::remove_const_t<T>;
+    using pointer         = T*;
+    using const_pointer   = const T*;
+    using reference       = T&;
+    using const_reference = const T&;
 
     TensorView()                                 = default;
     TensorView(const TensorView&)                = default;
@@ -1518,7 +1524,7 @@ struct TensorView : TensorBase<T, false, Ex...> {
         std::copy(strides.begin(), strides.end(), base_t::_metaInfo.strides.begin());
         base_t::_data._size     = base_t::checked_size(base_t::extents());
         base_t::_data._capacity = base_t::_data._size;
-        base_t::_data._data     = data;
+        base_t::_data._data     = const_cast<base_t::element_type*>(data);
     }
 
     // construct from pointer and extents (compute default strides)
@@ -1532,11 +1538,11 @@ struct TensorView : TensorBase<T, false, Ex...> {
         base_t::recomputeStrides();
         base_t::_data._size     = base_t::checked_size(base_t::extents());
         base_t::_data._capacity = base_t::_data.size();
-        base_t::_data._data     = data;
+        base_t::_data._data     = const_cast<base_t::element_type*>(data);
     }
 
     template<typename U, std::size_t... VEx>
-    requires(std::same_as<std::remove_const_t<T>, std::remove_const_t<U>> && !std::is_const_v<U>)
+    requires(std::same_as<std::remove_const_t<T>, std::remove_const_t<U>> && (std::is_const_v<T> || !std::is_const_v<U>))
     TensorView(const TensorView<U, VEx...>& other) {
         base_t::checkRank(other.rank());
         if constexpr (sizeof...(Ex) == 0UZ) {
@@ -1578,7 +1584,7 @@ struct TensorView : TensorBase<T, false, Ex...> {
 
     template<typename U, std::size_t... VEx>
     requires(std::is_const_v<T> && std::same_as<std::remove_const_t<T>, std::remove_const_t<U>>)
-    TensorView& operator=(TensorView<U, VEx...>& other) {
+    TensorView& operator=(const TensorView<U, VEx...>& other) {
         base_t::checkRank(other.rank());
         if constexpr (sizeof...(Ex) == 0UZ) {
             base_t::_metaInfo.rank = other.rank();
@@ -1588,7 +1594,7 @@ struct TensorView : TensorBase<T, false, Ex...> {
             std::copy_n(other.strides().begin(), other.rank(), base_t::_metaInfo.strides.begin());
         }
 
-        base_t::_data._data     = other.data();
+        base_t::_data._data     = const_cast<base_t::element_type*>(other.data());
         base_t::_data._size     = other.size();
         base_t::_data._capacity = other.size();
         base_t::_data._resource = nullptr;
