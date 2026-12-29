@@ -1148,6 +1148,7 @@ const boost::ut::suite<"text rules"> _yamlTextRules = [] {
 file_name: C:\new\take1.wav # the recording
 directory: 'C:\new\'
 escaped: "C:\\new\ttab"
+unit: "\xb5V\/\_Hz\e"
 filter: !!str ^\d+\s#\x41$
 label: "channel #1"
 port: in#1
@@ -1164,6 +1165,7 @@ notes: |
         expected["file_name"]  = "C:\\new\\take1.wav"s;
         expected["directory"]  = "C:\\new\\"s;
         expected["escaped"]    = "C:\\new\ttab"s;
+        expected["unit"]       = "\xc2\xb5V/\xc2\xa0Hz\x1b"s;
         expected["filter"]     = "^\\d+\\s#\\x41$"s;
         expected["label"]      = "channel #1"s;
         expected["port"]       = "in#1"s;
