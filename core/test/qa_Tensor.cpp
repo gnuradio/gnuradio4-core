@@ -1292,6 +1292,24 @@ const boost::ut::suite<"TensorView"> _tensorView = [] {
             // const_view[0, 0] = 42; // Would not compile
         };
 
+        "a const tensor gives read-only slices and transposes"_test = [] {
+            const Tensor<int> tensor({2UZ, 3UZ}, {1, 2, 3, 4, 5, 6});
+
+            auto row        = tensor.slice({{1, 2}});
+            auto transposed = tensor.transpose();
+            static_assert(std::same_as<decltype(row), TensorView<const int>>);
+            static_assert(std::same_as<decltype(transposed), TensorView<const int>>);
+
+            expect(std::ranges::equal(row, std::vector{4, 5, 6}));
+            expect(std::ranges::equal(transposed, std::vector{1, 4, 2, 5, 3, 6}));
+
+            TensorView<const int, std::dynamic_extent, std::dynamic_extent> matrix = tensor.slice({{0, 1}});
+            expect(std::ranges::equal(matrix, std::vector{1, 2, 3})) << "converted to a view of fixed rank";
+            auto selected = tensor.slice({{0, 1}});
+            selected      = row;
+            expect(std::ranges::equal(selected, std::vector{4, 5, 6})) << "assigned from another view";
+        };
+
         "source of another rank"_test = [] {
             Tensor<int> matrix(gr::extents_from, {2, 3});
             Tensor<int> cube(gr::extents_from, {1, 6, 1});

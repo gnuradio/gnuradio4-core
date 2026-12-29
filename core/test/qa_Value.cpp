@@ -252,6 +252,10 @@ const boost::ut::suite<"Value - Basic Construction"> _basic_construction_suite =
             expect(eq((*t2)[0, 0], 1.0f));
             expect(eq((*t1)[1, 2], 6.0f));
             expect(eq((*t2)[1, 2], 6.0f));
+
+            const Value row{std::as_const(*t1).slice({{1, 2}})};
+            const auto* rowTensor = row.get_if<Tensor<float>>();
+            expect(rowTensor != nullptr && (*rowTensor)[0, 2] == 6.0f) << "a view of const elements gives a tensor";
         };
 
         "Tensor move transfers ownership"_test = [] {
