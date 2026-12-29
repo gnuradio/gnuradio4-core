@@ -233,7 +233,7 @@ const boost::ut::suite<"Value - Basic Construction"> _basic_construction_suite =
         using gr::Tensor;
 
         "Tensor copy preserves data"_test = [] {
-            Tensor<float> t({2, 3});
+            Tensor<float> t({2UZ, 3UZ});
             t[0, 0] = 1.0f;
             t[1, 2] = 6.0f;
 
@@ -255,7 +255,7 @@ const boost::ut::suite<"Value - Basic Construction"> _basic_construction_suite =
         };
 
         "Tensor move transfers ownership"_test = [] {
-            Tensor<float> t({2, 2});
+            Tensor<float> t({2UZ, 2UZ});
             t[0, 0] = 42.0f;
 
             Value v1{std::move(t)};

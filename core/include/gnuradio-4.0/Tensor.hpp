@@ -77,12 +77,14 @@ inline constexpr std::size_t kMaxRank = GR_TENSOR_MAX_RANK;
  * std::vector<size_t> values{10, 20, 30};
  * Tensor<size_t> t1(extents_from, values);  // shape: 10×20×30
  * Tensor<size_t> t2(data_from, values);     // data: {10,20,30}
+ * Tensor<double> t3(extents_from, {3, 4});  // shape: 3×4
+ * Tensor<double> t4(data_from, {3, 4});     // data: {3.0,4.0}
  * @endcode
  *
  * ## custom polymorphic memory resources support (PMR=
  * @code
  * std::pmr::monotonic_buffer_resource arena(buffer, size);
- * Tensor<double> tensor({1000, 1000}, &arena);  // use arena allocator
+ * Tensor<double> tensor(extents_from, {1000, 1000}, &arena);  // use arena allocator
  * @endcode
  *
  * ## type and layout conversion
@@ -990,7 +992,7 @@ struct Tensor<T, Ex...> : TensorBase<T, true, Ex...> { // fully or partially dyn
         base_t::_data = gr::pmr::vector<T, true>(values.begin(), values.end(), mr);
     }
 
-    // 2. integral literals with non-integral T → extents (type mismatch disambiguates)
+    // 2. size_t list with non-integral T → extents. A list of another integral type is refused if the type has no rank and the integers convert to T
     Tensor(std::initializer_list<std::size_t> extents_, std::pmr::memory_resource* mr = std::pmr::get_default_resource())
     requires(!std::integral<T> && !(sizeof...(Ex) == 1UZ && ((Ex == std::dynamic_extent) && ...)))
     {
@@ -1000,6 +1002,7 @@ struct Tensor<T, Ex...> : TensorBase<T, true, Ex...> { // fully or partially dyn
     template<typename U>
     requires(!std::integral<T> && std::integral<U> && !std::same_as<U, std::size_t> && !(sizeof...(Ex) == 1UZ && ((Ex == std::dynamic_extent) && ...)))
     Tensor(std::initializer_list<U> extents_, std::pmr::memory_resource* mr = std::pmr::get_default_resource()) {
+        static_assert(sizeof...(Ex) != 0UZ || !std::convertible_to<U, T>, "ambiguous constructor: write Tensor<T>(gr::extents_from, {...}) for a shape or Tensor<T>(gr::data_from, {...}) for values");
         std::vector<std::size_t> dims(extents_.begin(), extents_.end());
         *this = Tensor(gr::extents_from, std::span<const std::size_t>(dims.data(), dims.size()), mr);
     }

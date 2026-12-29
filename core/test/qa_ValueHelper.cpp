@@ -269,7 +269,7 @@ const boost::ut::suite<"convertTo Tensor dynamic"> _convertTo_tensor_dynamic = [
 
     "move optimization no allocation"_test = [] {
         counting_resource cr;
-        Value             v{Tensor<float>({100}, &cr)};
+        Value             v{Tensor<float>({100UZ}, &cr)};
         cr.reset();
         auto result = convertTo<Tensor<float>>(std::move(v));
         expect(result.has_value());
@@ -911,7 +911,7 @@ const boost::ut::suite<"assignTo Tensor"> _assignTo_tensor = [] {
 
     "move optimization"_test = [] {
         counting_resource cr;
-        Tensor<float>     dst({1}, &cr);
+        Tensor<float>     dst({1UZ}, &cr);
         cr.reset();
         Value v{Tensor<float>{1.0f, 2.0f, 3.0f}};
         auto  result = assignTo(dst, std::move(v));

@@ -636,7 +636,7 @@ const boost::ut::suite<"Tensor<T> Vector Compatibility"> _tensorVector = [] {
     };
 
     "Vector assignment"_test = [] {
-        Tensor<double> tensor({2, 2}); // type mismatch: int literals with double T → extents
+        Tensor<double> tensor({2UZ, 2UZ});
 
         expect(throws([&tensor] { tensor = std::vector<double>{1.5, 2.5, 3.5}; })) << "wrong RHS size";
         expect(not throws([&tensor] { tensor = std::vector<double>{1.5, 2.5, 3.5, 4.5}; })) << "correct RHS size";
@@ -1403,7 +1403,7 @@ const boost::ut::suite<"TensorView"> _tensorView = [] {
         };
 
         "view of view"_test = [] {
-            Tensor<double> tensor({5, 5});
+            Tensor<double> tensor({5UZ, 5UZ});
             std::iota(tensor.begin(), tensor.end(), 0.0);
 
             TensorView<double> view1(tensor);
