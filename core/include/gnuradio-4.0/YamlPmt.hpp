@@ -729,6 +729,12 @@ std::expected<pmt::Value, ParseError> parseNextString(ParseContext& ctx, std::st
 inline std::expected<pmt::Value, ParseError> parsePlainScalar(ParseContext& ctx, std::string_view typeTag, std::string_view extraDelimiters = {}) {
     const bool isDoubleQuoted = ctx.startsWith('"');
 
+    // in a flow list or map, a '?' before a delimiter stands alone too
+    const bool startsWithKeyMark = ctx.startsWithToken("?") || (ctx.startsWith('?') && extraDelimiters.contains(ctx.remainingLine()[1UZ]));
+    if (ctx.startsWith('&') || ctx.startsWith('*') || ctx.startsWith('!') || startsWithKeyMark) {
+        return std::unexpected(ctx.makeError("Parser limitation: Anchors, aliases, other tags and '?' are not supported; put a text in quotes"));
+    }
+
     // if we have a type tag, enforce the type
     if (!typeTag.empty()) {
         return parseNextString(ctx, extraDelimiters, [typeTag, isDoubleQuoted](std::size_t quoteOffset, std::string_view sv) -> std::expected<pmt::Value, ValueParseError> {

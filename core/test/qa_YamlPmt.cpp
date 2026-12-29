@@ -1262,19 +1262,23 @@ last: |
 
     "a text that YAML refuses or that the reader cannot represent is refused"_test = [] {
         constexpr std::array kRefused{
-            "text: |\n      \n  one\n"sv, // an empty line with more spaces than the first line
-            "text: |\n\tgain: 2\n"sv,     // a tab in place of the indentation
-            "a: 1\n  b: 2\n"sv,           // a key indented further than the first
-            "a:\n    b: 1\n  c: 2\n"sv,   // a key indented less than the first
-            "-\n"sv,                      // a list in place of the map of the document
-            "a: b: 1\n"sv,                // a map on the line of its key
-            "a:\n  - 1\n    - 2\n"sv,     // a list item indented further than the first
-            "a:\n  - - 1\n    - 2\n"sv,   // a list on the line of the item that holds it
-            "a: [1, 2] b\n"sv,            // text after a list
-            "{a: 1}\nb: 2\n"sv,           // a key after the map of the document
-            "a: [b: 1]\n"sv,              // a map without braces in a list
-            "a: {b, c: 1}\n"sv,           // a key without a value
-            "a: [1, , 2]\n"sv,            // an empty list element
+            "text: |\n      \n  one\n"sv,   // an empty line with more spaces than the first line
+            "text: |\n\tgain: 2\n"sv,       // a tab in place of the indentation
+            "a: 1\n  b: 2\n"sv,             // a key indented further than the first
+            "a:\n    b: 1\n  c: 2\n"sv,     // a key indented less than the first
+            "-\n"sv,                        // a list in place of the map of the document
+            "a: b: 1\n"sv,                  // a map on the line of its key
+            "a:\n  - 1\n    - 2\n"sv,       // a list item indented further than the first
+            "a:\n  - - 1\n    - 2\n"sv,     // a list on the line of the item that holds it
+            "a: [1, 2] b\n"sv,              // text after a list
+            "{a: 1}\nb: 2\n"sv,             // a key after the map of the document
+            "a: [b: 1]\n"sv,                // a map without braces in a list
+            "a: {b, c: 1}\n"sv,             // a key without a value
+            "a: [1, , 2]\n"sv,              // an empty list element
+            "a: &anchor 1\nb: *anchor\n"sv, // an anchor and an alias
+            "a: !tag 1\n"sv,                // a tag of another program
+            "a:\n  ?\n"sv,                  // a question mark, which starts a key in YAML
+            "a: [?]\n"sv,                   // the same in a list
         };
         for (const std::string_view src : kRefused) {
             expect(!yaml::deserialize(src).has_value()) << src;
