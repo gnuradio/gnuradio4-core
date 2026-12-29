@@ -95,12 +95,18 @@ inline constexpr std::string_view trim(std::string_view sv) {
     return sv.substr(static_cast<std::size_t>(first - sv.begin()), static_cast<std::size_t>(last - first));
 }
 
-inline constexpr std::string_view stripComment(std::string_view sv) {
-    if (std::size_t hash = sv.find('#'); hash != std::string_view::npos) {
-        return sv.substr(0, hash);
+// a comment starts at a '#' that opens the text or follows a space or a tab
+inline constexpr bool isCommentStart(std::string_view sv, std::size_t pos) { return sv[pos] == '#' && (pos == 0UZ || sv[pos - 1UZ] == ' ' || sv[pos - 1UZ] == '\t'); }
+
+inline constexpr std::size_t findComment(std::string_view sv) {
+    std::size_t pos = sv.find('#');
+    while (pos != std::string_view::npos && !isCommentStart(sv, pos)) {
+        pos = sv.find('#', pos + 1UZ);
     }
-    return sv;
+    return pos;
 }
+
+inline constexpr std::string_view stripComment(std::string_view sv) { return sv.substr(0UZ, findComment(sv)); }
 
 inline constexpr std::string_view trimAndStripComment(std::string_view sv) { return trim(stripComment(sv)); }
 
@@ -109,7 +115,6 @@ inline void indent(std::ostream& os, int level) { os << std::setw(level * 2) << 
 template<TypeTagMode tagMode = TypeTagMode::Auto>
 void serialize(std::ostream& os, const pmt::Value& value, int level = 0, std::span<const std::string_view> keyPriority = {});
 
-template<TypeTagMode tagMode>
 inline void serializeString(std::ostream& os, std::string_view value, int level, bool useMultiline = false) noexcept {
     if (useMultiline) {
         const bool endsWithNewline = value.ends_with('\n');
@@ -126,17 +131,7 @@ inline void serializeString(std::ostream& os, std::string_view value, int level,
             os << escapeString(line, false) << "\n";
         }
     } else {
-        if constexpr (tagMode == TypeTagMode::Auto) {
-            os << std::format("\"{}\"\n", escapeString(value, true));
-        } else {
-            auto       isSpace      = [](char c) { return std::isspace(static_cast<unsigned char>(c)); };
-            const bool quotesNeeded = !value.empty() && (isSpace(value.front()) || isSpace(value.back()));
-            if (quotesNeeded) {
-                os << std::format("\"{}\"\n", escapeString(value, true));
-            } else {
-                os << std::format("{}\n", escapeString(value, true));
-            }
-        }
+        os << std::format("\"{}\"\n", escapeString(value, true));
     }
 }
 
@@ -221,9 +216,11 @@ void serialize(std::ostream& os, const pmt::Value& var, int level, std::span<con
             serializeFloatingPoint(os, value.imag());
             os << ")\n";
         } else if constexpr (std::is_same_v<T, std::string> || std::is_same_v<T, std::string_view> || std::is_same_v<T, std::pmr::string>) {
-            // Use multiline for strings containing newlines and printable characters only
-            bool multiline = value.contains('\n') && std::ranges::all_of(value, [](unsigned char c) { return std::isprint(c) || c == '\n'; });
-            serializeString<tagMode>(os, value, level, multiline);
+            // Use multiline for strings containing newlines and printable characters only.
+            // The reader drops the spaces of a line that holds nothing else. Such a string is quoted.
+            const bool hasSpacesOnlyLine = std::ranges::any_of(value | std::views::split('\n'), [](const auto& line) { return !std::ranges::empty(line) && std::ranges::all_of(line, [](char c) { return c == ' '; }); });
+            const bool multiline         = value.contains('\n') && !hasSpacesOnlyLine && std::ranges::all_of(value, [](unsigned char c) { return std::isprint(c) || c == '\n'; });
+            serializeString(os, value, level, multiline);
         } else if constexpr (std::same_as<T, pmt::Value::Map>) {
             // flow-style formatting
             if (value.empty()) {
@@ -358,11 +355,11 @@ struct ParseContext {
         assert(columnIdx <= lines[lineIdx].size());
     }
 
-    void consumeSpaces() {
+    void consumeSpaces(std::string_view spaceChars = " ") {
         if (atEndOfDocument() || atEndOfLine()) {
             return;
         }
-        const std::size_t nextNonSpace = lines[lineIdx].find_first_not_of(' ', columnIdx);
+        const std::size_t nextNonSpace = lines[lineIdx].find_first_not_of(spaceChars, columnIdx);
         if (nextNonSpace != std::string_view::npos) {
             columnIdx = nextNonSpace;
         } else {
@@ -463,48 +460,6 @@ inline std::optional<std::string> parseBytesFromHex(std::string_view sv) {
     }
     return result;
 }
-
-inline std::expected<std::string, ValueParseError> resolveYamlEscapes_multiline(ParseContext& ctx) {
-    std::string_view str = ctx.remainingLine();
-    std::string      result;
-    result.reserve(str.size());
-
-    for (std::size_t i = 0UZ; i < str.size(); ++i) {
-        if (str[i] == '\\' && i + 1 < str.size()) {
-            ++i;
-            switch (str[i]) {
-            case '0': result.push_back('\0'); break;
-            case 'x': {
-                if (i + 2 >= str.size()) {
-                    result.push_back('\\');
-                    result.push_back(str[i]);
-                    break;
-                }
-                const std::optional<std::string> byte = parseBytesFromHex(str.substr(i + 1, 2));
-                if (!byte) {
-                    result.push_back('\\');
-                    result.push_back(str[i]);
-                    break;
-                }
-                result.append(*byte);
-                i += 2;
-                break;
-            }
-            case 'u': {
-                return std::unexpected(ValueParseError{i, "Parser limitation: Unicode escape sequences are not supported"});
-            }
-            default:
-                result.push_back('\\');
-                result.push_back(str[i]);
-                break;
-            }
-        } else {
-            result.push_back(str[i]);
-        }
-    }
-    ctx.consume(str.size());
-    return result;
-};
 
 inline std::expected<std::string, ValueParseError> resolveYamlEscapes_quoted(std::string_view str) {
     std::string result;
@@ -635,7 +590,7 @@ std::expected<T, ValueParseError> parseAs(std::string_view sv) {
         return T{*real, *imag};
     } else if constexpr (std::is_same_v<T, std::string>) {
         // present default behaviour: no trimming for strings i.e. keep spaces if any
-        return resolveYamlEscapes_quoted(sv);
+        return std::string(sv);
     } else {
         meta::print_types<meta::message_type<"Type not supported">, T>{};
         static_assert(false, "Unsupported type");
@@ -679,13 +634,14 @@ std::expected<pmt::Value::Map, ParseError> parseMap(ParseContext& ctx, int paren
 std::expected<pmt::Value, ParseError>      parseList(ParseContext& ctx, std::string_view type_tag, int parent_indent_level);
 
 inline size_t findClosingQuote(std::string_view sv, char quoteChar) {
-    bool inEscape = false;
+    const bool hasEscapes = quoteChar == '"';
+    bool       inEscape   = false;
     for (size_t i = 1; i < sv.size(); ++i) {
         if (inEscape) {
             inEscape = false;
             continue;
         }
-        if (sv[i] == '\\') {
+        if (hasEscapes && sv[i] == '\\') {
             inEscape = true;
             continue;
         }
@@ -696,6 +652,14 @@ inline size_t findClosingQuote(std::string_view sv, char quoteChar) {
     return std::string_view::npos;
 }
 
+// a backslash is an escape in double quotes alone
+inline std::expected<std::string, ValueParseError> resolveText(std::string_view sv, bool isDoubleQuoted) {
+    if (isDoubleQuoted) {
+        return resolveYamlEscapes_quoted(sv);
+    }
+    return std::string(sv);
+}
+
 inline std::pair<std::size_t, std::size_t> findString(std::string_view sv, std::string_view extraDelimiters = {}) {
     if (sv.empty()) {
         return {0, 0};
@@ -703,17 +667,8 @@ inline std::pair<std::size_t, std::size_t> findString(std::string_view sv, std::
     const char firstChar = sv.front();
     const bool quoted    = firstChar == '"' || firstChar == '\'';
     if (!quoted) {
-        // Check for extra delimiter first (',' for flow, ':' for keys)
-        std::size_t delimPos = sv.find_first_of(extraDelimiters);
-        if (delimPos != std::string_view::npos) {
-            return {0, delimPos};
-        }
-        // Ignore trailing comments
-        std::size_t commentPos = sv.find('#');
-        if (commentPos != std::string_view::npos) {
-            return {0, commentPos};
-        }
-        return {0, sv.size()};
+        const std::size_t end = std::min(sv.find_first_of(extraDelimiters), findComment(sv));
+        return {0, std::min(end, sv.size())};
     }
 
     std::size_t closePos = findClosingQuote(sv, firstChar);
@@ -740,12 +695,14 @@ std::expected<pmt::Value, ParseError> parseNextString(ParseContext& ctx, std::st
 }
 
 inline std::expected<pmt::Value, ParseError> parsePlainScalar(ParseContext& ctx, std::string_view typeTag, std::string_view extraDelimiters = {}) {
+    const bool isDoubleQuoted = ctx.startsWith('"');
+
     // if we have a type tag, enforce the type
     if (!typeTag.empty()) {
-        return parseNextString(ctx, extraDelimiters, [typeTag](std::size_t quoteOffset, std::string_view sv) -> std::expected<pmt::Value, ValueParseError> {
+        return parseNextString(ctx, extraDelimiters, [typeTag, isDoubleQuoted](std::size_t quoteOffset, std::string_view sv) -> std::expected<pmt::Value, ValueParseError> {
             // string without quotes -> trim
-            if (typeTag == "!!str" && quoteOffset == 0) {
-                sv = trimAndStripComment(sv);
+            if (typeTag == "!!str") {
+                return resolveText(quoteOffset == 0 ? trimAndStripComment(sv) : sv, isDoubleQuoted).transform(value_construct);
             }
 
             return applyTag<std::expected<pmt::Value, ValueParseError>, ParseAsValue>(typeTag, sv);
@@ -753,9 +710,9 @@ inline std::expected<pmt::Value, ParseError> parsePlainScalar(ParseContext& ctx,
     }
 
     // fallback for parsing without a YAML tag
-    return parseNextString(ctx, extraDelimiters, [](std::size_t quoteOffset, std::string_view sv) -> std::expected<pmt::Value, ValueParseError> {
+    return parseNextString(ctx, extraDelimiters, [isDoubleQuoted](std::size_t quoteOffset, std::string_view sv) -> std::expected<pmt::Value, ValueParseError> {
         if (quoteOffset > 0) { // quoted, treat as string
-            return resolveYamlEscapes_quoted(sv).transform(value_construct);
+            return resolveText(sv, isDoubleQuoted).transform(value_construct);
         }
         sv = trimAndStripComment(sv); // unquoted string -> trim & strip comments
 
@@ -781,7 +738,7 @@ inline std::expected<pmt::Value, ParseError> parsePlainScalar(ParseContext& ctx,
         }
 
         // Anything else: string
-        return parseAs<std::string>(sv).transform_error([quoteOffset](ValueParseError error) { return ValueParseError{quoteOffset + error.offset, error.message}; }).transform(value_construct);
+        return parseAs<std::string>(sv).transform(value_construct);
     });
 }
 
@@ -833,11 +790,7 @@ inline std::expected<pmt::Value, ParseError> parseScalar(ParseContext& ctx, std:
             if (indicator == '>' && !firstLine) {
                 oss << ' ';
             }
-            std::expected<std::string, ValueParseError> resolved = resolveYamlEscapes_multiline(ctx);
-            if (!resolved) {
-                return std::unexpected(ctx.makeError(resolved.error()));
-            }
-            oss << *resolved;
+            oss << ctx.remainingLine();
             if (indicator == '|') {
                 oss << '\n';
             }
@@ -871,12 +824,9 @@ inline std::expected<pmt::Value, ParseError> parseScalar(ParseContext& ctx, std:
         return std::unexpected(result.error());
     }
 
-    ctx.consumeSpaces();
-    if (!ctx.atEndOfLine()) {
-        const auto [offset, length] = findString(ctx.remainingLine());
-        if (offset > 0 || length > 0) {
-            return std::unexpected(ctx.makeError("Unexpected characters after scalar value"));
-        }
+    ctx.consumeSpaces(" \t");
+    if (!ctx.atEndOfLine() && !isCommentStart(ctx.currentLine(), ctx.columnIdx)) {
+        return std::unexpected(ctx.makeError("Unexpected characters after scalar value"));
     }
 
     ctx.skipToNextLine();
@@ -899,7 +849,7 @@ inline std::expected<std::string, ParseError> parseKey(ParseContext& ctx, std::s
     }
     if (quoteOffset > 0) {
         // quoted
-        auto maybeKey = resolveYamlEscapes_quoted(ctx.remainingLine().substr(quoteOffset, length));
+        auto maybeKey = resolveText(ctx.remainingLine().substr(quoteOffset, length), ctx.startsWith('"'));
         if (!maybeKey) {
             return std::unexpected(ctx.makeError(maybeKey.error()));
         }
@@ -925,7 +875,7 @@ inline std::expected<std::string, ParseError> parseKey(ParseContext& ctx, std::s
         return std::string_view::npos;
     }(ctx.remainingLine());
 
-    std::size_t commentPos = ctx.remainingLine().find('#');
+    std::size_t commentPos = findComment(ctx.remainingLine());
     if (colonPos == std::string_view::npos || (commentPos != std::string_view::npos && commentPos < colonPos)) {
         return std::unexpected(ctx.makeError("Could not find key/value separator ':'"));
     }
@@ -1048,6 +998,10 @@ std::expected<pmt::Value, ParseError> parseFlow(ParseContext& ctx, std::string_v
             }
             // result is a std::map<std::string, pmt, ...>
             result.insert_or_assign(convert_string_domain(key.value()), value.value());
+        }
+        ctx.consumeSpaces(" \t");
+        if (ctx.startsWith('#') && !isCommentStart(ctx.currentLine(), ctx.columnIdx)) {
+            return makeError("Unexpected characters after scalar value");
         }
         ctx.consumeWhitespaceAndComments();
         if (ctx.consumeIfStartsWith(",")) {
