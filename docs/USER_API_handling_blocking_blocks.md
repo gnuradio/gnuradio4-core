@@ -109,9 +109,9 @@ struct MyGenerator : gr::Block<MyGenerator<T>>, gr::BlockingSync<MyGenerator<T>>
 
 ### Required Members (in derived class)
 
-| Member        | Type    | Description              |
-| ------------- | ------- | ------------------------ |
-| `sample_rate` | `float` | Output sample rate in Hz |
+| Member        | Type                | Description              |
+| ------------- | ------------------- | ------------------------ |
+| `sample_rate` | `float` or `double` | Output sample rate in Hz |
 
 ### Optional Members
 
