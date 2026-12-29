@@ -273,7 +273,7 @@ unprintable_chars: !!str "\0\x01\x02\x03\x04\x05\x00\x06\x07\x08\x09\x0A\x0B\x0C
         expected["value_with_colon2"]    = "value:\n  with colon"s;
         expected["value_with_colon3"]    = "std::ranges"s;
         expected["multiline1"]           = "First line\nSecond line\nThird line with trailing newline\nNull bytes (\\x00\\0)\nThis is a quoted backslash \"\\\"\n"s;
-        expected["multiline2"]           = "This is a long paragraph that will be folded into a single line with trailing newlines This is a quoted backslash \"\\\" These are some invalid escapes \\q\\xZZ\\x\n\n"s;
+        expected["multiline2"]           = "This is a long paragraph that will be folded into a single line with trailing newlines This is a quoted backslash \"\\\" These are some invalid escapes \\q\\xZZ\\x\n"s;
         expected["multiline3"]           = "First line\nSecond line\nThird line without trailing newline"s;
         expected["multiline4"]           = "This is a long paragraph that will be folded into a single line without trailing newline"s;
         expected["multiline_listlike"]   = "- First line\n- Second line"s;
@@ -1209,6 +1209,32 @@ centered: "  title\ntext\n"
         testYAML(src, expected);
 
         expect(!yaml::deserialize("script: |\n    start()\n  stop: 1\n").has_value()) << "a line between the key and the text belongs to neither";
+    };
+
+    "a multi-line text has the line breaks YAML gives it"_test = [] {
+        constexpr std::string_view src = R"yaml(
+kept: |
+  one
+
+  three
+
+none: |-
+  text
+
+only_empty: |
+
+end: "text\n\n"
+last: |
+  text)yaml";
+
+        gr::property_map expected;
+        expected["kept"]       = "one\n\nthree\n"s;
+        expected["none"]       = "text"s;
+        expected["only_empty"] = ""s;
+        expected["end"]        = "text\n\n"s;
+        expected["last"]       = "text"s;
+
+        testYAML(src, expected);
     };
 
     "a key given twice in one map is refused with its line and name"_test = [] {

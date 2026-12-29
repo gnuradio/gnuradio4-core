@@ -217,11 +217,10 @@ void serialize(std::ostream& os, const pmt::Value& var, int level, std::span<con
             os << ")\n";
         } else if constexpr (std::is_same_v<T, std::string> || std::is_same_v<T, std::string_view> || std::is_same_v<T, std::pmr::string>) {
             // Use multiline for strings containing newlines and printable characters only.
-            // The reader drops the spaces of a line that holds nothing else, and the indentation of the first line with text.
-            // A string that has either is quoted.
-            const bool        hasSpacesOnlyLine = std::ranges::any_of(value | std::views::split('\n'), [](const auto& line) { return !std::ranges::empty(line) && std::ranges::all_of(line, [](char c) { return c == ' '; }); });
-            const std::size_t firstText         = value.find_first_not_of('\n');
-            const bool        multiline         = value.contains('\n') && !hasSpacesOnlyLine && (firstText == T::npos || value[firstText] != ' ') && std::ranges::all_of(value, [](unsigned char c) { return std::isprint(c) || c == '\n'; });
+            // The reader takes the indentation from the first line with text and keeps one line break at the end.
+            // A string that these two rules would change is quoted.
+            const std::size_t firstText = value.find_first_not_of('\n');
+            const bool        multiline = value.contains('\n') && firstText != T::npos && value[firstText] != ' ' && !value.ends_with("\n\n") && std::ranges::all_of(value, [](unsigned char c) { return std::isprint(c) || c == '\n'; });
             serializeString(os, value, level, multiline);
         } else if constexpr (std::same_as<T, pmt::Value::Map>) {
             // flow-style formatting
@@ -284,8 +283,9 @@ struct ValueParseError {
 
 struct ParseContext {
     std::span<const std::string_view> lines;
-    std::size_t                       lineIdx   = 0;
-    std::size_t                       columnIdx = 0;
+    std::size_t                       lineIdx              = 0;
+    std::size_t                       columnIdx            = 0;
+    bool                              lastLineHasLineBreak = true;
 
     std::string_view currentLine() { return lineIdx < lines.size() ? lines[lineIdx] : std::string_view{}; }
 
@@ -767,20 +767,19 @@ inline std::expected<pmt::Value, ParseError> parseScalar(ParseContext& ctx, std:
         if (length > 0) {
             return std::unexpected(ctx.makeError("Unexpected characters after multi-line indicator"));
         }
-        std::ostringstream         oss;
+        std::string                result;
         const std::size_t          minimumIndent = static_cast<std::size_t>(currentIndentLevel + 1);
-        std::optional<std::size_t> textIndent; // the indentation of the first line with text
+        std::optional<std::size_t> textIndent;             // the indentation of the first line with text
+        std::size_t                nEmptyLines      = 0UZ; // since the last line with text
+        bool                       hasLastLineBreak = false;
 
-        bool firstLine = true;
         ctx.skipToNextLine();
 
         for (; !ctx.atEndOfDocument(); ctx.skipToNextLine()) {
-            std::size_t lineIndent = ctx.currentIndent();
-            if (lineIndent == std::string_view::npos) {
-                // empty or whitespace-only line
-                // folded style ('|'): empty line becomes newline
-                // literal style ('>'): retain empty line
-                oss << '\n';
+            const std::string_view line       = ctx.currentLine();
+            const std::size_t      lineIndent = std::min(ctx.currentIndent(), line.size());
+            if (lineIndent == line.size() && lineIndent <= textIndent.value_or(lineIndent)) {
+                ++nEmptyLines;
                 continue;
             }
 
@@ -788,19 +787,16 @@ inline std::expected<pmt::Value, ParseError> parseScalar(ParseContext& ctx, std:
                 // indentation decreased; end of multi-line string
                 break;
             }
-            if (!textIndent) {
+
+            if (textIndent) {
+                result.push_back(indicator == '>' ? ' ' : '\n');
+            } else {
                 textIndent = lineIndent;
             }
-
-            ctx.consume(*textIndent);
-            if (indicator == '>' && !firstLine) {
-                oss << ' ';
-            }
-            oss << ctx.remainingLine();
-            if (indicator == '|') {
-                oss << '\n';
-            }
-            firstLine = false;
+            result.append(nEmptyLines, '\n');
+            result.append(line.substr(*textIndent));
+            nEmptyLines      = 0UZ;
+            hasLastLineBreak = ctx.lineIdx + 1UZ < ctx.lines.size() || ctx.lastLineHasLineBreak;
         }
 
         // only comments may stand between the text and the next line at the indentation of the key or less
@@ -809,22 +805,9 @@ inline std::expected<pmt::Value, ParseError> parseScalar(ParseContext& ctx, std:
             return std::unexpected(ctx.makeError("Line is indented less than the first line of the multi-line string"));
         }
 
-        std::string result = oss.str();
-        if (indicator == '|' && !trailingNewline) {
-            // trim trailing newlines for literal block style '|-'
-            while (!result.empty() && result.back() == '\n') {
-                result.pop_back();
-            }
-        } else if (indicator == '>') {
-            if (!trailingNewline) {
-                // trim trailing spaces for folded block style '>-'
-                while (!result.empty() && std::isspace(static_cast<unsigned char>(result.back()))) {
-                    result.pop_back();
-                }
-            } else {
-                // add trailing newline for folded block style '>'
-                result.push_back('\n');
-            }
+        // without '-', one line break stays at the end and the empty lines after the text are dropped
+        if (trailingNewline && hasLastLineBreak) {
+            result.push_back('\n');
         }
         return pmt::Value(result);
     }
@@ -1266,7 +1249,7 @@ inline std::expected<pmt::Value::Map, ParseError> deserialize(std::string_view y
             line.remove_suffix(1UZ);
         }
     }
-    detail::ParseContext ctx{.lines = lines};
+    detail::ParseContext ctx{.lines = lines, .lastLineHasLineBreak = yaml_str.ends_with('\n')};
     ctx.consumeWhitespaceAndComments();
     ctx.consumeIfStartsWith("---");
     return detail::parseMap(ctx, -1);
