@@ -1,5 +1,6 @@
 #include <boost/ut.hpp>
 
+#include <array>
 #include <cstdint>
 #include <limits>
 #include <variant>
@@ -1247,6 +1248,15 @@ last: |
         expected["last"]       = "text"s;
 
         testYAML(src, expected);
+    };
+
+    "a text that YAML refuses or that the reader cannot represent is refused"_test = [] {
+        constexpr std::array kRefused{
+            "text: |\n      \n  one\n"sv, // an empty line with more spaces than the first line
+        };
+        for (const std::string_view src : kRefused) {
+            expect(!yaml::deserialize(src).has_value()) << src;
+        }
     };
 
     "a key given twice in one map is refused with its line and name"_test = [] {
