@@ -14,7 +14,7 @@ GR4's high-performance signal processing needs dense N-dimensional storage with:
 ```cpp
 #include <gnuradio-4.0/Tensor.hpp>
 
-Tensor<float>              dynamic{{3, 4}};       // 3×4, heap (PMR)
+Tensor<float>              dynamic{extents_from, {3, 4}}; // 3×4, heap (PMR)
 Tensor<float, 3, 4>        fixed;                 // 3×4, stack (no allocation)
 Tensor<float, std::dynamic_extent, 4> semi({3, 4}); // 3 rows dynamic, 4 cols fixed
 TensorView<float>          view{tensor};          // mutable non-owning view
@@ -25,7 +25,7 @@ TensorView<const float>    cview{tensor};         // const non-owning view (read
 
 ```cpp
 // dynamic tensor — shape at runtime, PMR-allocated
-Tensor<float> a{{3, 4}};                          // 3×4, zero-initialised
+Tensor<float> a{extents_from, {3, 4}};            // 3×4, zero-initialized
 Tensor<float> b{{2, 3}, {1,2,3,4,5,6}};           // 2×3 with data
 
 // static tensor — shape at compile-time (std::array storage, no heap)
@@ -42,13 +42,15 @@ TensorView<float> row0 = tensor.slice({{0, 1}});         // first row, as a 1×c
 TensorView<float> sub  = tensor.slice({{1, 3}, {0, 2}}); // submatrix: rows [1, 3), columns [0, 2)
 
 // disambiguate ambiguous initializer_list cases
-// N.B. Tensor<int>{{1,2,3}} is ambiguous: rank-3 shape or 1D data?
+// N.B. Tensor<int>{{1,2,3}} and Tensor<float>{{1,2,3}} do not compile: rank-3 shape or 1D data?
 Tensor<int> f{data_from, {1,2,3}};               // → [1,2,3] (1D, 3 elements)
 Tensor<int> g{extents_from, {1,2,3}};            // → shape 1×2×3 (6 elements)
 
-// unambiguous cases (type mismatch resolves it):
-Tensor<float> h{{2, 3}};                          // → shape 2×3 (ints → extents)
-Tensor<float> i{{2, 3}, {1,2,3,4,5,6}};           // → shape + data
+Tensor<float> h{data_from, {1,2,3}};             // → [1.f,2.f,3.f] (1D, 3 elements)
+
+// unambiguous cases:
+Tensor<float> i{{2UZ, 3UZ}};                      // → shape 2×3 (std::size_t → extents)
+Tensor<float> j{{2, 3}, {1,2,3,4,5,6}};           // → shape + data
 
 // pass tensors via concepts
 void process(TensorLike auto& input);
@@ -116,7 +118,7 @@ using gr::pmt::Value;
 
 Value v{std::int64_t{42}};                        // int64 (inline, no heap)
 Value s{"hello"};                                 // string (heap via PMR)
-Value t{Tensor<float>{{3,3}}};                    // tensor (heap via PMR)
+Value t{Tensor<float>{extents_from, {3,3}}};      // tensor (heap via PMR)
 
 int64_t x = v.value_or<int64_t>(0);               // safe access with fallback
 ```
@@ -141,7 +143,7 @@ Value i{std::int64_t{42}};                        // scalar (inline)
 Value d{3.14};                                    // float64
 Value c{std::complex<float>{1, 2}};               // complex (PMR heap)
 Value s{std::string_view{"text"}};                // string (PMR heap)
-Value t{Tensor<double>{{2, 3}}};                  // tensor (PMR heap)
+Value t{Tensor<double>{extents_from, {2, 3}}};    // tensor (PMR heap)
 Value m{Map{{"key", Value{1}}}};                  // map (PMR heap)
 ```
 
@@ -378,7 +380,7 @@ auto result = assignTo(dst, tensorVal);
 if (!result) { /* handle result.error() */ }
 
 // works with Tensors too
-Tensor<float> dstTensor{{10}};
+Tensor<float> dstTensor{extents_from, {10}};
 assignTo(dstTensor, sourceVal);
 
 // and maps
