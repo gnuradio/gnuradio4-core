@@ -369,10 +369,10 @@ struct ParseContext {
         }
     }
 
-    void consumeWhitespaceAndComments() {
+    void consumeWhitespaceAndComments(std::string_view spaceChars = " ") {
         while (!atEndOfDocument()) {
-            consumeSpaces();
-            if (!atEndOfLine() && front() != '#') {
+            consumeSpaces(spaceChars);
+            if (!isIgnorableLine(remainingLine())) {
                 break;
             }
             skipToNextLine();
@@ -751,6 +751,7 @@ inline std::expected<pmt::Value, ParseError> parseScalar(ParseContext& ctx, std:
     if (ctx.atEndOfDocument()) {
         return pmt::Value();
     }
+    ctx.consumeSpaces(" \t");
     const bool skippedLines = ctx.lineIdx > initialLine;
     if (skippedLines && currentIndentLevel >= 0 && ctx.currentIndent() <= static_cast<std::size_t>(currentIndentLevel)) {
         return pmt::Value();
@@ -864,7 +865,7 @@ inline std::expected<std::string, ParseError> parseKey(ParseContext& ctx, std::s
             return std::unexpected(ctx.makeError(maybeKey.error()));
         }
         ctx.consume(2 * quoteOffset + length);
-        ctx.consumeSpaces();
+        ctx.consumeSpaces(" \t");
         if (!ctx.consumeIfStartsWithToken(":")) {
             return std::unexpected(ctx.makeError("Could not find key/value separator ':'"));
         }
@@ -904,6 +905,7 @@ inline ValueType peekToFindValueType(ParseContext ctx, int previousIndent) {
         return ValueType::Scalar;
     }
 
+    ctx.consumeSpaces(" \t");
     const bool skippedLines = ctx.lineIdx > initialLine;
     if (skippedLines && previousIndent >= 0 && ctx.currentIndent() <= static_cast<std::size_t>(previousIndent)) {
         return ValueType::Scalar;
@@ -951,7 +953,7 @@ std::expected<pmt::Value, ParseError> parseFlow(ParseContext& ctx, std::string_v
     TemporaryResultType result;
 
     while (!ctx.atEndOfDocument()) {
-        ctx.consumeWhitespaceAndComments();
+        ctx.consumeWhitespaceAndComments(" \t");
 
         if (ctx.atEndOfDocument()) {
             return makeError("Unexpected end of document");
@@ -977,7 +979,7 @@ std::expected<pmt::Value, ParseError> parseFlow(ParseContext& ctx, std::string_v
 
             const std::string_view localTag = !nestedTag.empty() ? nestedTag : typeTag;
 
-            ctx.consumeWhitespaceAndComments();
+            ctx.consumeWhitespaceAndComments(" \t");
 
             if (ctx.consumeIfStartsWith('[')) {
                 return parseFlow<FlowType::List>(ctx, localTag, parentIndentLevel);
@@ -1005,7 +1007,7 @@ std::expected<pmt::Value, ParseError> parseFlow(ParseContext& ctx, std::string_v
             if (result.contains(convert_string_domain(key.value()))) {
                 return ReturnType{std::unexpected(ctx.makeErrorAtColumn(std::format("Duplicate key '{}'", key.value()), keyPos))};
             }
-            ctx.consumeWhitespaceAndComments();
+            ctx.consumeWhitespaceAndComments(" \t");
             std::expected<pmt::Value, ParseError> value = parseElementValue();
             if (!value.has_value()) {
                 return ReturnType{std::unexpected(value.error())};
@@ -1017,7 +1019,7 @@ std::expected<pmt::Value, ParseError> parseFlow(ParseContext& ctx, std::string_v
         if (ctx.startsWith('#') && !isCommentStart(ctx.currentLine(), ctx.columnIdx)) {
             return makeError("Unexpected characters after scalar value");
         }
-        ctx.consumeWhitespaceAndComments();
+        ctx.consumeWhitespaceAndComments(" \t");
         if (ctx.consumeIfStartsWith(",")) {
             // continue to next value
         } else if (ctx.consumeIfStartsWith(closingChar)) {
@@ -1070,10 +1072,6 @@ inline std::expected<pmt::Value::Map, ParseError> parseMap(ParseContext& ctx, in
         if (ctx.atEndOfDocument()) {
             break;
         }
-        if (isIgnorableLine(ctx.currentLine())) {
-            ctx.skipToNextLine();
-            continue;
-        }
 
         const std::size_t line_indent = firstLine ? ctx.currentIndent(" -") : ctx.currentIndent(); // Ignore "-" if map is in a list
         if (line_indent == std::string_view::npos) {
@@ -1084,6 +1082,10 @@ inline std::expected<pmt::Value::Map, ParseError> parseMap(ParseContext& ctx, in
         if (parentIndentLevel >= 0 && line_indent <= static_cast<std::size_t>(parentIndentLevel)) {
             // indentation decreased; end of current map
             break;
+        }
+
+        if (ctx.startsWith('\t')) {
+            return std::unexpected(ctx.makeError("Tab in the indentation"));
         }
 
         firstLine = false;
@@ -1099,14 +1101,14 @@ inline std::expected<pmt::Value::Map, ParseError> parseMap(ParseContext& ctx, in
             return std::unexpected(ctx.makeErrorAtColumn(std::format("Duplicate key '{}'", key), keyPos));
         }
 
-        ctx.consumeSpaces();
+        ctx.consumeSpaces(" \t");
         std::size_t                                       tagPos   = ctx.columnIdx;
         const std::expected<std::string_view, ParseError> maybeTag = parseTag(ctx);
         if (!maybeTag.has_value()) {
             return std::unexpected(maybeTag.error());
         }
         std::string_view typeTag = maybeTag.value();
-        ctx.consumeSpaces();
+        ctx.consumeSpaces(" \t");
 
         const auto peekedType = peekToFindValueType(ctx, static_cast<int>(line_indent));
 
@@ -1163,22 +1165,14 @@ inline std::expected<pmt::Value, ParseError> parseList(ParseContext& ctx, std::s
             break;
         }
 
-        // skip completely blank/whitespace-only lines
-        if (isIgnorableLine(ctx.currentLine())) {
-            ctx.skipToNextLine();
-            continue;
-        }
-
         const std::size_t line_indent = ctx.currentIndent();
-        if (line_indent == std::string_view::npos) {
-            // whitespace-only or blank line
-            ctx.skipToNextLine();
-            continue;
-        }
-
         if (parentIndentLevel >= 0 && line_indent <= static_cast<size_t>(parentIndentLevel)) {
             // indentation decreased; end of current list
             break;
+        }
+
+        if (ctx.startsWith('\t')) {
+            return std::unexpected(ctx.makeError("Tab in the indentation"));
         }
 
         if (!ctx.consumeIfStartsWith("-")) {
@@ -1186,7 +1180,7 @@ inline std::expected<pmt::Value, ParseError> parseList(ParseContext& ctx, std::s
             return std::unexpected(ctx.makeError("Expected list item"));
         }
 
-        ctx.consumeSpaces();
+        ctx.consumeSpaces(" \t");
 
         const std::size_t itemIndent = ctx.columnIdx;
 
@@ -1201,7 +1195,7 @@ inline std::expected<pmt::Value, ParseError> parseList(ParseContext& ctx, std::s
 
         const std::string_view tag = !typeTag.empty() ? typeTag : localTag;
 
-        ctx.consumeSpaces();
+        ctx.consumeSpaces(" \t");
 
         const ValueType peekedType = peekToFindValueType(ctx, static_cast<int>(line_indent));
         switch (peekedType) {

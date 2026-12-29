@@ -1179,6 +1179,10 @@ notes: |
         gr::property_map port;
         port["port"] = "in"s;
         testYAML("port: \"in\"\t# a tab before the comment", port);
+        testYAML("port:\t\"in\"", port);
+        gr::property_map ports;
+        ports["ports"] = Tensor<pmt::Value>{pmt::Value("in"), pmt::Value("out")};
+        testYAML("ports: [in,\t\"out\"]", ports);
         expect(!yaml::deserialize("ports: [\"in\"#1, out\n]").has_value());
     };
 
@@ -1253,6 +1257,7 @@ last: |
     "a text that YAML refuses or that the reader cannot represent is refused"_test = [] {
         constexpr std::array kRefused{
             "text: |\n      \n  one\n"sv, // an empty line with more spaces than the first line
+            "text: |\n\tgain: 2\n"sv,     // a tab in place of the indentation
         };
         for (const std::string_view src : kRefused) {
             expect(!yaml::deserialize(src).has_value()) << src;
