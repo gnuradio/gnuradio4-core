@@ -272,7 +272,7 @@ unprintable_chars: !!str "\0\x01\x02\x03\x04\x05\x00\x06\x07\x08\x09\x0A\x0B\x0C
         expected["value_with_colon"]     = "value: with colon"s;
         expected["value_with_colon2"]    = "value:\n  with colon"s;
         expected["value_with_colon3"]    = "std::ranges"s;
-        expected["multiline1"]           = "First line\nSecond line\nThird line with trailing newline\nNull bytes (\x00\x00)\nThis is a quoted backslash \"\\\"\n"s;
+        expected["multiline1"]           = "First line\nSecond line\nThird line with trailing newline\nNull bytes (\\x00\\0)\nThis is a quoted backslash \"\\\"\n"s;
         expected["multiline2"]           = "This is a long paragraph that will be folded into a single line with trailing newlines This is a quoted backslash \"\\\" These are some invalid escapes \\q\\xZZ\\x\n\n"s;
         expected["multiline3"]           = "First line\nSecond line\nThird line without trailing newline"s;
         expected["multiline4"]           = "This is a long paragraph that will be folded into a single line without trailing newline"s;
@@ -289,7 +289,7 @@ unprintable_chars: !!str "\0\x01\x02\x03\x04\x05\x00\x06\x07\x08\x09\x0A\x0B\x0C
         testYAML(src, expected);
 
         constexpr std::string_view extraCharacters = R"(
-value2: !!str "string"#comment
+value2: !!str "string" #comment
 value: !!str "a string" extra
 )";
         expect(eq(formatResult(yaml::deserialize(extraCharacters)), "Error in 3:25: Unexpected characters after scalar value"sv));
@@ -704,7 +704,7 @@ value: !!str
 
         constexpr std::string_view invalidKeyComment = R"(
 value: 42 # Comment
-key#Comment: foo
+key #Comment: foo
 )";
         expect(fuzzy_eq(formatResult(yaml::deserialize(invalidKeyComment)), "Error in 3:1: Could not find key/value separator ':'"sv));
     };
@@ -1016,12 +1016,6 @@ unicode: !!str "\u1234"
 )";
         expect(fuzzy_eq(formatResult(yaml::deserialize(unicode_escapes)), "Error in 2:18: Parser limitation: Unicode escape sequences are not supported"sv));
 
-        constexpr std::string_view unicode_multiline = R"(
-unicode: !!str |-
-    \u1234
-)";
-        expect(fuzzy_eq(formatResult(yaml::deserialize(unicode_multiline)), "Error in 3:6: Parser limitation: Unicode escape sequences are not supported"sv));
-
         constexpr std::string_view multiple_documents = R"(
 ---
 value: 42
@@ -1136,6 +1130,55 @@ const boost::ut::suite<"round-trip precision"> _yamlPrecision = [] {
         const auto back = yaml::deserialize(serialized);
         expect(back.has_value());
         expect(std::signbit(back->at("negative_zero").value_or(0.0))) << "negative zero lost its sign: " << serialized;
+    };
+};
+
+const boost::ut::suite<"text rules"> _yamlTextRules = [] {
+    using namespace boost::ut;
+    using namespace std::string_literals;
+    using namespace std::string_view_literals;
+
+    "a path, a regular expression, a port name and a '#' keep every character"_test = [] {
+        constexpr std::string_view src = R"yaml(
+file_name: C:\new\take1.wav # the recording
+directory: 'C:\new\'
+escaped: "C:\\new\ttab"
+filter: !!str ^\d+\s#\x41$
+label: "channel #1"
+port: in#1
+connection: [src, in#1, '\d,\d', "a #b"]
+channels: [left, right # front, rear
+  , center]
+blank_line: "a\n  \nb"
+notes: |
+  Copy the files to
+  C:\users\x00
+)yaml";
+
+        gr::property_map expected;
+        expected["file_name"]  = "C:\\new\\take1.wav"s;
+        expected["directory"]  = "C:\\new\\"s;
+        expected["escaped"]    = "C:\\new\ttab"s;
+        expected["filter"]     = "^\\d+\\s#\\x41$"s;
+        expected["label"]      = "channel #1"s;
+        expected["port"]       = "in#1"s;
+        expected["connection"] = Tensor<pmt::Value>{pmt::Value("src"), pmt::Value("in#1"), pmt::Value("\\d,\\d"), pmt::Value("a #b")};
+        expected["channels"]   = Tensor<pmt::Value>{pmt::Value("left"), pmt::Value("right"), pmt::Value("center")};
+        expected["blank_line"] = "a\n  \nb"s;
+        expected["notes"]      = "Copy the files to\nC:\\users\\x00\n"s;
+
+        testYAML(src, expected);
+
+        gr::property_map listOfStrings;
+        listOfStrings["texts"] = Tensor<std::pmr::string>{"C:\\new", "say \"hi\""};
+        gr::property_map listOfValues;
+        listOfValues["texts"] = Tensor<pmt::Value>{pmt::Value("C:\\new"), pmt::Value("say \"hi\"")};
+        testYAML(yaml::serialize(listOfStrings), listOfValues);
+
+        gr::property_map port;
+        port["port"] = "in"s;
+        testYAML("port: \"in\"\t# a tab before the comment", port);
+        expect(!yaml::deserialize("ports: [\"in\"#1, out\n]").has_value());
     };
 };
 
