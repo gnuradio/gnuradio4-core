@@ -771,6 +771,7 @@ inline std::expected<pmt::Value, ParseError> parseScalar(ParseContext& ctx, std:
         const std::size_t          minimumIndent = static_cast<std::size_t>(currentIndentLevel + 1);
         std::optional<std::size_t> textIndent;             // the indentation of the first line with text
         std::size_t                nEmptyLines      = 0UZ; // since the last line with text
+        std::size_t                longestEmptyLine = 0UZ;
         bool                       hasLastLineBreak = false;
         bool                       wasIndented      = false; // the last line with text was indented further than the first
 
@@ -781,6 +782,7 @@ inline std::expected<pmt::Value, ParseError> parseScalar(ParseContext& ctx, std:
             const std::size_t      lineIndent = std::min(ctx.currentIndent(), line.size());
             if (lineIndent == line.size() && lineIndent <= textIndent.value_or(lineIndent)) {
                 ++nEmptyLines;
+                longestEmptyLine = std::max(longestEmptyLine, line.size());
                 continue;
             }
 
@@ -791,6 +793,9 @@ inline std::expected<pmt::Value, ParseError> parseScalar(ParseContext& ctx, std:
 
             const bool isFirstLine = !textIndent.has_value();
             if (isFirstLine) {
+                if (longestEmptyLine > lineIndent) {
+                    return std::unexpected(ctx.makeErrorAtColumn("An empty line before the multi-line string has more spaces than its first line", lineIndent));
+                }
                 textIndent = lineIndent;
             }
             const std::string_view text       = line.substr(*textIndent);
@@ -813,7 +818,7 @@ inline std::expected<pmt::Value, ParseError> parseScalar(ParseContext& ctx, std:
         // only comments may stand between the text and the next line at the indentation of the key or less
         ctx.consumeWhitespaceAndComments();
         if (!ctx.atEndOfDocument() && ctx.currentIndent() >= minimumIndent) {
-            return std::unexpected(ctx.makeError("Line is indented less than the first line of the multi-line string"));
+            return std::unexpected(ctx.makeError("Line is indented more than the key but is not part of the multi-line string"));
         }
 
         // without '-', one line break stays at the end and the empty lines after the text are dropped
