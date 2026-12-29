@@ -88,8 +88,10 @@ struct RateTagSource : Block<RateTagSource> {
             return work::Status::INSUFFICIENT_OUTPUT_ITEMS;
         }
         std::ranges::fill(outSpan | std::views::take(n), 1.0f);
-        if (_emitted == 0UZ) {
-            outSpan.publishTag(property_map{{gr::tag::SAMPLE_RATE.key(), kInputRate}}, 0UZ);
+        if (_emitted == 0UZ) { // the rate as the tag declares it, then as a float and as an integer
+            outSpan.publishTag(property_map{{gr::tag::SAMPLE_RATE.key(), static_cast<double>(kInputRate)}}, 0UZ);
+            outSpan.publishTag(property_map{{gr::tag::SAMPLE_RATE.key(), kInputRate}}, kDecimation);
+            outSpan.publishTag(property_map{{gr::tag::SAMPLE_RATE.key(), static_cast<std::int64_t>(kInputRate)}}, 2UZ * kDecimation);
         }
         _emitted += n;
         outSpan.publish(n);
@@ -102,7 +104,7 @@ struct RateTagSink : Block<RateTagSink> {
 
     GR_MAKE_REFLECTABLE(RateTagSink, in);
 
-    std::vector<float> rates;
+    std::vector<double> rates;
 
     work::Status processBulk(InputSpanLike auto& inSpan) {
         for (const Tag& tag : inSpan.rawTags) {
@@ -116,13 +118,13 @@ struct RateTagSink : Block<RateTagSink> {
         return work::Status::OK;
     }
 
-    [[nodiscard]] static std::optional<float> rateOf(const property_map& map) {
+    [[nodiscard]] static std::optional<double> rateOf(const property_map& map) {
         auto it = map.find(gr::tag::SAMPLE_RATE.key());
         if (it == map.end()) {
             return std::nullopt;
         }
-        const float* value = it->second.get_if<float>();
-        return value != nullptr ? std::optional<float>(*value) : std::nullopt;
+        const double* value = it->second.get_if<double>();
+        return value != nullptr ? std::optional<double>(*value) : std::nullopt;
     }
 };
 
@@ -885,8 +887,8 @@ const boost::ut::suite<"settings"> _settings = [] {
         expect(scheduler.exchange(std::move(flow)).has_value());
         expect(scheduler.runAndWait().has_value());
 
-        expect(ge(sink.rates.size(), 1UZ)) << "the sink must see the rate the decimator publishes at";
-        expect(std::ranges::all_of(sink.rates, [](float rate) { return rate == kOutputRate; })) << "every forwarded rate must be the output rate";
+        expect(eq(sink.rates.size(), 3UZ)) << "the sink must see each rate as a double";
+        expect(std::ranges::all_of(sink.rates, [](double rate) { return rate == static_cast<double>(kOutputRate); })) << "every forwarded rate must be the output rate";
         expect(eq(middle.settings.sample_rate.value, kInputRate)) << "the tag leaves the block's own setting at the input rate";
     };
 

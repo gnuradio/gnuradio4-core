@@ -195,8 +195,7 @@ struct ValidatingBlock : gr::Block<ValidatingBlock> {
     }
 };
 
-// declares two default-tag keys with types other than the canonical float32 sample_rate and gr::Size_t
-// num_channels, as an application using double rates does
+// holds a rate as the double its tag declares, and a channel count wider than the gr::Size_t its tag declares
 struct WideRateBlock : gr::Block<WideRateBlock> {
     gr::PortIn<float>  in;
     gr::PortOut<float> out;
@@ -233,7 +232,7 @@ struct RateSource : gr::Block<RateSource> {
     gr::PortOut<float> out;
 
     struct Settings {
-        gr::Annotated<float> sample_rate = 1.0f;
+        gr::Annotated<double> sample_rate = 1.0;
 
         GR_MAKE_REFLECTABLE(Settings, sample_rate);
     } settings;
@@ -398,24 +397,14 @@ const boost::ut::suite<"settings concurrency"> settingsConcurrencyTests = [] {
         expect(gr::settings::detail::settingsOf(block).applyInWork().value_or(gr::property_map{}).empty()) << "a tag's value was forwarded as a second tag";
     };
 
-    "a wider default-tag value is narrowed onto the canonical member type"_test = [] {
-        qa_settings::NarrowRateSink block;
-        block.init(std::make_shared<gr::Sequence>());
-        qa_settings::coupleRate(gr::settings::detail::settingsOf(block));
-
-        qa_settings::enterTag(gr::settings::detail::settingsOf(block), {{gr::tag::SAMPLE_RATE.key(), 2.4e6}});
-        std::ignore = gr::testing::applyStagedForTest(gr::settings::detail::settingsOf(block));
-
-        expect(eq(block.settings.sample_rate.value, 2.4e6f)) << "the float64 tag did not reach the float member";
-    };
-
-    "a float32 rate tag crosses a double-typed block and reaches a float sink"_test = [] {
+    "a rate tag reaches a double setting without loss and a float setting rounded"_test = [] {
+        constexpr double             kRate = 61440000.5; // no float holds it
         gr::scheduler::Simple<>      scheduler;
         qa_settings::WideRateBlock*  wideBlock = nullptr;
         qa_settings::NarrowRateSink* sink      = nullptr;
         {
             gr::Graph flow;
-            auto&     source = flow.emplaceBlock<qa_settings::RateSource>({{"sample_rate", 2.4e6f}});
+            auto&     source = flow.emplaceBlock<qa_settings::RateSource>({{"sample_rate", kRate}});
             wideBlock        = &flow.emplaceBlock<qa_settings::WideRateBlock>();
             sink             = &flow.emplaceBlock<qa_settings::NarrowRateSink>();
             qa_settings::coupleRate(gr::settings::detail::settingsOf(*wideBlock));
@@ -427,8 +416,8 @@ const boost::ut::suite<"settings concurrency"> settingsConcurrencyTests = [] {
 
         expect(scheduler.runAndWait().has_value()) << "the graph did not run to completion";
         expect(gt(sink->nReceived, 0UZ)) << "the sink received nothing";
-        expect(eq(wideBlock->settings.sample_rate.value, 2.4e6)) << "the float32 rate tag did not reach the double member";
-        expect(eq(sink->settings.sample_rate.value, 2.4e6f)) << "the rate tag that crossed the double-typed block did not reach the float member";
+        expect(eq(wideBlock->settings.sample_rate.value, kRate)) << "the double member does not hold the tag's rate";
+        expect(eq(sink->settings.sample_rate.value, static_cast<float>(kRate))) << "the rate tag that crossed the double-typed block did not reach the float member";
     };
 
     "a default-tag value the graph cannot convert does not stop the graph"_test = [] {

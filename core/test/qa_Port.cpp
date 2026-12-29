@@ -588,16 +588,16 @@ const boost::ut::suite<"PortMetaInfo"> _pmi = [] { // NOSONAR (N.B. lambda size)
 
     "default ctor"_test = [] {
         PortMetaInfo metaInfo;
-        expect(eq(metaInfo.sample_rate.value, 1.f));
+        expect(eq(metaInfo.sample_rate.value, 1.0));
         expect(eq(metaInfo.signal_name.value, "<unnamed>"s));
     };
 
     "initializer list ctor"_test = [] {
-        PortMetaInfo portMetaInfo({{gr::tag::SAMPLE_RATE.name(), 48000.f}, {gr::tag::SIGNAL_NAME.name(), "TestSignal"}, //
+        PortMetaInfo portMetaInfo({{gr::tag::SAMPLE_RATE.name(), 48000.0}, {gr::tag::SIGNAL_NAME.name(), "TestSignal"}, //
             {gr::tag::SIGNAL_QUANTITY.name(), "voltage"}, {gr::tag::SIGNAL_UNIT.name(), "V"},                           //
             {gr::tag::SIGNAL_MIN.name(), -1.f}, {gr::tag::SIGNAL_MAX.name(), 1.f}});
 
-        expect(eq(48000.f, portMetaInfo.sample_rate.value));
+        expect(eq(48000.0, portMetaInfo.sample_rate.value));
         expect(eq("TestSignal"s, portMetaInfo.signal_name.value));
         expect(eq("voltage"s, portMetaInfo.signal_quantity.value));
         expect(eq("V"s, portMetaInfo.signal_unit.value));
@@ -616,14 +616,14 @@ const boost::ut::suite<"PortMetaInfo"> _pmi = [] { // NOSONAR (N.B. lambda size)
         property_map props;
         props["data_type"]                 = "f32_42";          // this field won't be updated, not in auto_update
         props["name"]                      = "TestPortName_42"; // this field won't be updated, not in auto_update
-        props[tag::SAMPLE_RATE.name()]     = 48000.f;
+        props[tag::SAMPLE_RATE.name()]     = 61440000.5;        // no float holds it
         props[tag::SIGNAL_NAME.name()]     = std::string("IF");
         props[tag::SIGNAL_QUANTITY.name()] = std::string("voltage");
         props[tag::SIGNAL_UNIT.name()]     = std::string("[V]");
         props[tag::SIGNAL_MIN.name()]      = -1.f;
         props[tag::SIGNAL_MAX.name()]      = 1.f;
         expect(metaInfo.update(props).has_value());
-        expect(eq(metaInfo.sample_rate.value, 48000.f));
+        expect(eq(metaInfo.sample_rate.value, 61440000.5));
         expect(eq(metaInfo.signal_name.value, "IF"s));
         expect(eq(metaInfo.signal_quantity.value, "voltage"s));
         expect(eq(metaInfo.signal_unit.value, "[V]"s));
@@ -633,7 +633,7 @@ const boost::ut::suite<"PortMetaInfo"> _pmi = [] { // NOSONAR (N.B. lambda size)
         const property_map out = metaInfo.get();
         expect(eq(out.at("data_type").value_or(std::string()), "f32"s));
         expect(eq(out.at("name").value_or(std::string()), "TestPortName"s));
-        expect(eq(out.at(tag::SAMPLE_RATE.name()).value_or(0.0f), 48000.f));
+        expect(eq(out.at(tag::SAMPLE_RATE.name()).value_or(0.0), 61440000.5));
         expect(eq(out.at(tag::SIGNAL_NAME.name()).value_or(std::string()), "IF"s));
         expect(eq(out.at(tag::SIGNAL_QUANTITY.name()).value_or(std::string()), "voltage"s));
         expect(eq(out.at(tag::SIGNAL_UNIT.name()).value_or(std::string()), "[V]"s));
@@ -643,10 +643,11 @@ const boost::ut::suite<"PortMetaInfo"> _pmi = [] { // NOSONAR (N.B. lambda size)
 
     "update value out of the member's range"_test = [] {
         PortMetaInfo metaInfo;
+        metaInfo.signal_max = 2.f;
         property_map outOfRange;
-        outOfRange[tag::SAMPLE_RATE.name()] = 1e300; // convertible type, unrepresentable value
+        outOfRange[tag::SIGNAL_MAX.name()] = 1e300; // convertible type, unrepresentable value
         expect(!metaInfo.update(outOfRange).has_value());
-        expect(eq(metaInfo.sample_rate.value, 1.f));
+        expect(eq(metaInfo.signal_max.value, 2.f));
     };
 
     "update applies the convertible keys and reports the others"_test = [] {
@@ -654,12 +655,12 @@ const boost::ut::suite<"PortMetaInfo"> _pmi = [] { // NOSONAR (N.B. lambda size)
         property_map p;
         metaInfo.auto_update = {gr::tag::SAMPLE_RATE.name(), gr::tag::SIGNAL_MIN.name(), gr::tag::SIGNAL_MAX.name()};
 
-        p[gr::tag::SAMPLE_RATE.name()] = 42.f;                             // matching type
+        p[gr::tag::SAMPLE_RATE.name()] = 42.0;                             // matching type
         p[gr::tag::SIGNAL_MIN.name()]  = std::string("wrong_type_string"); // no conversion to float exists
         p[gr::tag::SIGNAL_MAX.name()]  = 42.;                              // float64 narrowed onto the float member
 
         expect(!metaInfo.update(p).has_value());
-        expect(eq(metaInfo.sample_rate.value, 42.f));
+        expect(eq(metaInfo.sample_rate.value, 42.0));
         expect(eq(metaInfo.signal_max.value, 42.f));
         expect(eq(metaInfo.signal_min.value, std::numeric_limits<float>::lowest())); // default value
     };
@@ -667,13 +668,13 @@ const boost::ut::suite<"PortMetaInfo"> _pmi = [] { // NOSONAR (N.B. lambda size)
     "reset auto_update"_test = [] {
         PortMetaInfo portMetaInfo;
         property_map p;
-        p[tag::SAMPLE_RATE.name()] = 42.f;
+        p[tag::SAMPLE_RATE.name()] = 42.0;
         expect(portMetaInfo.update(p).has_value());
-        expect(eq(portMetaInfo.sample_rate.value, 42.f));
+        expect(eq(portMetaInfo.sample_rate.value, 42.0));
         portMetaInfo.auto_update.clear();
-        p[tag::SAMPLE_RATE.name()] = 99.f;
+        p[tag::SAMPLE_RATE.name()] = 99.0;
         expect(portMetaInfo.update(p).has_value()); // shouldn't update
-        expect(eq(portMetaInfo.sample_rate.value, 42.f));
+        expect(eq(portMetaInfo.sample_rate.value, 42.0));
         portMetaInfo.reset();
         expect(portMetaInfo.auto_update.contains(gr::tag::SAMPLE_RATE.name()));
         expect(portMetaInfo.auto_update.contains(gr::tag::SIGNAL_NAME.name()));
@@ -681,46 +682,46 @@ const boost::ut::suite<"PortMetaInfo"> _pmi = [] { // NOSONAR (N.B. lambda size)
         expect(portMetaInfo.auto_update.contains(gr::tag::SIGNAL_UNIT.name()));
         expect(portMetaInfo.auto_update.contains(gr::tag::SIGNAL_MIN.name()));
         expect(portMetaInfo.auto_update.contains(gr::tag::SIGNAL_MAX.name()));
-        expect(eq(portMetaInfo.sample_rate.value, 42.f)); // shouldn't reset sample_rate
+        expect(eq(portMetaInfo.sample_rate.value, 42.0)); // shouldn't reset sample_rate
         expect(portMetaInfo.update(p).has_value());
-        expect(eq(portMetaInfo.sample_rate.value, 99.f));
+        expect(eq(portMetaInfo.sample_rate.value, 99.0));
     };
 
     // extra tests
     "auto_update subset only updates selected keys"_test = [] {
         PortMetaInfo m;
-        m.sample_rate = 1.0f;
+        m.sample_rate = 1.0;
         m.signal_name = "orig"s;
         m.auto_update = {gr::tag::SAMPLE_RATE.name()}; // Only SAMPLE_RATE will be updated
 
         property_map p;
-        p[gr::tag::SAMPLE_RATE.name()] = 12345.f;
+        p[gr::tag::SAMPLE_RATE.name()] = 12345.0;
         p[gr::tag::SIGNAL_NAME.name()] = std::string("new-name");
 
         expect(m.update(p).has_value());
-        expect(eq(m.sample_rate.value, 12345.f));
+        expect(eq(m.sample_rate.value, 12345.0));
         expect(eq(m.signal_name.value, "orig"s)); // unchanged
     };
 
     "updateFromTag sets a field from its gr: key alone"_test = [] {
         PortMetaInfo m{"f32"};
         property_map tagMap;
-        tagMap[gr::tag::SAMPLE_RATE.key()] = 12345.f;
+        tagMap[gr::tag::SAMPLE_RATE.key()] = 12345.0;
         tagMap[gr::tag::SIGNAL_NAME.key()] = std::string("tagged");
         expect(m.updateFromTag(tagMap).has_value());
-        expect(eq(m.sample_rate.value, 12345.f));
+        expect(eq(m.sample_rate.value, 12345.0));
         expect(eq(m.signal_name.value, "tagged"s));
 
         property_map otherKeys;
         otherKeys[gr::tag::SAMPLE_RATE.name()]                                          = 1.f;
         otherKeys[std::pmr::string(std::format("foo:{}", gr::tag::SIGNAL_NAME.name()))] = std::string("foreign");
         expect(m.updateFromTag(otherKeys).has_value());
-        expect(eq(m.sample_rate.value, 12345.f)) << "a bare sample_rate key updates the field";
+        expect(eq(m.sample_rate.value, 12345.0)) << "a bare sample_rate key updates the field";
         expect(eq(m.signal_name.value, "tagged"s)) << "a key in another domain updates the field";
 
-        m.sample_rate = 2.f;
+        m.sample_rate = 2.0;
         expect(m.update(tagMap).has_value());
-        expect(eq(m.sample_rate.value, 2.f)) << "update() takes a gr: key for a field name";
+        expect(eq(m.sample_rate.value, 2.0)) << "update() takes a gr: key for a field name";
     };
 };
 
@@ -1015,13 +1016,16 @@ const boost::ut::suite<"Port PMR resource access"> portResourceTests = [] {
         expect(eq(nameIt->second.value_or(std::string_view{}), std::string_view("GPS_PPS")));
     };
 
-    "tag::put with a DefaultTag writes its gr: key"_test = [] {
+    "tag::put with a DefaultTag writes its gr: key and the type it declares"_test = [] {
         PortOut<float> out;
         auto           tagMap = out.makeTagMap();
 
         tag::put(tagMap, tag::TRIGGER_NAME, std::string("GPS_PPS"));
         tag::put(tagMap, tag::TRIGGER_TIME, std::uint64_t{123456789});
-        tag::put(tagMap, tag::TRIGGER_OFFSET, 0.5f);
+        tag::put(tagMap, tag::TRIGGER_OFFSET, 0.5);
+        tag::put(tagMap, tag::SAMPLE_RATE, 48000.f);
+        tag::put(tagMap, tag::SIGNAL_NAME, std::string_view("IF"));
+        static_assert(!tag::detail::StorableAs<int, gr::Size_t> && !tag::detail::StorableAs<const char*, bool>, "a value that the key could change is taken");
 
         expect(tagMap.contains(std::pmr::string(tag::TRIGGER_NAME.key()))) << "the gr: key is not used";
         expect(tagMap.contains(std::pmr::string(tag::TRIGGER_TIME.key())));
@@ -1029,6 +1033,9 @@ const boost::ut::suite<"Port PMR resource access"> portResourceTests = [] {
         expect(!tagMap.contains(std::pmr::string(tag::TRIGGER_NAME.name()))) << "the bare name is used";
 
         expect(eq(tagMap[std::pmr::string(tag::TRIGGER_TIME.key())].value_or(std::uint64_t{0}), std::uint64_t{123456789}));
+        expect(eq(tagMap[std::pmr::string(tag::SAMPLE_RATE.key())].value_or(0.0), 48000.0)) << "a float rate is not stored as the declared double";
+        expect(eq(tagMap[std::pmr::string(tag::TRIGGER_OFFSET.key())].value_or(0.f), 0.5f)) << "a double offset is not stored as the declared float";
+        expect(eq(tagMap[std::pmr::string(tag::SIGNAL_NAME.key())].value_or(std::string_view{}), std::string_view("IF")));
     };
 };
 

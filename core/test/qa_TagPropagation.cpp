@@ -1052,7 +1052,7 @@ const boost::ut::suite<"uniform tag propagation"> _uniformTagPropagation = [] {
         const pmt::Value* rate = valueOf(arrived, gr::tag::SAMPLE_RATE.key());
         expect(rate != nullptr);
         if (rate != nullptr) {
-            expect(eq(rate->value_or<float>(0.f), kUpstreamRate)) << "the block's capped rate replaces the value the tag carried";
+            expect(eq(rate->value_or<double>(0.0), static_cast<double>(kUpstreamRate))) << "the block's capped rate replaces the value the tag carried";
         }
 
         const pmt::Value* custom = valueOf(arrived, kCustomKey);
@@ -1185,7 +1185,7 @@ const boost::ut::suite<"uniform tag propagation"> _uniformTagPropagation = [] {
         const pmt::Value* rate = valueOf(arrived, gr::tag::SAMPLE_RATE.key());
         expect(rate != nullptr);
         if (rate != nullptr) {
-            expect(eq(rate->value_or<float>(0.f), kUpstreamRate)) << "the block forwards its own rate in place of the end tag's";
+            expect(eq(rate->value_or<double>(0.0), static_cast<double>(kUpstreamRate))) << "the block forwards its own rate in place of the end tag's";
         }
     };
 
@@ -1299,7 +1299,7 @@ const boost::ut::suite<"strided tag propagation"> _stridedTagPropagation = [] {
         if (!rates.empty()) {
             expect(eq(rates.front().index, nextChunkOutput(kChunk))) << "the rate leaves at the next chunk";
             const pmt::Value* rate = valueOf(rates.front().map, gr::tag::SAMPLE_RATE.key());
-            expect(rate != nullptr && rate->value_or(0.f) == kUpstreamRate * kRatio) << "the rate is not the upstream rate at the output rate";
+            expect(rate != nullptr && rate->value_or(0.0) == static_cast<double>(kUpstreamRate * kRatio)) << "the rate is not the upstream rate at the output rate";
         }
         expectFramesOnStride<SkippingDecimator>("first skipped sample", result.samples, kSamples);
     };

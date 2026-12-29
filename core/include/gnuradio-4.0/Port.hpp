@@ -203,7 +203,7 @@ Follows the ISO 80000-1:2022 Quantities and Units conventions:
 
     Annotated<std::string, Doc<"portable port data type name">>                                       data_type = "<unknown>";
     Annotated<std::string, Doc<"port name">>                                                          name;
-    Annotated<float, Doc<"sampling rate in samples per second (Hz)">>                                 sample_rate = 1.f;
+    Annotated<double, Doc<"sampling rate in samples per second (Hz)">>                                sample_rate = 1.0;
     Annotated<std::string, Doc<"name of the signal">>                                                 signal_name = "<unnamed>";
     Annotated<std::string, Doc<"physical quantity (e.g., 'voltage'). Follows ISO 80000-1:2022.">>     signal_quantity{};
     Annotated<std::string, Doc<"unit of measurement (e.g., '[V]', '[m]'). Follows ISO 80000-1:2022">> signal_unit{};

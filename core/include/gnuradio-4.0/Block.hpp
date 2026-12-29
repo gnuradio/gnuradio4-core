@@ -1408,7 +1408,8 @@ public:
         }
     }
 
-    /// the settings hold the input rate, so a resampling block substitutes the rate it publishes at
+    /// the settings hold the input rate. A resampling block replaces it in the tag with its output rate, a double whichever
+    /// number type the tag held
     void scaleSampleRateByChunkRatio(property_map& parameters) const noexcept {
         if constexpr (ResamplingControl::kEnabled) {
             if (input_chunk_size == output_chunk_size) {
@@ -1418,8 +1419,8 @@ public:
             if (it == parameters.end()) {
                 return;
             }
-            if (const float* inputRate = it->second.template get_if<float>(); inputRate != nullptr) {
-                it->second = static_cast<float>(output_chunk_size) / static_cast<float>(input_chunk_size) * (*inputRate);
+            if (const auto inputRate = pmt::convert_numerically<double>(it->second); inputRate.has_value()) {
+                it->second = *inputRate * static_cast<double>(output_chunk_size) / static_cast<double>(input_chunk_size);
             }
         }
     }

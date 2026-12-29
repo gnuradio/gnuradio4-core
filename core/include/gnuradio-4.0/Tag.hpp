@@ -2,7 +2,9 @@
 #define GNURADIO_TAG_HPP
 
 #include <algorithm>
+#include <concepts>
 #include <exception> // for std::terminate
+#include <type_traits>
 #include <vector>
 
 #include <gnuradio-4.0/meta/formatter.hpp>
@@ -229,8 +231,8 @@ constexpr bool operator==(const TOtherString& str, const DefaultTag<Key, PMT_TYP
 }
 
 namespace tag { // definition of default tags and names
-inline EM_CONSTEXPR_STATIC DefaultTag<"sample_rate", float, "Hz", "signal sample rate"> SAMPLE_RATE;
-inline EM_CONSTEXPR_STATIC DefaultTag<"sample_rate", float, "Hz", "signal sample rate"> SIGNAL_RATE;
+inline EM_CONSTEXPR_STATIC DefaultTag<"sample_rate", double, "Hz", "signal sample rate"> SAMPLE_RATE;
+inline EM_CONSTEXPR_STATIC DefaultTag<"sample_rate", double, "Hz", "signal sample rate"> SIGNAL_RATE;
 inline EM_CONSTEXPR_STATIC DefaultTag<"signal_name", std::string, "", "signal name"> SIGNAL_NAME;
 inline EM_CONSTEXPR_STATIC DefaultTag<"num_channels", gr::Size_t, "", "interleaved channel count"> NUM_CHANNELS;
 inline EM_CONSTEXPR_STATIC DefaultTag<"signal_quantity", std::string, "", "signal quantity"> SIGNAL_QUANTITY;
@@ -260,10 +262,25 @@ inline void put(property_map& map, std::string_view key, T&& value) {
     map[std::pmr::string(key, res)] = pmt::Value(std::forward<T>(value), res);
 }
 
+namespace detail {
+/// a floating-point key takes any number; an integer or bool key takes a number that converts without narrowing
+template<typename T, typename PMT_TYPE>
+concept StorableAs = (std::floating_point<PMT_TYPE> && std::convertible_to<T, PMT_TYPE>)                       //
+                     || (std::integral<PMT_TYPE> && requires(T&& value) { PMT_TYPE{std::forward<T>(value)}; }) //
+                     || (!std::is_arithmetic_v<PMT_TYPE> && std::convertible_to<T, PMT_TYPE>)                  //
+                     || (std::same_as<PMT_TYPE, std::string> && std::constructible_from<std::string, T>);
+} // namespace detail
+
+/// writes a value under the tag's key as the type the tag declares
 template<typename T, fixed_string Key, typename PMT_TYPE, fixed_string Unit, fixed_string Description>
+requires detail::StorableAs<T, PMT_TYPE>
 inline void put(property_map& map, const DefaultTag<Key, PMT_TYPE, Unit, Description>& defaultTag, T&& value) {
-    auto* res                                    = map.get_allocator().resource();
-    map[std::pmr::string(defaultTag.key(), res)] = pmt::Value(std::forward<T>(value), res);
+    auto* res = map.get_allocator().resource();
+    if constexpr (std::is_arithmetic_v<PMT_TYPE>) {
+        map[std::pmr::string(defaultTag.key(), res)] = pmt::Value(static_cast<PMT_TYPE>(std::forward<T>(value)), res);
+    } else { // pmt::Value stores every text type as one type, and every map type as one type
+        map[std::pmr::string(defaultTag.key(), res)] = pmt::Value(std::forward<T>(value), res);
+    }
 }
 
 } // namespace tag
