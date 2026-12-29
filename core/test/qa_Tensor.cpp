@@ -13,6 +13,7 @@
 #include <ranges>
 #include <span>
 #include <stdexcept>
+#include <tuple>
 #include <type_traits>
 #include <vector>
 
@@ -1403,6 +1404,21 @@ const boost::ut::suite<"TensorView"> _tensorView = [] {
 
             expect(eq(static_view.rank(), 2UZ));
             expect(eq((static_view[1, 2]), (static_tensor[1, 2])));
+        };
+
+        "a view with fixed extents takes only a source it can read"_test = [] {
+            Tensor<int>        tensor({3UZ, 2UZ}, {1, 2, 3, 4, 5, 6});
+            const Tensor<int>& constant = tensor;
+
+            TensorView<const int, 2, 2> firstRows = constant.slice({{0, 2}, {0, 2}});
+            expect(eq((firstRows[1, 0]), 3));
+
+            Tensor<int, std::dynamic_extent, 4> empty;
+            expect(eq(TensorView<int, std::dynamic_extent, 4>(empty).size(), 0UZ)) << "a tensor without elements";
+
+            expect(throws([&] { std::ignore = TensorView<const int, 2, 3>(constant.transpose()); })) << "a transposed view";
+            expect(throws([&] { std::ignore = TensorView<int, 3, 1>(tensor.slice({{0, 3}, {0, 1}})); })) << "one column of two";
+            expect(throws([&] { std::ignore = TensorView<int, 2, 3>(tensor); })) << "a tensor of 3 by 2";
         };
     };
 
