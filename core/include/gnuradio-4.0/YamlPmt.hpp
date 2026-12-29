@@ -217,9 +217,11 @@ void serialize(std::ostream& os, const pmt::Value& var, int level, std::span<con
             os << ")\n";
         } else if constexpr (std::is_same_v<T, std::string> || std::is_same_v<T, std::string_view> || std::is_same_v<T, std::pmr::string>) {
             // Use multiline for strings containing newlines and printable characters only.
-            // The reader drops the spaces of a line that holds nothing else. Such a string is quoted.
-            const bool hasSpacesOnlyLine = std::ranges::any_of(value | std::views::split('\n'), [](const auto& line) { return !std::ranges::empty(line) && std::ranges::all_of(line, [](char c) { return c == ' '; }); });
-            const bool multiline         = value.contains('\n') && !hasSpacesOnlyLine && std::ranges::all_of(value, [](unsigned char c) { return std::isprint(c) || c == '\n'; });
+            // The reader drops the spaces of a line that holds nothing else, and the indentation of the first line with text.
+            // A string that has either is quoted.
+            const bool        hasSpacesOnlyLine = std::ranges::any_of(value | std::views::split('\n'), [](const auto& line) { return !std::ranges::empty(line) && std::ranges::all_of(line, [](char c) { return c == ' '; }); });
+            const std::size_t firstText         = value.find_first_not_of('\n');
+            const bool        multiline         = value.contains('\n') && !hasSpacesOnlyLine && (firstText == T::npos || value[firstText] != ' ') && std::ranges::all_of(value, [](unsigned char c) { return std::isprint(c) || c == '\n'; });
             serializeString(os, value, level, multiline);
         } else if constexpr (std::same_as<T, pmt::Value::Map>) {
             // flow-style formatting
@@ -765,8 +767,9 @@ inline std::expected<pmt::Value, ParseError> parseScalar(ParseContext& ctx, std:
         if (length > 0) {
             return std::unexpected(ctx.makeError("Unexpected characters after multi-line indicator"));
         }
-        std::ostringstream oss;
-        const std::size_t  expectedIndent = static_cast<std::size_t>(currentIndentLevel + 2);
+        std::ostringstream         oss;
+        const std::size_t          minimumIndent = static_cast<std::size_t>(currentIndentLevel + 1);
+        std::optional<std::size_t> textIndent; // the indentation of the first line with text
 
         bool firstLine = true;
         ctx.skipToNextLine();
@@ -781,12 +784,15 @@ inline std::expected<pmt::Value, ParseError> parseScalar(ParseContext& ctx, std:
                 continue;
             }
 
-            if (lineIndent < expectedIndent) {
+            if (lineIndent < textIndent.value_or(minimumIndent)) {
                 // indentation decreased; end of multi-line string
                 break;
             }
+            if (!textIndent) {
+                textIndent = lineIndent;
+            }
 
-            ctx.consume(expectedIndent);
+            ctx.consume(*textIndent);
             if (indicator == '>' && !firstLine) {
                 oss << ' ';
             }
@@ -795,6 +801,12 @@ inline std::expected<pmt::Value, ParseError> parseScalar(ParseContext& ctx, std:
                 oss << '\n';
             }
             firstLine = false;
+        }
+
+        // only comments may stand between the text and the next line at the indentation of the key or less
+        ctx.consumeWhitespaceAndComments();
+        if (!ctx.atEndOfDocument() && ctx.currentIndent() >= minimumIndent) {
+            return std::unexpected(ctx.makeError("Line is indented less than the first line of the multi-line string"));
         }
 
         std::string result = oss.str();
@@ -814,7 +826,6 @@ inline std::expected<pmt::Value, ParseError> parseScalar(ParseContext& ctx, std:
                 result.push_back('\n');
             }
         }
-        ctx.consumeSpaces();
         return pmt::Value(result);
     }
 
