@@ -519,7 +519,7 @@ sample of the block's next output:
 
 ```cpp
 struct Settings {
-    gr::Annotated<float, gr::Unit<"Hz">> sample_rate = 1.f;
+    gr::Annotated<double, gr::Unit<"Hz">> sample_rate = 1.0;
 
     GR_MAKE_REFLECTABLE(Settings, sample_rate);
 } settings;
@@ -592,7 +592,8 @@ Example — a 10× decimator:
 ```
 
 The ratio is applied to the `gr:sample_rate` a forwarded tag carries, so the block's own stored
-`sample_rate` stays at the rate it is fed. A block with no `sample_rate` setting also publishes the
+`sample_rate` stays at the rate it is fed. The scaled value is a `double`,
+whichever number type the tag carried. A block with no `sample_rate` setting also publishes the
 scaled value. A block's own forwarded settings leave as the block named them. The decimation block only needs
 to set `input_chunk_size` in `applySettings`:
 
@@ -646,13 +647,15 @@ meaning given here. Code names them through the constants in `gr::tag::`
 (`gr::tag::SAMPLE_RATE.key()` is `"gr:sample_rate"`, and `.name()` is `"sample_rate"`). A bare
 `sample_rate` is a key in the default domain and means nothing to the framework. Keys are aligned
 with the [SigMF](https://sigmf.org/) standard for interoperability. A `gr:` key's value has the
-type of its constant's `value_type`.
+type of its constant's `value_type`. `gr::tag::put(map, gr::tag::SAMPLE_RATE, rate)` converts a number
+to that type. A map filled in another way holds the type it was given. A block that reads
+`gr:sample_rate` from a tag accepts a `float` and a `double`.
 
 ### Signal description
 
 | Key                  | Type          | Unit | Purpose                                                               |
 | -------------------- | ------------- | ---- | --------------------------------------------------------------------- |
-| `gr:sample_rate`     | `float`       | Hz   | sample rate of the stream. Auto-adjusted by decimation/interpolation. |
+| `gr:sample_rate`     | `double`      | Hz   | sample rate of the stream. Auto-adjusted by decimation/interpolation. |
 | `gr:frequency`       | `double`      | Hz   | center frequency of the stream                                        |
 | `gr:signal_name`     | `std::string` |      | human-readable signal name (e.g., `"RF_pickup_H"`)                    |
 | `gr:num_channels`    | `gr::Size_t`  |      | interleaved channel count (for multi-channel streams)                 |

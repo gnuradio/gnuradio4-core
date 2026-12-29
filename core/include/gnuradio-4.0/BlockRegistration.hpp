@@ -46,7 +46,8 @@
 // The layout of `CircularBuffer`'s shared state crosses the boundary with the stream ring. The host asks a plugin's
 // port through virtual calls whether that ring is host-accessible and for the identity that tells one ring from another.
 // ABI 20 adds plugin declaration lookup and separates type declarations from instance metadata in BlockModel.
-#define GR_PLUGIN_CURRENT_ABI_VERSION 20
+// ABI 21 holds a port's sample rate as a double in PortMetaInfo.
+#define GR_PLUGIN_CURRENT_ABI_VERSION 21
 
 namespace gr {
 

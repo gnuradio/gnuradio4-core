@@ -260,8 +260,8 @@ can have an observed `initialValue` but has no `default`. The report omits visib
 fields. An empty collection keeps its name and reports `instantiated: false`.
 Sample bounds describe instantiated ports only.
 
-Plugin ABI 20 requires a coordinated rebuild of hosts, schedulers and block libraries.
-ABI 19 hosts and plugins lack the declaration lookup interface. Rebuild all plugins with the same SDK as the host before switching plugin directories.
+Plugin ABI 21 requires a coordinated rebuild of hosts, schedulers and block libraries.
+ABI 19 hosts and plugins lack the declaration lookup interface. ABI 20 hosts and plugins hold a port's sample rate as a float. Rebuild all plugins with the same SDK as the host before switching plugin directories.
 Remove `gr::Drawable` and `gr::Visible` from block definitions. Keep rendering and layout
 in the consumer. Keep type declarations in the block source and application-authored metadata in the instance map.
 Use a clean plugin directory for each SDK. The loader checks the plugin interface and block
@@ -975,8 +975,8 @@ size of a step. Inside the hook the block may:
   `Status`;
 - fail a key where doing the thing fails, `this->fail(s.level, "runs 10 at most")`. At the setup
   a failure refuses the block;
-- hand a value downstream, `this->forwardTag("gr:sample_rate", rate)`; what the hook forwards at the
-  setup is dropped.
+- hand a value downstream, `this->forwardTag("gr:sample_rate", rate)` with `rate` a `double`; what the
+  hook forwards at the setup is dropped.
 
 A throw from the hook, a `fail()` of any setting or status value, and an assigned value outside its
 limits each take back every key the batch changed and every setting the hook assigned, none
@@ -1258,7 +1258,7 @@ The constants in `gr::tag::` hold the `gr:` keys.
 
 | Key                                   | Type          | Description                        |
 | ------------------------------------- | ------------- | ---------------------------------- |
-| `"gr:sample_rate"`                    | `float`       | signal sample rate [Hz]            |
+| `"gr:sample_rate"`                    | `double`      | signal sample rate [Hz]            |
 | `"gr:signal_name"`                    | `std::string` | signal name                        |
 | `"gr:signal_quantity"`                | `std::string` | physical quantity (e.g. "voltage") |
 | `"gr:signal_unit"`                    | `std::string` | SI unit (e.g. "[V]")               |
