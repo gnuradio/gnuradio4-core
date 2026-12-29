@@ -987,9 +987,13 @@ std::expected<pmt::Value, ParseError> parseFlow(ParseContext& ctx, std::string_v
             }
             result.emplace_back(value.value());
         } else {
-            std::expected<std::string, ParseError> key = parseKey(ctx, ",");
+            const std::size_t                      keyPos = ctx.columnIdx;
+            std::expected<std::string, ParseError> key    = parseKey(ctx, ",");
             if (!key.has_value()) {
                 return ReturnType{std::unexpected(key.error())};
+            }
+            if (result.contains(convert_string_domain(key.value()))) {
+                return ReturnType{std::unexpected(ctx.makeErrorAtColumn(std::format("Duplicate key '{}'", key.value()), keyPos))};
             }
             ctx.consumeWhitespaceAndComments();
             std::expected<pmt::Value, ParseError> value = parseElementValue();
@@ -1074,12 +1078,16 @@ inline std::expected<pmt::Value::Map, ParseError> parseMap(ParseContext& ctx, in
 
         firstLine = false;
 
+        const std::size_t                            keyPos   = ctx.columnIdx;
         const std::expected<std::string, ParseError> maybeKey = parseKey(ctx);
         if (!maybeKey.has_value()) {
             return std::unexpected(maybeKey.error());
         }
 
         std::string key = maybeKey.value();
+        if (map.contains(convert_string_domain(key))) {
+            return std::unexpected(ctx.makeErrorAtColumn(std::format("Duplicate key '{}'", key), keyPos));
+        }
 
         ctx.consumeSpaces();
         std::size_t                                       tagPos   = ctx.columnIdx;

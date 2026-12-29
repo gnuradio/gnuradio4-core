@@ -175,6 +175,7 @@ struct YamlDefinitionsLoader {
             }
             const auto indexMap = gr::pmt::yaml::deserialize(*indexContent);
             if (!indexMap) {
+                std::println("warning: block definition index {} skipped: not valid YAML ({}, line {})", joinUri(uriBase, "index.yaml"), indexMap.error().message, indexMap.error().line);
                 continue;
             }
             const auto assetsList = getMapField(*indexMap, "assets", gr::Tensor<gr::pmt::Value>{});
