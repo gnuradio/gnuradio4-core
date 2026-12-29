@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <concepts>
 #include <cstddef>
 #include <memory>
 #include <span>
@@ -32,12 +33,14 @@ namespace gr {
  * `push_back` writes to both halves and decrements the dirty count as old elements are
  * discarded, so no bulk sync is needed on the push_back path.
  *
+ * Element access is read-only. `push_front`, `push_back` and `reset` write the elements.
+ *
  * ### Key Operations
  * - `push_front(const T&)`: Add new item, drop oldest if full, index `[0]` is newest.
  * - `push_back(const T&)`: Add new item, drop oldest if full, index `[0]` is oldest.
  * - `pop_front()`, `pop_back()`: Remove from logical front/back of the ring.
  * - `front()`, `back()`: Returns the first/last item in logical order.
- * - `operator[](i)`, `at(i)`: Unchecked/checked access.
+ * - `operator[](i)`, `at(i)`: Unchecked/checked read access.
  * - `resize(...)` (dynamic-only): Adjust capacity, preserving existing data.
  * - `get_span(...)`: Obtain a contiguous view across wrap boundaries.
  *
@@ -66,6 +69,8 @@ namespace gr {
  */
 template<typename T, std::size_t N = std::dynamic_extent, typename Allocator = std::allocator<T>>
 class HistoryBuffer {
+    static_assert(!std::same_as<T, bool> || N != std::dynamic_extent, "HistoryBuffer<bool> needs a fixed capacity");
+
     using signed_index_type = std::make_signed_t<std::size_t>;
     using buffer_type       = typename std::conditional_t<N == std::dynamic_extent, std::vector<T, Allocator>, std::array<T, N * 2>>;
 
@@ -298,16 +303,7 @@ public:
     /**
      * @brief unchecked accesses of the element at the specified logical index.
      */
-    constexpr T& operator[](std::size_t index) noexcept { return _buffer[map_index(index)]; }
-
     [[nodiscard]] constexpr const T& operator[](std::size_t index) const noexcept { return _buffer[map_index(index)]; }
-
-    [[nodiscard]] constexpr T& at(std::size_t index) noexcept(false) {
-        if (index >= _size) {
-            throw std::out_of_range(std::format("index {} out of range [0, {})", index, _size));
-        }
-        return _buffer[map_index(index)];
-    }
 
     [[nodiscard]] constexpr const T& at(std::size_t index) const noexcept(false) {
         if (index >= _size) {
@@ -316,11 +312,7 @@ public:
         return _buffer[map_index(index)];
     }
 
-    [[nodiscard]] constexpr T& front() noexcept { return _buffer[map_index(0)]; }
-
     [[nodiscard]] constexpr const T& front() const noexcept { return _buffer[map_index(0)]; }
-
-    [[nodiscard]] constexpr T& back() noexcept { return _buffer[map_index(_size - 1)]; }
 
     [[nodiscard]] constexpr const T& back() const noexcept { return _buffer[map_index(_size - 1)]; }
 
@@ -329,8 +321,6 @@ public:
     [[nodiscard]] constexpr bool empty() const noexcept { return _size == 0; }
 
     [[nodiscard]] constexpr size_t capacity() const noexcept { return _capacity; }
-
-    [[nodiscard]] constexpr T* data() noexcept { return _buffer.data(); }
 
     [[nodiscard]] constexpr const T* data() const noexcept { return _buffer.data(); }
 
@@ -343,11 +333,6 @@ public:
         return std::span<const T>(&_buffer[map_index(index)], length);
     }
 
-    [[nodiscard]] constexpr auto begin() noexcept {
-        syncMirror();
-        return std::next(_buffer.begin(), static_cast<signed_index_type>(_write_position));
-    }
-
     constexpr void reset(T defaultValue = T()) {
         _size             = 0UZ;
         _write_position   = 0UZ;
@@ -357,21 +342,14 @@ public:
 
     [[nodiscard]] constexpr auto begin() const noexcept {
         syncMirror();
-        return std::next(_buffer.begin(), static_cast<signed_index_type>(_write_position));
+        return std::next(_buffer.cbegin(), static_cast<signed_index_type>(_write_position));
     }
 
     [[nodiscard]] constexpr auto cbegin() const noexcept { return begin(); }
 
-    [[nodiscard]] constexpr auto end() noexcept { return std::next(_buffer.begin(), static_cast<signed_index_type>(_write_position + _size)); }
-
-    [[nodiscard]] constexpr auto end() const noexcept { return std::next(_buffer.begin(), static_cast<signed_index_type>(_write_position + _size)); }
+    [[nodiscard]] constexpr auto end() const noexcept { return std::next(_buffer.cbegin(), static_cast<signed_index_type>(_write_position + _size)); }
 
     [[nodiscard]] constexpr auto cend() const noexcept { return end(); }
-
-    [[nodiscard]] constexpr auto rbegin() noexcept {
-        syncMirror();
-        return std::make_reverse_iterator(end());
-    }
 
     [[nodiscard]] constexpr auto rbegin() const noexcept {
         syncMirror();
@@ -379,8 +357,6 @@ public:
     }
 
     [[nodiscard]] constexpr auto crbegin() const noexcept { return rbegin(); }
-
-    [[nodiscard]] constexpr auto rend() noexcept { return std::make_reverse_iterator(begin()); }
 
     [[nodiscard]] constexpr auto rend() const noexcept { return std::make_reverse_iterator(cbegin()); }
 

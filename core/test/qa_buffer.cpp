@@ -914,10 +914,6 @@ const boost::ut::suite HistoryBufferTest = [] {
             expect(eq(2.0, hb_double.data()[i]));
             expect(eq(2.0, const_hb_double.data()[i]));
         }
-
-        static_assert(!std::is_const_v<std::remove_pointer_t<decltype(hb_double.data())>>, "is non-const");
-        [[maybe_unused]] const auto& const_buffer = hb_double;
-        static_assert(std::is_const_v<std::remove_pointer_t<decltype(const_buffer.data())>>, "is const");
     };
 
     "HistoryBuffer - forward/reversed usage"_test = [] {
