@@ -772,6 +772,7 @@ inline std::expected<pmt::Value, ParseError> parseScalar(ParseContext& ctx, std:
         std::optional<std::size_t> textIndent;             // the indentation of the first line with text
         std::size_t                nEmptyLines      = 0UZ; // since the last line with text
         bool                       hasLastLineBreak = false;
+        bool                       wasIndented      = false; // the last line with text was indented further than the first
 
         ctx.skipToNextLine();
 
@@ -788,13 +789,23 @@ inline std::expected<pmt::Value, ParseError> parseScalar(ParseContext& ctx, std:
                 break;
             }
 
-            if (textIndent) {
-                result.push_back(indicator == '>' ? ' ' : '\n');
-            } else {
+            const bool isFirstLine = !textIndent.has_value();
+            if (isFirstLine) {
                 textIndent = lineIndent;
             }
+            const std::string_view text       = line.substr(*textIndent);
+            const bool             isIndented = text.starts_with(' ') || text.starts_with('\t');
+            if (!isFirstLine) {
+                // '>' joins two lines with a space; an empty line between them or a further indented line keeps the line break
+                if (indicator == '|' || isIndented || wasIndented) {
+                    result.push_back('\n');
+                } else if (nEmptyLines == 0UZ) {
+                    result.push_back(' ');
+                }
+            }
             result.append(nEmptyLines, '\n');
-            result.append(line.substr(*textIndent));
+            result.append(text);
+            wasIndented      = isIndented;
             nEmptyLines      = 0UZ;
             hasLastLineBreak = ctx.lineIdx + 1UZ < ctx.lines.size() || ctx.lastLineHasLineBreak;
         }
