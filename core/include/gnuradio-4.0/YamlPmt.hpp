@@ -669,8 +669,8 @@ inline std::pair<std::size_t, std::size_t> findString(std::string_view sv, std::
     const char firstChar = sv.front();
     const bool quoted    = firstChar == '"' || firstChar == '\'';
     if (!quoted) {
-        const std::size_t end = std::min(sv.find_first_of(extraDelimiters), findComment(sv));
-        return {0, std::min(end, sv.size())};
+        sv = sv.substr(0UZ, sv.find_first_of(extraDelimiters));
+        return {0, std::min(findComment(sv), sv.size())};
     }
 
     std::size_t closePos = findClosingQuote(sv, firstChar);
