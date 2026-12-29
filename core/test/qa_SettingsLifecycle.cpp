@@ -385,7 +385,7 @@ const suite<"settings of a graph's block"> graphLinkTests = [] {
         expect(eq(block.settings.n_inputs, 2U)) << "the failed count stayed in force";
     };
 
-    "a block renamed and placed through its model after it joined a graph keeps both through a run, reads and saves them"_test = [] {
+    "a block renamed through its model after it joined a graph keeps its name through a run"_test = [] {
         gr::Graph flow;
         std::ignore = flow.emplaceBlock<Ones>();
         std::ignore = flow.emplaceBlock<Gain>();
@@ -396,7 +396,6 @@ const suite<"settings of a graph's block"> graphLinkTests = [] {
 
         CerrCapture captured;
         expect(fatal(gain->setName("renamed").has_value()));
-        expect(fatal(gain->set("ui_constraints", property_map{{"x", std::string("left")}}).has_value()));
         expect(fatal(gain->set("gain", 2.f).has_value()));
         expect(eq(gain->get<std::string>("name").value_or(""), std::string("renamed"))) << "a read misses the name that waits for the start";
         const property_map  savedBlock = gr::serializeBlock(gr::globalPluginLoader(), gain, gr::BlockSerializationFlags::Settings);
@@ -409,14 +408,8 @@ const suite<"settings of a graph's block"> graphLinkTests = [] {
 
         expect(eq(gain->name(), std::string_view("renamed"))) << "the run took back the name";
         expect(eq(gain->get<std::string>("name").value_or(""), std::string("renamed")));
-        const std::expected<gr::settings::Value, Rejected> placed = gain->get("ui_constraints");
-        expect(fatal(placed.has_value()));
-        const property_map* placedMap = placed->value.get_if<property_map>();
-        expect(placedMap != nullptr && placedMap->contains("x")) << "the run took back the UI map";
         const property_map saved = gr::settings::detail::settingsOf(*gain).savedValues();
         expect(saved.contains("name") && saved.at("name") == gr::pmt::Value(std::string("renamed"))) << "the saved settings lack the name";
-        const auto savedPlace = saved.find("ui_constraints");
-        expect(savedPlace != saved.end() && savedPlace->second.get_if<property_map>() != nullptr && savedPlace->second.get_if<property_map>()->contains("x")) << "the saved settings lack the UI map";
         expect(eq(captured.lines("outside applySettings()"), 0UZ)) << captured.str();
     };
 
@@ -669,7 +662,7 @@ const suite<"a running block and the update policies"> policyTests = [] {
         std::ignore = block.work();
         expect(eq(block.settings.plain, 2.f));
         expect(eq(block.settings.at_start.value, 1.f));
-        const property_map& metadata = gr::settings::detail::declarationTable<Policies>().keyMetadata;
+        const property_map& metadata = gr::settings::detail::declarationTable<Policies>().metadata;
         expect(!metadata.contains("plain::update_policy") && !metadata.contains("plain::access")) << "a key that declares nothing exports neither";
         expect(metadata.contains("at_start::update_policy"));
         expect(fatal(block.changeStateTo(gr::lifecycle::State::REQUESTED_STOP).has_value()));

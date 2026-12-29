@@ -46,7 +46,16 @@ namespace gr {
 using namespace std::string_literals;
 using namespace std::string_view_literals;
 
-using BlockFactory = std::unique_ptr<BlockModel> (*)(property_map);
+using BlockFactory            = std::unique_ptr<BlockModel> (*)(property_map);
+using TypeDeclarationAccessor = const std::shared_ptr<const settings::detail::DeclarationTable>& (*)();
+
+/// An owning description that can be retained independently of the registry.
+struct RegisteredTypeDescription {
+    std::string                         canonicalName;
+    std::shared_ptr<const property_map> declarations;
+    block::Category                     category;
+    const void*                         moduleAnchor = nullptr; ///< Static address for native library attribution only.
+};
 
 /**
  * @brief What a generated definition unit exports beside its factory.
@@ -56,9 +65,10 @@ using BlockFactory = std::unique_ptr<BlockModel> (*)(property_map);
  * without naming the type.
  */
 struct BlockRegistration {
-    std::string  name;
-    std::string  alias;
-    BlockFactory factory = nullptr;
+    std::string             name;
+    std::string             alias;
+    BlockFactory            factory  = nullptr;
+    TypeDeclarationAccessor describe = nullptr;
 };
 
 /// The registry alias for a block registered as `alias` with template parameters `aliasParameters`.
@@ -105,6 +115,13 @@ class GeneralRegistry {
     std::size_t                                            _generation = 0UZ;
     std::map<std::string, RecordedAbiVersion, std::less<>> _abiVersions;
 
+    struct RegisteredAccessor {
+        decltype(this_t::factoryProto)* factory;
+        TypeDeclarationAccessor         describe;
+    };
+    // Append registration bookkeeping; legacy initializers can still write the two original maps.
+    std::map<std::string, RegisteredAccessor, std::less<>> _accessors;
+
 public:
     /// the version an entry records when the code that registered it named none; `abiVersion()` reads it as empty
     static constexpr std::uint8_t kNoAbiVersion = 0U;
@@ -113,17 +130,19 @@ public:
     struct Entries {
         std::map<std::string, TTypeHandler, std::less<>>       handlers;
         std::map<std::string, RecordedAbiVersion, std::less<>> abiVersions;
+        std::map<std::string, RegisteredAccessor, std::less<>> accessors;
     };
 
     GeneralRegistry()                               = default;
     GeneralRegistry(const this_t& other)            = delete;
     GeneralRegistry& operator=(const this_t& other) = delete;
 
-    GeneralRegistry(this_t&& other) noexcept : _blockTypeHandlers(std::exchange(other._blockTypeHandlers, {})), _abiVersions(std::exchange(other._abiVersions, {})) {}
+    GeneralRegistry(this_t&& other) noexcept : _blockTypeHandlers(std::exchange(other._blockTypeHandlers, {})), _abiVersions(std::exchange(other._abiVersions, {})), _accessors(std::exchange(other._accessors, {})) {}
     GeneralRegistry& operator=(this_t&& other) noexcept {
         auto tmp = std::move(other);
         std::swap(_blockTypeHandlers, tmp._blockTypeHandlers);
         std::swap(_abiVersions, tmp._abiVersions);
+        std::swap(_accessors, tmp._accessors);
         return *this;
     }
     ~GeneralRegistry() = default;
@@ -133,6 +152,12 @@ public:
     /// records `abiVersion`. Its default argument is evaluated at the call site. The entry therefore records the
     /// `GR_PLUGIN_CURRENT_ABI_VERSION` of the translation unit that registers, whichever copy of this function runs.
     bool insert(std::string_view name, std::string_view alias, decltype(this_t::factoryProto)* factory, std::uint8_t abiVersion = GR_PLUGIN_CURRENT_ABI_VERSION) {
+        if (abiVersion == GR_PLUGIN_CURRENT_ABI_VERSION) {
+            _accessors.erase(std::string(name));
+            if (!alias.empty()) {
+                _accessors.erase(std::string(alias));
+            }
+        }
         auto handler = TTypeHandler{.alias = std::string(alias), .createFunction = factory};
 
         auto resName = _blockTypeHandlers.insert_or_assign(std::string(name), handler);
@@ -151,11 +176,21 @@ public:
         return resName.second || aliasInserted;
     }
 
+    bool insert(std::string_view name, std::string_view alias, decltype(this_t::factoryProto)* factory, TypeDeclarationAccessor accessor, std::uint8_t abiVersion) {
+        const bool added = insert(name, alias, factory, abiVersion);
+        _accessors.insert_or_assign(std::string(name), RegisteredAccessor{factory, accessor});
+        if (!alias.empty()) {
+            _accessors.insert_or_assign(std::string(alias), RegisteredAccessor{factory, accessor});
+        }
+        return added;
+    }
+
     template<BlockLike TBlock>
     bool insert(std::string_view alias = "", std::string_view aliasParameters = "", std::uint8_t abiVersion = GR_PLUGIN_CURRENT_ABI_VERSION) {
-        return insert(gr::meta::type_name<TBlock>(), makeRegistryAlias(alias, aliasParameters), defaultFactory<TBlock>, abiVersion);
+        return insert(gr::meta::type_name<TBlock>(), makeRegistryAlias(alias, aliasParameters), defaultFactory<TBlock>, &settings::detail::sharedDeclarationTable<TBlock>, abiVersion);
     }
 #else
+    bool insert(std::string_view, std::string_view, decltype(this_t::factoryProto)*, TypeDeclarationAccessor, std::uint8_t) { return false; }
     bool insert([[maybe_unused]] std::string_view name, [[maybe_unused]] std::string_view alias, [[maybe_unused]] decltype(this_t::factoryProto)* factory, [[maybe_unused]] std::uint8_t abiVersion = GR_PLUGIN_CURRENT_ABI_VERSION) { return false; }
 
     template<BlockLike TBlock>
@@ -166,6 +201,22 @@ public:
         // e.g. for compile-time only flow-graphs or for CI runners
     }
 #endif
+
+    /// Discover the type without running its factory. Like keys(), call after registration has finished.
+    [[nodiscard]] std::optional<RegisteredTypeDescription> describe(std::string_view key) const {
+        const auto accessor = _accessors.find(key);
+        const auto handler  = _blockTypeHandlers.find(key);
+        if (accessor == _accessors.end() || handler == _blockTypeHandlers.end() || accessor->second.factory != handler->second.createFunction || !accessor->second.describe || abiVersion(key) != GR_PLUGIN_CURRENT_ABI_VERSION) {
+            return std::nullopt;
+        }
+        const auto& table = accessor->second.describe();
+        if (!table) {
+            return std::nullopt;
+        }
+        const auto category = table->isScheduler ? block::Category::ScheduledBlockGroup : table->isSubgraph ? block::Category::TransparentBlockGroup : block::Category::NormalBlock;
+        // Alias the immutable map while retaining the whole table. Only the static owner lives in the module.
+        return RegisteredTypeDescription{table->blockType, {table, &table->metadata}, category, std::addressof(table)};
+    }
 
     [[nodiscard]] std::unique_ptr<TModel> create(std::string_view blockName, property_map blockParams) const {
         if (auto blockIt = _blockTypeHandlers.find(blockName); blockIt != _blockTypeHandlers.end()) {
@@ -199,7 +250,7 @@ public:
 
     /// Moves every entry out and leaves the generation as it is. Until `restoreEntries()` puts the taken entries back,
     /// the registry holds only what is registered after this call.
-    [[nodiscard]] Entries takeEntries() { return {.handlers = std::exchange(_blockTypeHandlers, {}), .abiVersions = std::exchange(_abiVersions, {})}; }
+    [[nodiscard]] Entries takeEntries() { return {.handlers = std::exchange(_blockTypeHandlers, {}), .abiVersions = std::exchange(_abiVersions, {}), .accessors = std::exchange(_accessors, {})}; }
 
     /// Puts back the entries `takeEntries()` returned. With `keepRegistered`, an entry registered since then stays and
     /// replaces a taken one under the same key. Without it, every such entry is dropped.
@@ -207,6 +258,10 @@ public:
         if (keepRegistered) {
             for (auto& [key, handler] : _blockTypeHandlers) {
                 taken.handlers.insert_or_assign(key, std::move(handler));
+                taken.accessors.erase(key);
+            }
+            for (const auto& [key, accessor] : _accessors) {
+                taken.accessors.insert_or_assign(key, accessor);
             }
             for (const auto& [key, recorded] : _abiVersions) {
                 taken.abiVersions.insert_or_assign(key, recorded);
@@ -214,6 +269,7 @@ public:
         }
         _blockTypeHandlers = std::move(taken.handlers);
         _abiVersions       = std::move(taken.abiVersions);
+        _accessors         = std::move(taken.accessors);
     }
 
     std::string typeName(const std::shared_ptr<BlockModel>& block) {
@@ -230,8 +286,19 @@ public:
             return;
         }
 
-        _blockTypeHandlers.insert(anotherRegistry._blockTypeHandlers.cbegin(), anotherRegistry._blockTypeHandlers.cend());
-        _abiVersions.insert(anotherRegistry._abiVersions.cbegin(), anotherRegistry._abiVersions.cend());
+        // A collision keeps the entire destination registration, even when
+        // both entries use the same factory and only one has an accessor.
+        for (const auto& [key, handler] : anotherRegistry._blockTypeHandlers) {
+            if (!_blockTypeHandlers.emplace(key, handler).second) {
+                continue;
+            }
+            if (auto version = anotherRegistry._abiVersions.find(key); version != anotherRegistry._abiVersions.end()) {
+                _abiVersions.emplace(*version);
+            }
+            if (auto accessor = anotherRegistry._accessors.find(key); accessor != anotherRegistry._accessors.end()) {
+                _accessors.emplace(*accessor);
+            }
+        }
     }
 };
 
@@ -257,12 +324,12 @@ template<typename TBlock, meta::fixed_string OverrideName = "">
     constexpr auto name     = refl::class_name<TBlock>;
     constexpr auto longname = refl::type_name<TBlock>;
     if constexpr (OverrideName != "") {
-        return {gr::meta::type_name<TBlock>(), makeRegistryAlias(OverrideName, {}), factory};
+        return {gr::meta::type_name<TBlock>(), makeRegistryAlias(OverrideName, {}), factory, &settings::detail::sharedDeclarationTable<TBlock>};
     } else if constexpr (name != longname) {
         constexpr auto tmpl = longname.substring(name.size + 1_cw, longname.size - 2_cw - name.size);
-        return {gr::meta::type_name<TBlock>(), makeRegistryAlias(name, tmpl), factory};
+        return {gr::meta::type_name<TBlock>(), makeRegistryAlias(name, tmpl), factory, &settings::detail::sharedDeclarationTable<TBlock>};
     } else {
-        return {gr::meta::type_name<TBlock>(), makeRegistryAlias(name, {}), factory};
+        return {gr::meta::type_name<TBlock>(), makeRegistryAlias(name, {}), factory, &settings::detail::sharedDeclarationTable<TBlock>};
     }
 }
 

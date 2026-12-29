@@ -31,9 +31,8 @@
  * way as the first two. Their registrations record a version, or none. Three shared objects that register a block
  * without being plugins differ in the same way, and register as a generated registration unit does.
  */
-// ABI 10's SchedulerModel has no stopAfterDrain slot. Do not let a version
-// rollback silently admit that vtable into a host which invokes drain.
-static_assert(GR_PLUGIN_CURRENT_ABI_VERSION >= 11);
+// ABI 19 lacks the virtual describeBlock entry and the declaration callback in BlockRegistration.
+static_assert(GR_PLUGIN_CURRENT_ABI_VERSION >= 20);
 
 namespace qa_plugin_abi_version {
 
@@ -144,6 +143,30 @@ const boost::ut::suite<"PluginAbiVersion"> pluginAbiVersionTests = [] {
         std::shared_ptr<BlockModel> block = loader.instantiate(kCurrentKey);
         expect(fatal(block != nullptr)) << "the accepted plugin's factory produced nothing";
         expect(eq(std::string(block->typeName()), std::string("gr::testing::AbiProbe")));
+    };
+
+    "admitted plugin reflection outlives the loader and an instance"_test = [] {
+        BlockRegistry                       registry;
+        SchedulerRegistry                   schedulers;
+        std::shared_ptr<BlockModel>         survivor;
+        std::shared_ptr<const property_map> declaration;
+        {
+            const std::vector<std::string> directories{abiPluginDirectory()};
+            PluginLoader                   loader(registry, schedulers, directories);
+            auto                           first = loader.instantiate(kCurrentKey);
+            survivor                             = loader.instantiate(kCurrentKey);
+            expect(fatal(first != nullptr && survivor != nullptr));
+            const auto type = loader.describeBlock(kCurrentKey);
+            expect(fatal(type.has_value()));
+            declaration = type->declarations;
+            expect(declaration.get() == &first->typeDeclarations());
+            expect(declaration.get() == &survivor->typeDeclarations());
+        }
+        expect(&survivor->typeDeclarations() == declaration.get());
+        auto copy = survivor->typeDeclarations();
+        survivor.reset();
+        expect(declaration->contains("description"));
+        expect(copy == *declaration);
     };
 
     "a plugin that records the previous ABI version is refused"_test = [] {

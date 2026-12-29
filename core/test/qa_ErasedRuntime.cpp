@@ -888,6 +888,29 @@ const boost::ut::suite<"erased runtime"> erasedRuntimeTests = [] {
         expect(sameTags(fromTyped.tags, fromErased.tags)) << "tag sequences differ";
     };
 
+    "a block handle can write back edited application metadata"_test = [] {
+        registerTestBlocks();
+        auto graph = RuntimeGraph::fromYaml(nullptr, R"yaml(blocks:
+  - id: qa::Scale
+    parameters:
+      name: scale
+    meta_information:
+      role: monitor
+)yaml");
+        expect(fatal(graph.has_value())) << messageOf(graph);
+        auto block = graph->find("scale");
+        expect(fatal(block.has_value())) << messageOf(block);
+        auto metadata = block->metaInformation();
+        expect(metadata.contains("role"));
+        metadata["layout"] = property_map{{"x", 42}};
+        expect(!block->metaInformation().contains("layout"));
+        expect(block->setMetaInformation(metadata).has_value());
+        expect(graph->blocks().front().metaInformation() == metadata);
+        expect(block->setMetaInformation({}).has_value());
+        expect(block->metaInformation().empty());
+        expect(!BlockHandle{}.setMetaInformation({}).has_value());
+    };
+
     "a document value a block refuses is an error that holds the block's refusal"_test = [] {
         registerTestBlocks();
         constexpr std::string_view                      document = "blocks:\n  - id: qa::SumInputs\n    parameters:\n      name: sum\n      n_inputs: 9\n";
