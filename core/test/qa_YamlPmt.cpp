@@ -649,6 +649,9 @@ flow_multiline: {key1: !!int8 42,
                  key2: !!int8 43}
 flow_nested: {key1: {key2: !!int8 42, key3: !!int8 43}, key4: {key5: !!int8 44, key6: !!int8 45}}
 flow_braces: {"}{": !!int8 42}
+minus:
+  - -1: a
+    -x: b
 last: # End of document, null value
 )yaml";
 
@@ -663,6 +666,7 @@ last: # End of document, null value
         expected["flow_multiline"] = gr::property_map{{"key1", static_cast<int8_t>(42)}, {"key2", static_cast<int8_t>(43)}};
         expected["flow_nested"]    = gr::property_map{{"key1", gr::property_map{{"key2", static_cast<int8_t>(42)}, {"key3", static_cast<int8_t>(43)}}}, {"key4", gr::property_map{{"key5", static_cast<int8_t>(44)}, {"key6", static_cast<int8_t>(45)}}}};
         expected["flow_braces"]    = gr::property_map{{"}{", static_cast<int8_t>(42)}};
+        expected["minus"]          = Tensor<pmt::Value>{pmt::Value(gr::property_map{{"-1", "a"}, {"-x", "b"}})};
         expected["last"]           = pmt::Value();
         testYAML(src, expected);
 
@@ -1258,6 +1262,12 @@ last: |
         constexpr std::array kRefused{
             "text: |\n      \n  one\n"sv, // an empty line with more spaces than the first line
             "text: |\n\tgain: 2\n"sv,     // a tab in place of the indentation
+            "a: 1\n  b: 2\n"sv,           // a key indented further than the first
+            "a:\n    b: 1\n  c: 2\n"sv,   // a key indented less than the first
+            "-\n"sv,                      // a list in place of the map of the document
+            "a: b: 1\n"sv,                // a map on the line of its key
+            "a:\n  - 1\n    - 2\n"sv,     // a list item indented further than the first
+            "a:\n  - - 1\n    - 2\n"sv,   // a list on the line of the item that holds it
         };
         for (const std::string_view src : kRefused) {
             expect(!yaml::deserialize(src).has_value()) << src;

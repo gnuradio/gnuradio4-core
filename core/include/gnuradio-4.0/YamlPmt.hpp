@@ -850,7 +850,7 @@ enum class ValueType { List, Map, Scalar };
 inline std::expected<std::string, ParseError> parseKey(ParseContext& ctx, std::string_view extraDelimiters = {}) {
     ctx.consumeSpaces();
 
-    if (ctx.startsWith("-")) {
+    if (ctx.startsWithToken("-")) {
         return std::unexpected(ctx.makeError("Unexpected list item in map"));
     }
 
@@ -910,7 +910,7 @@ inline ValueType peekToFindValueType(ParseContext ctx, int previousIndent) {
     if (skippedLines && previousIndent >= 0 && ctx.currentIndent() <= static_cast<std::size_t>(previousIndent)) {
         return ValueType::Scalar;
     }
-    if (ctx.startsWith("[") || (ctx.startsWith("- ") || ctx.remainingLine() == "-")) {
+    if (ctx.startsWith("[") || ctx.startsWithToken("-")) {
         return ValueType::List;
     }
 
@@ -1063,6 +1063,7 @@ inline std::expected<pmt::Value::Map, ParseError> parseMap(ParseContext& ctx, in
 
     pmt::Value::Map map;
     bool            firstLine = true;
+    std::size_t     mapIndent = 0UZ;
 
     while (!ctx.atEndOfDocument()) {
         if (ctx.startsWith("---")) {
@@ -1073,12 +1074,7 @@ inline std::expected<pmt::Value::Map, ParseError> parseMap(ParseContext& ctx, in
             break;
         }
 
-        const std::size_t line_indent = firstLine ? ctx.currentIndent(" -") : ctx.currentIndent(); // Ignore "-" if map is in a list
-        if (line_indent == std::string_view::npos) {
-            ctx.skipToNextLine(); // skip blank/whitespace-only lines
-            continue;
-        }
-
+        const std::size_t line_indent = firstLine ? ctx.columnIdx : ctx.currentIndent(); // the "- " of a list item may precede the first key
         if (parentIndentLevel >= 0 && line_indent <= static_cast<std::size_t>(parentIndentLevel)) {
             // indentation decreased; end of current map
             break;
@@ -1088,6 +1084,11 @@ inline std::expected<pmt::Value::Map, ParseError> parseMap(ParseContext& ctx, in
             return std::unexpected(ctx.makeError("Tab in the indentation"));
         }
 
+        if (firstLine) {
+            mapIndent = line_indent;
+        } else if (line_indent != mapIndent) {
+            return std::unexpected(ctx.makeError("Line is not indented like the first key of its map; a text over several lines needs '|' or '>'"));
+        }
         firstLine = false;
 
         const std::size_t                            keyPos   = ctx.columnIdx;
@@ -1110,7 +1111,11 @@ inline std::expected<pmt::Value::Map, ParseError> parseMap(ParseContext& ctx, in
         std::string_view typeTag = maybeTag.value();
         ctx.consumeSpaces(" \t");
 
-        const auto peekedType = peekToFindValueType(ctx, static_cast<int>(line_indent));
+        const auto peekedType       = peekToFindValueType(ctx, static_cast<int>(line_indent));
+        const bool isBlockOnKeyLine = !isIgnorableLine(ctx.remainingLine()) && !ctx.startsWith('[') && !ctx.startsWith('{');
+        if (peekedType != ValueType::Scalar && isBlockOnKeyLine) {
+            return std::unexpected(ctx.makeError("A map or list in block style starts on a line of its own; put a text with ': ' in quotes"));
+        }
 
         switch (peekedType) {
         case ValueType::List: {
@@ -1156,7 +1161,8 @@ inline std::expected<pmt::Value, ParseError> parseList(ParseContext& ctx, std::s
     // Use std::list instead of std::vector as a workaround to the ASAN problem with emscripten 4.0.8 due to vector reallocation.
     // A list never relocates its nodes, so references and iterators remain valid for the lifetime of the container.
     // Once parsing ends, we copy to std::vector.
-    std::list<pmt::Value> list;
+    std::list<pmt::Value>      list;
+    std::optional<std::size_t> listIndent;
 
     while (!ctx.atEndOfDocument()) {
         ctx.consumeWhitespaceAndComments();
@@ -1175,10 +1181,14 @@ inline std::expected<pmt::Value, ParseError> parseList(ParseContext& ctx, std::s
             return std::unexpected(ctx.makeError("Tab in the indentation"));
         }
 
-        if (!ctx.consumeIfStartsWith("-")) {
+        if (!ctx.consumeIfStartsWithToken("-")) {
             // not a list item
             return std::unexpected(ctx.makeError("Expected list item"));
         }
+        if (line_indent != listIndent.value_or(line_indent)) {
+            return std::unexpected(ctx.makeErrorAtColumn("List item is not indented like the first item of its list", line_indent));
+        }
+        listIndent = line_indent;
 
         ctx.consumeSpaces(" \t");
 
@@ -1202,6 +1212,9 @@ inline std::expected<pmt::Value, ParseError> parseList(ParseContext& ctx, std::s
         case ValueType::List: {
             if (!typeTag.empty()) {
                 return std::unexpected(ctx.makeErrorAtColumn("Cannot have type tag for list containing lists", itemIndent));
+            }
+            if (ctx.startsWith('-')) {
+                return std::unexpected(ctx.makeError("Parser limitation: A list in a list starts on a line of its own"));
             }
             std::expected<pmt::Value, ParseError> parsedValue = parseList(ctx, tag, static_cast<int>(line_indent));
             if (!parsedValue.has_value()) {
