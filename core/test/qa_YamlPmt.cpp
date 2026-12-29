@@ -3,6 +3,7 @@
 #include <array>
 #include <cstdint>
 #include <limits>
+#include <utility>
 #include <variant>
 
 #include <gnuradio-4.0/meta/UnitTestHelper.hpp>
@@ -383,7 +384,6 @@ integers:
   untagged: 42
   untagged_hex: 0xFF
   untagged_oct: 0o77
-  untagged_bin: 0b1010
 doubles:
   normal: !!float64 123.456
   scientific: !!float64 1.23e-4
@@ -432,7 +432,6 @@ doubles:
         integers["untagged"]     = static_cast<int64_t>(42);
         integers["untagged_hex"] = static_cast<int64_t>(255);
         integers["untagged_oct"] = static_cast<int64_t>(63);
-        integers["untagged_bin"] = static_cast<int64_t>(10);
 
         gr::property_map doubles;
         doubles["normal"]                 = 123.456;
@@ -466,7 +465,7 @@ doubles:
 
         testYAML(src, expected);
 
-        expect(fuzzy_eq(formatResult(yaml::deserialize("value: !!float64 string")), "Error in 1:18: std::invalid_argument exception for expected floating-point value of 'string' - error: "sv));
+        expect(fuzzy_eq(formatResult(yaml::deserialize("value: !!float64 string")), "Error in 1:18: Invalid floating-point-type value 'string' (error: "sv));
         expect(fuzzy_eq(formatResult(yaml::deserialize("value: !!int64 0xGG")), "Error in 1:16: Invalid integral-type value 'GG' (error: "sv));
         expect(fuzzy_eq(formatResult(yaml::deserialize("value: !!int64 0o99")), "Error in 1:16: Invalid integral-type value '99' (error: "sv));
         expect(fuzzy_eq(formatResult(yaml::deserialize("value: !!int64 0b1234")), "Error in 1:16: Invalid integral-type value"sv));
@@ -777,8 +776,8 @@ complex5: !!complex32 (  1.0  ,   -1.0)
         expect(fuzzy_eq(formatResult(yaml::deserialize("complex: !!complex64 (1.01.0)")), "Error in 1:22: Invalid value for complex<>-type"sv));
         expect(fuzzy_eq(formatResult(yaml::deserialize("complex: !!complex64 Hello")), "Error in 1:22: Invalid value for complex<>-type"sv));
         expect(fuzzy_eq(formatResult(yaml::deserialize("complex: !!complex64 (1.0, -1.0, 2.0)")), "Error in 1:22: Invalid value for complex<>-type"sv));
-        expect(fuzzy_eq(formatResult(yaml::deserialize("complex: !!complex64 (foo, bar)")), "Error in 1:22: std::invalid_argument exception for expected floating-point value of 'foo' - error: "sv));
-        expect(fuzzy_eq(formatResult(yaml::deserialize("complex: !!complex64 (1.0, bar)")), "Error in 1:22: std::invalid_argument exception for expected floating-point value of 'bar' - error: "sv));
+        expect(fuzzy_eq(formatResult(yaml::deserialize("complex: !!complex64 (foo, bar)")), "Error in 1:22: Invalid floating-point-type value 'foo' (error: "sv));
+        expect(fuzzy_eq(formatResult(yaml::deserialize("complex: !!complex64 (1.0, bar)")), "Error in 1:22: Invalid floating-point-type value 'bar' (error: "sv));
     };
 
     "empty lines"_test = [] {
@@ -1083,6 +1082,7 @@ const boost::ut::suite<"round-trip precision"> _yamlPrecision = [] {
         map["center_frequency"]      = 433921337.0; // six significant digits would read back as 433921000
         map["one_third"]             = 1.0 / 3.0;
         map["smallest_normal"]       = std::numeric_limits<double>::min();
+        map["smallest"]              = std::numeric_limits<double>::denorm_min();
         map["largest"]               = std::numeric_limits<double>::max();
         const std::string serialized = roundTrip(map);
         expect(serialized.contains("433921337")) << serialized;
@@ -1093,6 +1093,7 @@ const boost::ut::suite<"round-trip precision"> _yamlPrecision = [] {
         map["mantissa_limit"]        = 8388609.0f; // 2^23 + 1, the smallest float needing seven digits
         map["one_third"]             = 1.0f / 3.0f;
         map["largest"]               = std::numeric_limits<float>::max();
+        map["smallest"]              = std::numeric_limits<float>::denorm_min();
         const std::string serialized = roundTrip(map);
         expect(serialized.contains("8388609")) << serialized;
     };
@@ -1340,12 +1341,39 @@ not_a_number: .nan
         expected["negative_exponent"]    = -1.5e-3;
         expected["hexadecimal"]          = static_cast<std::int64_t>(255);
         expected["octal"]                = static_cast<std::int64_t>(63);
-        expected["binary"]               = static_cast<std::int64_t>(10);
+        expected["binary"]               = "0b1010"s;
         expected["infinity"]             = std::numeric_limits<double>::infinity();
         expected["negative_infinity"]    = -std::numeric_limits<double>::infinity();
         expected["not_a_number"]         = std::numeric_limits<double>::quiet_NaN();
 
         testYAML(src, expected);
+    };
+
+    "a plain number reads as in any YAML tool and an integer beyond 64 bits is refused"_test = [] {
+        constexpr double                                              kInfinity = std::numeric_limits<double>::infinity();
+        const std::array<std::pair<std::string_view, pmt::Value>, 11> kPlain{{
+            {"+5", pmt::Value(std::int64_t{5})},
+            {"-9223372036854775808", pmt::Value(std::numeric_limits<std::int64_t>::min())},
+            {"+2.5e-3", pmt::Value(2.5e-3)},
+            {"5e-324", pmt::Value(std::numeric_limits<double>::denorm_min())},
+            {"+.inf", pmt::Value(kInfinity)},
+            {"-1e400", pmt::Value(-kInfinity)},
+            {"1e-400", pmt::Value(0.0)},
+            {"inf", pmt::Value("inf"s)},
+            {"-0x10", pmt::Value("-0x10"s)},
+            {"!!int32 +5", pmt::Value(std::int32_t{5})},
+            {"!!str", pmt::Value(""s)},
+        }};
+        for (const auto& [text, value] : kPlain) {
+            gr::property_map expected;
+            expected["value"] = value;
+            testYAML(std::format("value: {}", text), expected);
+        }
+
+        for (const auto& [text, tag] : {std::pair{"18446744073709551615"sv, "!!uint64"sv}, std::pair{"-9223372036854775809"sv, "!!float64"sv}}) {
+            const auto refused = yaml::deserialize(std::format("value: {}", text));
+            expect(!refused.has_value() && refused.error().message.contains(tag)) << text;
+        }
     };
 
     "a settings document keeps a fractional rate and a modulation name as text"_test = [] {

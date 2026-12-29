@@ -13,6 +13,7 @@
 #include <format>
 #include <iomanip>
 #include <list>
+#include <locale>
 #include <optional>
 #include <span>
 #include <sstream>
@@ -541,34 +542,27 @@ std::expected<T, ValueParseError> parseAs(std::string_view sv) {
         return std::unexpected(ValueParseError{0UZ, "Invalid value for bool-type"});
     } else if constexpr (std::is_floating_point_v<T>) {
         sv = trimAndStripComment(sv); // trim leading and trailing whitespace
+        if (sv == ".nan" || sv == ".NaN" || sv == ".NAN") {
+            return std::numeric_limits<T>::quiet_NaN();
+        }
+        if (sv.starts_with('+') && !sv.starts_with("+-")) {
+            sv.remove_prefix(1UZ);
+        }
         if (sv == ".inf" || sv == ".Inf" || sv == ".INF") {
             return std::numeric_limits<T>::infinity();
         } else if (sv == "-.inf" || sv == "-.Inf" || sv == "-.INF") {
             return -std::numeric_limits<T>::infinity();
-        } else if (sv == ".nan" || sv == ".NaN" || sv == ".NAN") {
-            return std::numeric_limits<T>::quiet_NaN();
         }
-        std::string tempParse(sv.data(), sv.size());
-        try {
-            // a scalar is a number only when the whole scalar is one (YAML core schema), so '2/3' and '8psk' are strings, not 2 and 8
-            std::size_t convertedLength = 0UZ;
-            T           value{};
-            if constexpr (std::is_same_v<T, float>) {
-                value = std::stof(tempParse, &convertedLength);
-            } else {
-                value = std::stod(tempParse, &convertedLength);
-            }
-            if (convertedLength != tempParse.size()) {
-                return std::unexpected(ValueParseError{0UZ, std::format("Invalid floating-point-type value '{}' (error: trailing characters)", tempParse)});
-            }
-            return value;
-        } catch (std::invalid_argument& e) { // specifically: std::invalid_argument or std::out_of_range
-            return std::unexpected(ValueParseError{0UZ, std::format("std::invalid_argument exception for expected floating-point value of '{}' - error: {}", tempParse, e.what())});
-        } catch (std::out_of_range& e) { // specifically: std::invalid_argument or std::out_of_range
-            return std::unexpected(ValueParseError{0UZ, std::format("std::out_of_range exception for expected floating-point value of '{}' - error: {}", tempParse, e.what())});
-        } catch (std::exception& e) { // specifically: std::invalid_argument or std::out_of_range
-            return std::unexpected(ValueParseError{0UZ, std::format("std::exception for expected floating-point value of '{}' - error: {}", tempParse, e.what())});
+        // std::from_chars reads numbers below the smallest normal one and uses no locale
+        T value{};
+        const auto [ptr, ec] = std::from_chars(sv.data(), sv.data() + sv.size(), value);
+        if (ec != std::errc{}) {
+            return std::unexpected(ValueParseError{0UZ, std::format("Invalid floating-point-type value '{}' (error: {})", sv, std::make_error_code(ec).message())});
         }
+        if (ptr != sv.data() + sv.size()) {
+            return std::unexpected(ValueParseError{0UZ, std::format("Invalid floating-point-type value '{}' (error: trailing characters)", sv)});
+        }
+        return value;
     } else if constexpr (std::is_integral_v<T>) {
         sv                 = trim(sv); // trim leading and trailing whitespace
         auto parseWithBase = [](std::string_view s, int base) -> std::expected<T, ValueParseError> {
@@ -586,7 +580,7 @@ std::expected<T, ValueParseError> parseAs(std::string_view sv) {
         } else if (sv.starts_with("0b")) {
             return parseWithBase(sv.substr(2), 2);
         }
-        return parseWithBase(sv, 10);
+        return parseWithBase(sv.starts_with('+') && !sv.starts_with("+-") ? sv.substr(1UZ) : sv, 10);
     } else if constexpr (is_complex_v<T>) {
         sv = trimAndStripComment(sv);
         if (!sv.starts_with('(') || !sv.ends_with(')')) {
@@ -726,6 +720,46 @@ std::expected<pmt::Value, ParseError> parseNextString(ParseContext& ctx, std::st
     return *fncResult;
 }
 
+// a text without quotes and tag is a number in the forms of the YAML core schema alone: 42, +5, 0x1F, 0o17, 2.5e-3, .inf and .nan
+inline std::expected<pmt::Value, ValueParseError> parseNumberOrText(std::string_view sv) {
+    const bool             hasBase = sv.starts_with("0x") || sv.starts_with("0o");
+    const bool             hasSign = sv.starts_with('+') || sv.starts_with('-');
+    const std::string_view number  = sv.substr(hasBase ? 2UZ : (hasSign ? 1UZ : 0UZ));
+    const std::string_view digits  = sv.starts_with("0x") ? "0123456789abcdefABCDEF" : (hasBase ? "01234567" : "0123456789");
+
+    if (!number.empty() && number.find_first_not_of(digits) == std::string_view::npos) {
+        if (const std::expected<std::int64_t, ValueParseError> asInt = parseAs<std::int64_t>(sv)) {
+            return pmt::Value(*asInt);
+        }
+        if (parseAs<std::uint64_t>(sv)) {
+            return std::unexpected(ValueParseError{0UZ, std::format("Integer '{}' is too large for int64; write !!uint64 {}", sv, sv)});
+        }
+        return std::unexpected(ValueParseError{0UZ, std::format("Integer '{}' does not fit 64 bits; write it in decimal after !!float64", sv)});
+    }
+
+    if (number == ".inf" || number == ".Inf" || number == ".INF" || sv == ".nan" || sv == ".NaN" || sv == ".NAN") {
+        return parseAs<double>(sv).transform(value_construct);
+    }
+
+    if (!hasBase && !number.empty() && (number.front() == '.' || std::isdigit(static_cast<unsigned char>(number.front())))) {
+        double value         = 0.0;
+        const auto [ptr, ec] = std::from_chars(number.data(), number.data() + number.size(), value);
+        if (ptr == number.data() + number.size() && ec != std::errc::invalid_argument) {
+            if (ec == std::errc::result_out_of_range) {
+                // libstdc++ leaves the value as it was; a stream gives zero, the largest double or infinity
+                std::istringstream stream{std::string(number)};
+                stream.imbue(std::locale::classic());
+                stream >> value;
+                value = value < 1.0 ? 0.0 : std::numeric_limits<double>::infinity();
+            }
+            return pmt::Value(sv.starts_with('-') ? -value : value);
+        }
+    }
+
+    // Anything else: string
+    return pmt::Value(std::string(sv));
+}
+
 inline std::expected<pmt::Value, ParseError> parsePlainScalar(ParseContext& ctx, std::string_view typeTag, std::string_view extraDelimiters = {}) {
     const bool isDoubleQuoted = ctx.startsWith('"');
 
@@ -767,16 +801,7 @@ inline std::expected<pmt::Value, ParseError> parsePlainScalar(ParseContext& ctx,
             return pmt::Value(false);
         }
 
-        // try numbers
-        if (const std::expected<std::int64_t, ValueParseError> asInt = parseAs<std::int64_t>(sv)) {
-            return pmt::Value(*asInt);
-        }
-        if (const std::expected<double, ValueParseError> asDouble = parseAs<double>(sv)) {
-            return pmt::Value(*asDouble);
-        }
-
-        // Anything else: string
-        return parseAs<std::string>(sv).transform(value_construct);
+        return parseNumberOrText(sv);
     });
 }
 
@@ -791,16 +816,17 @@ inline std::expected<void, ParseError> finishLine(ParseContext& ctx) {
 }
 
 inline std::expected<pmt::Value, ParseError> parseScalar(ParseContext& ctx, std::string_view typeTag, int currentIndentLevel) {
+    const pmt::Value  emptyValue  = typeTag == "!!str" ? pmt::Value(std::string{}) : pmt::Value();
     const std::size_t initialLine = ctx.lineIdx;
     ctx.consumeWhitespaceAndComments();
 
     if (ctx.atEndOfDocument()) {
-        return pmt::Value();
+        return emptyValue;
     }
     ctx.consumeSpaces(" \t");
     const bool skippedLines = ctx.lineIdx > initialLine;
     if (skippedLines && currentIndentLevel >= 0 && ctx.currentIndent() <= static_cast<std::size_t>(currentIndentLevel)) {
-        return pmt::Value();
+        return emptyValue;
     }
     // handle multi-line indicators '|', '|-', '>', '>-'
     if ((typeTag == "!!str" || typeTag.empty()) && (!ctx.atEndOfLine() && (ctx.front() == '|' || ctx.front() == '>'))) {
