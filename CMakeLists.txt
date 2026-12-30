@@ -650,6 +650,8 @@ if(ENABLE_TESTING
       qa_Profiler
       qa_Tensor
       qa_TriggerMatcher
+      qa_BinaryMessage
+      qa_BinaryPmt
       qa_YamlPmt
       qa_PortableTypeName
       qa_thread_affinity

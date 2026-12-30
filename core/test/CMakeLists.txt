@@ -64,6 +64,8 @@ set(_CORE_TESTS
     qa_TagPropagation
     qa_Tensor
     qa_TriggerMatcher
+    qa_BinaryMessage
+    qa_BinaryPmt
     qa_YamlPmt
     qa_PortableTypeName
     qa_reader_writer_lock
