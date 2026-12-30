@@ -99,10 +99,9 @@ concept DataSetLike = TensorLikeV2<T> && requires(T t, const std::size_t n_items
     requires std::is_same_v<decltype(t.timing_events), std::vector<std::vector<std::pair<std::ptrdiff_t, gr::pmt::Value::Map>>>>;
 };
 
-// TAxis is the type of the axis coordinates and is deliberately independent of the sample type T:
-// how a signal was sampled is not a property of what was measured. It defaults to double, which holds
-// a time in seconds to well below a nanosecond for decades, and every integer index up to 2^53; float
-// already loses whole sample indices past 2^24. State a narrower type only where space matters more.
+// Axis coordinates are independent of the sample type T. The default double represents every integer
+// index through 2^53 (float through 2^24). At 2^23 seconds, adjacent doubles are about 1.86 ns apart.
+// For nanosecond resolution, store the UTC origin in timestamp and use short relative offsets in seconds.
 template<typename T, typename TAxis = double>
 struct DataSet {
     using value_type           = T;

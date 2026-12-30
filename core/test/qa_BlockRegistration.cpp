@@ -2,6 +2,7 @@
 
 #include <gnuradio-4.0/Block.hpp>
 #include <gnuradio-4.0/BlockRegistry.hpp>
+#include <gnuradio-4.0/DataSet.hpp>
 
 #include <cstdint>
 #include <memory>
@@ -99,6 +100,26 @@ const boost::ut::suite<"block registration"> blockRegistrationTests = [] {
         expect(registry.contains("qa_registration::Scale<complex<float32>, qa_registration::DefaultPolicy>")) << "the portable key";
         expect(registry.contains("qa_registration::Scale<complex<float32>>")) << "the portable alias";
         expect(!registry.contains("qa_registration::Scale<std::complex<float32>>")) << "no standard-library spelling";
+    };
+
+    "a portable DataSet alias preserves both axis factories"_test = [] {
+        if constexpr (!std::is_same_v<std::float64_t, double>) {
+            using Default  = gr::DataSet<float>;
+            using Explicit = gr::DataSet<float, std::float64_t>;
+
+            // Use two different blocks as markers for the factories selected by these keys.
+            gr::BlockRegistry registry;
+            const auto        defaultKey  = gr::makeRegistryAlias("Reader", gr::meta::type_name<Default>());
+            const auto        explicitKey = gr::makeRegistryAlias("Reader", gr::meta::type_name<Explicit>());
+            expect(registry.insert("default", defaultKey, &qa_registration::makeBlock<qa_registration::Sink>));
+            expect(registry.insert("explicit", explicitKey, &qa_registration::makeBlock<qa_registration::Scale<float>>));
+
+            const auto first  = registry.create("Reader<gr::DataSet<float32>>", {});
+            const auto second = registry.create("Reader<gr::DataSet<float32, float64>>", {});
+            expect(fatal(first != nullptr && second != nullptr));
+            expect(eq(first->typeName(), gr::meta::type_name<qa_registration::Sink>()));
+            expect(eq(second->typeName(), gr::meta::type_name<qa_registration::Scale<float>>()));
+        }
     };
 
     "an overridden name, which registers a second key"_test = [] {
