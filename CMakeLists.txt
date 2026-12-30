@@ -716,6 +716,16 @@ gr_install_artifact(
   DESTINATION "${GR_CMAKECONFIG_INSTALL_DIR}"
   COMPONENT DEVELOP)
 
+# the installed programs, in their own file so find_package(gnuradio4) works where they are not installed
+if(TARGET graphdoc)
+  gr_install_artifact(
+    EXPORT gnuradio4ToolsTargets
+    FILE gnuradio4ToolsTargets.cmake
+    NAMESPACE gnuradio4::
+    DESTINATION "${GR_CMAKECONFIG_INSTALL_DIR}"
+    COMPONENT DEVELOP)
+endif()
+
 if(TARGET gnuradio-plugin)
   gr_install_artifact(
     EXPORT gnuradio4PluginTargets
