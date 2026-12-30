@@ -18,6 +18,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # Pull requests read the compiler cache that these builds write. A build in ci.yml finds its objects there only
+        # when a build here has the same image, compiler, build type and flags.
         include:
           - name: "Ubuntu 24.04 | gcc-14 | Release"
             runs-on: ubuntu-latest
@@ -26,7 +28,7 @@ jobs:
             cc: gcc-14
             cxx: g++-14
             cmake-build-type: Release
-            cmake_flags: "-DADDRESS_SANITIZER=ON"
+            cmake_flags: "-DADDRESS_SANITIZER=OFF"
           - name: "Ubuntu 26.04 | gcc | Release | x86-64-v3"
             runs-on: ubuntu-latest
             cache_key: ubuntu-2604-gcc-release
@@ -34,7 +36,7 @@ jobs:
             cc: gcc
             cxx: g++
             cmake-build-type: Release
-            cmake_flags: "-DADDRESS_SANITIZER=ON -DCMAKE_CXX_FLAGS=-march=x86-64-v3"
+            cmake_flags: "-DADDRESS_SANITIZER=OFF -DCMAKE_CXX_FLAGS=-march=x86-64-v3"
           - name: "Ubuntu 26.04 | gcc | Debug | x86-64-v3"
             runs-on: ubuntu-latest
             cache_key: ubuntu-2604-gcc-debug
@@ -42,7 +44,7 @@ jobs:
             cc: gcc
             cxx: g++
             cmake-build-type: Debug
-            cmake_flags: "-DADDRESS_SANITIZER=OFF -DCMAKE_CXX_FLAGS=-march=x86-64-v3"
+            cmake_flags: "-DADDRESS_SANITIZER=ON -DCMAKE_CXX_FLAGS=-march=x86-64-v3"
           - name: "Ubuntu 24.04 | clang-20 | Release"
             runs-on: ubuntu-latest
             cache_key: ubuntu-2404-clang20-release
@@ -51,13 +53,13 @@ jobs:
             cxx: clang++-20
             cmake-build-type: Release
             cmake_flags: "-DADDRESS_SANITIZER=ON"
-          - name: "Fedora 44 | clang | Release"
+          - name: "Fedora 44 | clang | Debug"
             runs-on: ubuntu-latest
-            cache_key: fedora-44-clang-release
+            cache_key: fedora-44-clang-debug
             image: ghcr.io/gnuradio/ci:fedora-44-4.0
             cc: clang
             cxx: clang++
-            cmake-build-type: Release
+            cmake-build-type: Debug
             cmake_flags: "-DADDRESS_SANITIZER=ON"
           - name: "Ubuntu 24.04 | Emscripten | Release"
             runs-on: ubuntu-latest
