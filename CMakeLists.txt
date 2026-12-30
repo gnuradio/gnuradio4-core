@@ -734,7 +734,15 @@ gr_install_artifact(
         "${CMAKE_CURRENT_SOURCE_DIR}/cmake/GnuRadioTestHelpers.cmake"
         "${CMAKE_CURRENT_SOURCE_DIR}/cmake/GnuRadioTestMain.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/cmake/GrInstall.cmake"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cmake/GrInnoSetup.cmake"
   DESTINATION "${GR_CMAKECONFIG_INSTALL_DIR}"
+  COMPONENT DEVELOP)
+
+# installer templates shared by every downstream GR installer. They are installed on every platform: the superbuild
+# reads them back out of the install prefix and decides there which ones it needs.
+gr_install_artifact(
+  DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/packaging/innosetup"
+  DESTINATION "${GR_CMAKECONFIG_INSTALL_DIR}/packaging"
   COMPONENT DEVELOP)
 
 # print effective options

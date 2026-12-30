@@ -49,4 +49,36 @@ if(UNIX AND NOT APPLE)
   endif()
 endif()
 
+if(WIN32)
+  set(CPACK_GENERATOR "INNOSETUP")
+  set(CPACK_INNOSETUP_USE_CMAKE_BOOL_FORMAT ON)
+  set(CPACK_INNOSETUP_USE_MODERN_WIZARD ON)
+  set(CPACK_INNOSETUP_ALLOW_CUSTOM_DIRECTORY ON)
+  # fallback only: gr_configure_innosetup_installer() takes the install root from the shared manifest when a GR 4
+  # installation already exists
+  set(CPACK_INNOSETUP_INSTALL_ROOT "{autopf}")
+  set(CPACK_PACKAGE_INSTALL_DIRECTORY "GNURadio4")
+  # The Start Menu folder is GR_START_MENU, defaulted and applied by GrInnoSetup.cmake below so that every GR 4 package
+  # agrees on it. without an explicit list CPack builds a monolithic installer and ignores /COMPONENTS, which the
+  # superbuild installer uses to select DEVELOP and SYMBOLS. SYMBOLS is Windows-only: there are no PDBs to ship
+  # elsewhere.
+  set(CPACK_COMPONENTS_ALL
+      CORE
+      DEVELOP
+      SYMBOLS
+      Unspecified)
+
+  include("${CMAKE_CURRENT_LIST_DIR}/GrInnoSetup.cmake")
+  # the AppId identifies gr-core to Windows across releases: never reuse it in another GR installer and never change it
+  # between versions
+  gr_configure_innosetup_installer(
+    APP_ID
+    "{{043E5E17-27A5-4253-823F-A19BC3A7BA86}"
+    PACKAGES
+    "gr-core=${CPACK_PACKAGE_VERSION}"
+    PRESELECTED_COMPONENTS
+    CORE
+    DEVELOP)
+endif()
+
 include(CPack)
