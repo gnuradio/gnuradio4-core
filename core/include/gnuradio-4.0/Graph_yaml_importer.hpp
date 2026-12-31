@@ -365,7 +365,7 @@ inline LoadedBlocks loadGraphFromMap(PluginLoader& loader, gr::Graph& resultGrap
                         internalPortName,                                                              //
                         exportedPortName);
                     !result.has_value()) {
-                    throw result.error();
+                    throw gr::exception(result.error().message);
                 }
             }
         };

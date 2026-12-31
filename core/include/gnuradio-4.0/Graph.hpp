@@ -287,6 +287,12 @@ public:
         auto& bookkeepingCollection = portDirection == PortDirection::INPUT ? _exportedInputPortsForBlock : _exportedOutputPortsForBlock;
         auto& portCollection        = portDirection == PortDirection::INPUT ? this->_dynamicInputPorts : this->_dynamicOutputPorts;
         if (exportFlag) {
+            if (portDirection == PortDirection::INPUT) { // the input would read either this source or the parent graph's
+                const auto feedsPort = [&](const Edge& edge) { return edge.destinationBlock() && edge.destinationBlock()->uniqueName() == uniqueBlockName && edge.destinationBlock()->dynamicInputPort(edge.destinationPortDefinition()).value_or(nullptr) == port.value(); };
+                if (const auto feeding = std::ranges::find_if(graph()->_edges, feedsPort); feeding != graph()->_edges.end()) {
+                    return std::unexpected(Error(std::format("input {} of block {} cannot be exported: edge {} ends at it", portName, uniqueBlockName, *feeding), location));
+                }
+            }
             bookkeepingCollection.emplace(uniqueBlockName, PortNameMapper{std::string(portName), std::string(exportedName)});
             graph()->_exportedPorts.push_back({std::string(uniqueBlockName), portDirection, std::string(portName)});
             auto& createdDynamicPort                                    = portCollection.emplace_back(gr::DynamicPort(port.value()->weakRef()));
@@ -711,8 +717,9 @@ public:
     [[nodiscard]] std::expected<std::pair<std::shared_ptr<BlockModel>, std::shared_ptr<BlockModel>>, Error> replaceBlock(std::string_view uniqueName, std::string_view type, const property_map& properties);
 
     // returns the edges the new one displaced from its stream input. An edge into a message input that an edge already
-    // takes is refused before the ports are connected, and the error names both edges. After the connection, the
-    // unconnected optional outputs of both blocks are sized as connectPendingEdges() sizes them
+    // takes is refused before the ports are connected, and the error names both edges. An edge into an
+    // input that this graph exports is refused too. After the connection, the unconnected optional outputs of both blocks
+    // are sized as connectPendingEdges() sizes them
     [[nodiscard]] std::expected<std::vector<Edge>, Error> emplaceEdge(std::string_view sourceBlock, std::string sourcePort, std::string_view destinationBlock, //
         std::string destinationPort, [[maybe_unused]] const std::size_t minBufferSize, [[maybe_unused]] const std::int32_t weight, std::string_view edgeName) {
         auto sourceBlockIt = std::ranges::find_if(_blocks, [&sourceBlock](const auto& block) { return block->uniqueName() == sourceBlock; });
@@ -829,7 +836,8 @@ public:
     std::optional<Message> propertyCallbackRegistryBlockTypes([[maybe_unused]] std::string_view propertyName, Message message);
     std::optional<Message> propertyCallbackRegistrySchedulerTypes([[maybe_unused]] std::string_view propertyName, Message message);
 
-    // an edge into an input that a listed edge already takes is refused, and the error names both edges. An index of an
+    // an edge into an input that a listed edge already takes is refused, and the error names both edges. An input that
+    // this graph exports takes its source from the parent graph, and an edge into it is refused too. An index of an
     // exported port of a subgraph is stored as the port's exported name
     [[nodiscard]] std::expected<void, Error> connect(std::shared_ptr<BlockModel> sourceBlock, PortDefinition sourcePort, //
         std::shared_ptr<BlockModel> destinationBlock, PortDefinition destinationPort,                                    //
@@ -1192,13 +1200,20 @@ private:
     }
 
     // an input reads only the ring it was connected to last: a second edge into it leaves the first one listed with no
-    // reader
+    // reader. An edge into an input that this graph exports is refused
     [[nodiscard]] std::expected<void, Error> checkInputFree(const Edge& newEdge, PortType type, std::source_location location = std::source_location::current()) const {
         const auto taken = std::ranges::find_if(_edges, [&newEdge, type](const Edge& edge) { return edge.hasSameInput(newEdge, type); });
-        if (taken == _edges.end()) {
-            return {};
+        if (taken != _edges.end()) {
+            return std::unexpected(Error(std::format("edge {} is refused: edge {} ends at the same input", newEdge, *taken), location));
         }
-        return std::unexpected(Error(std::format("edge {} is refused: edge {} ends at the same input", newEdge, *taken), location));
+        if (const std::shared_ptr<BlockModel> block = newEdge.destinationBlock(); block != nullptr) {
+            const DynamicPort* input      = block->dynamicInputPort(newEdge.destinationPortDefinition()).value_or(nullptr);
+            const auto         isExported = [&](const ExportedPort& exported) { return exported.direction == PortDirection::INPUT && exported.blockName == block->uniqueName() && block->dynamicInputPort(exported.portName).value_or(nullptr) == input; };
+            if (input != nullptr && std::ranges::any_of(_exportedPorts, isExported)) {
+                return std::unexpected(Error(std::format("edge {} is refused: the graph exports that input, and its source is in the parent graph", newEdge), location));
+            }
+        }
+        return {};
     }
 
     // removes and returns the listed edges into the new edge's stream input, whose connection the new edge has replaced
