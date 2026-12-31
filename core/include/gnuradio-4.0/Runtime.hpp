@@ -147,7 +147,7 @@ struct GNURADIO_EXPORT RuntimePort {
     bool        isMessage     = false;
     bool        isOptional    = false;
     bool        isSynchronous = false;
-    bool        isConnected   = false; // true only while a scheduler runs the block
+    bool        isConnected   = false; // connected to an edge's buffer; a port can stay connected after a run, and `Runtime::state()` says whether the graph runs
     std::string domain;                // the compute domain
     std::string collection;            // the collection's name for one of its elements, empty otherwise
     std::size_t index      = 0;        // the element's position in its collection, 0 otherwise
@@ -202,7 +202,8 @@ public:
     /// Gives the subgraph a port `exportedName` that stands for the port `portName` of `innerBlock`. An empty
     /// `exportedName` keeps the name `portName`. A name the subgraph has in that direction is an error. So is a
     /// name with a `#`: an element of a collection needs an `exportedName`. Call it on the view `interior()` returns.
-    /// `connect()` then takes the subgraph's handle and `exportedName`.
+    /// `connect()` then takes the subgraph's handle and `exportedName`. An exported input takes its source from outside:
+    /// the export of an input that has a source in the subgraph is an error, and so is a later edge into it from inside.
     [[nodiscard]] std::expected<void, RuntimeError> exportInputPort(const BlockHandle& innerBlock, std::string_view portName, std::string_view exportedName = {});
     [[nodiscard]] std::expected<void, RuntimeError> exportOutputPort(const BlockHandle& innerBlock, std::string_view portName, std::string_view exportedName = {});
 

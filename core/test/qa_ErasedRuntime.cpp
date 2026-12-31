@@ -1903,6 +1903,33 @@ const boost::ut::suite<"graph editing and listing"> graphEditingTests = [] {
         expect(eq(received.samples.back(), 3.0f * 4095.0f));
     };
 
+    "an exported input takes no source from inside the subgraph"_test = [] {
+        registerTestBlocks();
+        RuntimeGraph graph;
+        auto         outside  = graph.emplace("qa::RampSource", "outside", {{"n_samples", gr::Size_t{128U}}});
+        auto         subgraph = graph.emplaceSubgraph("group");
+        expect(fatal(outside.has_value() && subgraph.has_value()));
+        auto inner = graph.interior(*subgraph);
+        expect(fatal(inner.has_value())) << messageOf(inner);
+        auto inside   = inner->emplace("qa::RampSource", "inside", {{"n_samples", gr::Size_t{64U}}});
+        auto fed      = inner->emplace("qa::RecordingSink", "fed-inside");
+        auto exported = inner->emplace("qa::RecordingSink", "fed-outside");
+        expect(fatal(inside.has_value() && fed.has_value() && exported.has_value()));
+
+        expect(inner->connect(*inside, "out", *fed, "in").has_value());
+        expect(!inner->exportInputPort(*fed, "in", "taken").has_value()) << "the input has a source inside";
+        expect(inner->exportInputPort(*exported, "in", "feed").has_value());
+        expect(graph.connect(*outside, "out", *subgraph, "feed").has_value());
+        expect(!inner->connect(*inside, "out", *exported, "in").has_value()) << "the input's source is outside";
+        expect(subgraph->inputPortNames() == std::vector<std::string>{"feed"});
+
+        auto runtime = Runtime::create(std::move(graph));
+        expect(fatal(runtime.has_value())) << messageOf(runtime);
+        expect(runtime->runAndWait().has_value());
+        expect(eq(takeCollected("fed-inside").samples.size(), 64UZ));
+        expect(eq(takeCollected("fed-outside").samples.size(), 128UZ));
+    };
+
     "a graph lists its edges, and a listed edge is disconnected"_test = [] {
         registerTestBlocks();
         RuntimeGraph graph;

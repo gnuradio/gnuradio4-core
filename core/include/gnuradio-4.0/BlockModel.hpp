@@ -615,6 +615,9 @@ public:
     // Unexporting a port moves each later exported port down one index. Graph::connect() replaces the index of a port
     // that is exported at the call by its exported name. An edge that keeps an index, from Graph::addEdge() or from a
     // connect() before the export, names the port now at that index.
+    // An exported input takes its source from the parent graph. The export of an input that an edge of the subgraph feeds
+    // is an error. Graph::connect() and emplaceEdge() refuse a later edge of the subgraph into an exported input, and
+    // Graph::addEdge() does not check it.
     [[nodiscard]] virtual std::expected<void, Error> exportPort(bool exportFlag, std::string_view uniqueBlockName, PortDirection portDirection, std::string_view portName, std::string_view exportedName, std::source_location location = std::source_location::current());
 };
 
@@ -657,8 +660,7 @@ inline std::size_t Edge::nWriters() const {
 
 // true when both edges end at one input of one block and the input is of the given port type, which PortType::ANY
 // matches always. The input may be named by index in one edge and by name in the other. Both definitions are
-// resolved. Edges in two graphs are not compared: an edge into a subgraph's exported input and an edge into the
-// interior port it wraps both stay listed
+// resolved. Edges in two graphs are not compared
 inline bool Edge::hasSameInput(const Edge& other, PortType type) const {
     if (!_destinationBlock || _destinationBlock != other._destinationBlock) {
         return false;
