@@ -829,11 +829,27 @@ public:
     std::optional<Message> propertyCallbackRegistryBlockTypes([[maybe_unused]] std::string_view propertyName, Message message);
     std::optional<Message> propertyCallbackRegistrySchedulerTypes([[maybe_unused]] std::string_view propertyName, Message message);
 
-    // an edge into an input that a listed edge already takes is refused, and the error names both edges
+    // an edge into an input that a listed edge already takes is refused, and the error names both edges. An index of an
+    // exported port of a subgraph is stored as the port's exported name
     [[nodiscard]] std::expected<void, Error> connect(std::shared_ptr<BlockModel> sourceBlock, PortDefinition sourcePort, //
         std::shared_ptr<BlockModel> destinationBlock, PortDefinition destinationPort,                                    //
         EdgeParameters       parameters = {},                                                                            //
         std::source_location location   = std::source_location::current()) {
+
+        // an unexport moves the later ports of a subgraph down one index, and an edge must stay with its port
+        auto nameExportedPort = [](BlockModel* block, PortDefinition& definition, bool isInput) {
+            if (block == nullptr || block->graph() == nullptr || !std::holds_alternative<PortDefinition::IndexBased>(definition.definition)) {
+                return;
+            }
+            auto resolve = [&](const PortDefinition& wanted) { return (isInput ? block->dynamicInputPort(wanted) : block->dynamicOutputPort(wanted)).value_or(nullptr); };
+            if (const DynamicPort* port = resolve(definition); port != nullptr) {
+                if (PortDefinition byName{std::string(port->metaInfo.name)}; resolve(byName) == port) {
+                    definition = std::move(byName);
+                }
+            }
+        };
+        nameExportedPort(sourceBlock.get(), sourcePort, false);
+        nameExportedPort(destinationBlock.get(), destinationPort, true);
 
         Edge newEdge(sourceBlock, std::move(sourcePort),  //
             destinationBlock, std::move(destinationPort), //
