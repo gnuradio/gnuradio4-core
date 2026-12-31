@@ -612,8 +612,9 @@ public:
     [[nodiscard]] virtual gr::property_map exportedInputPorts();
     [[nodiscard]] virtual gr::property_map exportedOutputPorts();
 
-    // Unexporting a port moves each later exported port down one index. An edge that names a later exported port by
-    // index then resolves to the port now at that index. Connect to an exported port by its exported name.
+    // Unexporting a port moves each later exported port down one index. Graph::connect() replaces the index of a port
+    // that is exported at the call by its exported name. An edge that keeps an index, from Graph::addEdge() or from a
+    // connect() before the export, names the port now at that index.
     [[nodiscard]] virtual std::expected<void, Error> exportPort(bool exportFlag, std::string_view uniqueBlockName, PortDirection portDirection, std::string_view portName, std::string_view exportedName, std::source_location location = std::source_location::current());
 };
 

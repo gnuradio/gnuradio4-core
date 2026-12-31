@@ -2040,6 +2040,50 @@ const boost::ut::suite<"graph documents and type lists"> graphDocumentTests = []
         expect(eq(received.samples.back(), 3.0f * 999.0f));
     };
 
+    "an edge loaded by port index stays with its port when an export is withdrawn"_test = [] {
+        registerTestBlocks();
+        auto graph = RuntimeGraph::fromYaml(R"yaml(blocks:
+  - id: SUBGRAPH
+    parameters:
+      name: pair
+    graph:
+      blocks:
+        - id: qa::RampSource
+          parameters:
+            name: one
+        - id: qa::RampSource
+          parameters:
+            name: two
+      exported_ports:
+        - [one, OUTPUT, out, first]
+        - [two, OUTPUT, out, second]
+  - id: qa::RecordingSink
+    parameters:
+      name: indexed-sink
+connections:
+  - [pair, 0, indexed-sink, 0]
+)yaml");
+        expect(fatal(graph.has_value())) << messageOf(graph);
+        const auto pair = graph->find("pair");
+        const auto sink = graph->find("indexed-sink");
+        expect(fatal(pair.has_value() && sink.has_value()));
+        auto inner = graph->interior(*pair);
+        expect(fatal(inner.has_value())) << messageOf(inner);
+        const auto one = inner->find("one");
+        expect(fatal(one.has_value()));
+        expect(inner->unexportOutputPort(*one, "out").has_value());
+
+        const std::vector<RuntimeEdge> edges = graph->edges();
+        expect(fatal(eq(edges.size(), 1UZ)));
+        expect(eq(edges.front().sourcePort, std::string("first")));
+
+        auto runtime = Runtime::create(std::move(*graph));
+        expect(fatal(runtime.has_value())) << messageOf(runtime);
+        expect(!runtime->runAndWait().has_value()) << "the edge names a port that is gone";
+        expect(runtime->graph().disconnect(*pair, "first", *sink, "in").has_value());
+        expect(runtime->graph().edges().empty());
+    };
+
     "the listed types are the ones a graph and a runtime take"_test = [] {
         registerTestBlocks();
         expect(std::ranges::contains(RuntimeGraph::availableBlockTypes(), "qa::Scale"));
