@@ -48,7 +48,9 @@ struct GNURADIO_EXPORT RuntimeError {
 };
 
 struct GNURADIO_EXPORT EdgeSpec {
-    std::size_t minBufferSize = 0; // 0 selects the framework's default for the port's value type
+    std::size_t  minBufferSize = 0; // 0 selects the framework's default for the port's value type
+    std::int32_t weight        = 0;
+    std::string  name{}; // empty selects the framework's default, "unnamed edge"
 };
 
 /// A message-plane command, with the enumerators and values of the framework's `message::Command`.
@@ -128,11 +130,39 @@ private:
     bool                          _isScheduler = false;
 };
 
+/// One edge of a graph. The ports carry the names `RuntimeGraph::connect()` and `disconnect()` take.
+struct GNURADIO_EXPORT RuntimeEdge {
+    BlockHandle sourceBlock;
+    std::string sourcePort;
+    BlockHandle destinationBlock;
+    std::string destinationPort;
+    EdgeSpec    edge;
+};
+
+/// One port of a block.
+struct GNURADIO_EXPORT RuntimePort {
+    std::string name;     // the name `RuntimeGraph::connect()` takes, such as "out", or "in#1" for an element of a collection
+    std::string typeName; // the value type
+    bool        isInput       = false;
+    bool        isMessage     = false;
+    bool        isOptional    = false;
+    bool        isSynchronous = false;
+    bool        isConnected   = false; // true only while a scheduler runs the block
+    std::string domain;                // the compute domain
+    std::string collection;            // the collection's name for one of its elements, empty otherwise
+    std::size_t index      = 0;        // the element's position in its collection, 0 otherwise
+    std::size_t minSamples = 0;
+    std::size_t maxSamples = 0;
+};
+
 /**
- * @brief A flow graph built by name, before it runs.
+ * @brief A flow graph built by name.
  *
  * A graph takes its blocks and its scheduler from a plugin loader: the process's loader, `gr::globalPluginLoader()`,
  * or the loader `fromYaml()` is given. `Runtime::create()` takes the graph over.
+ *
+ * `interior()` and `Runtime::graph()` return a view of a graph that a subgraph or a scheduler owns. An edit through a
+ * view edits that graph. The view keeps the owner alive and shows the graph the owner holds at each call.
  */
 class GNURADIO_EXPORT RuntimeGraph {
 public:
@@ -162,18 +192,59 @@ public:
     /// `rejected` holds the refusal.
     [[nodiscard]] std::expected<BlockHandle, RuntimeError> add(std::shared_ptr<BlockModel> block, std::string_view name = {});
 
+    /// Adds an empty nested graph, which `interior()` opens. It takes its blocks from this graph's loader. A parameter it
+    /// refuses is an error whose `rejected` holds the refusal.
+    [[nodiscard]] std::expected<BlockHandle, RuntimeError> emplaceSubgraph(std::string_view name, property_map parameters = {});
+
+    /// A view of the graph inside `block`, a subgraph or a nested scheduler. Any other block is an error.
+    [[nodiscard]] std::expected<RuntimeGraph, RuntimeError> interior(const BlockHandle& block) const;
+
+    /// Gives the subgraph a port `exportedName` that stands for the port `portName` of `innerBlock`. An empty
+    /// `exportedName` keeps the name `portName`. A name the subgraph has in that direction is an error. So is a
+    /// name with a `#`: an element of a collection needs an `exportedName`. Call it on the view `interior()` returns.
+    /// `connect()` then takes the subgraph's handle and `exportedName`.
+    [[nodiscard]] std::expected<void, RuntimeError> exportInputPort(const BlockHandle& innerBlock, std::string_view portName, std::string_view exportedName = {});
+    [[nodiscard]] std::expected<void, RuntimeError> exportOutputPort(const BlockHandle& innerBlock, std::string_view portName, std::string_view exportedName = {});
+
+    /// Withdraws the export of a port. When an outer subgraph exports the port again, withdraw the outer export first.
+    [[nodiscard]] std::expected<void, RuntimeError> unexportInputPort(const BlockHandle& innerBlock, std::string_view portName);
+    [[nodiscard]] std::expected<void, RuntimeError> unexportOutputPort(const BlockHandle& innerBlock, std::string_view portName);
+
+    /// The ports the viewed subgraph exports: the inner block's unique name, then its port name, then a map that holds
+    /// `exportedName`. Empty for a graph that is no view.
+    [[nodiscard]] property_map exportedInputPorts() const;
+    [[nodiscard]] property_map exportedOutputPorts() const;
+
     /// The blocks of the graph and of its nested graphs, or with `Recursive::No` those of the graph alone.
     [[nodiscard]] std::vector<BlockHandle> blocks(Recursive recursive = Recursive::Yes) const;
 
-    /// The block whose unique name is `name`, else the one block whose name is `name`. A block `fromYaml()` read from a
-    /// document entry that carries a `unique_name` also answers to that name. A name no block carries and a name two
-    /// blocks share are errors.
+    /// The block whose unique name is `name`, else the one block whose name is `name`. In the graph `fromYaml()`
+    /// returned, a block whose document entry carries a `unique_name` also answers to that name. A name no block carries
+    /// and a name two blocks share are errors.
     [[nodiscard]] std::expected<BlockHandle, RuntimeError> find(std::string_view name, Recursive recursive = Recursive::Yes) const;
 
     /// Connects two ports by the names `BlockHandle::inputPortNames()` and `outputPortNames()` list. A name the block
-    /// does not have is an error that lists the names it has.
+    /// does not have is an error that lists the names it has. A block that is not in this graph itself is an error.
     [[nodiscard]] std::expected<void, RuntimeError> connect(const BlockHandle& sourceBlock, std::string_view sourcePort, //
         const BlockHandle& destinationBlock, std::string_view destinationPort, EdgeSpec edge = {});
+
+    /// Removes the edge between two ports, named as `edges()` lists them. An edge to a port that was withdrawn is removed
+    /// too. An edge the graph does not have is an error.
+    [[nodiscard]] std::expected<void, RuntimeError> disconnect(const BlockHandle& sourceBlock, std::string_view sourcePort, //
+        const BlockHandle& destinationBlock, std::string_view destinationPort);
+
+    /// Removes a block of this graph, its edges and its exported ports. A block of a nested graph is removed through
+    /// `interior()`. An edge of an outer graph to a withdrawn port stays, and the next start is an error until
+    /// `disconnect()` removes it. When an outer subgraph exports a port of the block again, withdraw that export before
+    /// the removal: it refers to the block.
+    [[nodiscard]] std::expected<void, RuntimeError> remove(const BlockHandle& block);
+
+    /// The edges of this graph, without those of its nested graphs.
+    [[nodiscard]] std::vector<RuntimeEdge> edges() const;
+
+    /// The ports of a block, in the order of `BlockHandle::inputPortNames()` and `outputPortNames()`.
+    [[nodiscard]] std::vector<RuntimePort> inputPorts(const BlockHandle& block) const;
+    [[nodiscard]] std::vector<RuntimePort> outputPorts(const BlockHandle& block) const;
 
     /// Loads a graph document as `gr::loadGrc` does, through `loader`, the process's loader when it is null.
     ///
@@ -280,6 +351,10 @@ public:
     [[nodiscard]] std::expected<void, RuntimeError> result() const;
 
     [[nodiscard]] State state() const noexcept;
+
+    /// A view of the graph the scheduler runs. `create()` refuses it. Edit it only while no run is in progress, and read
+    /// it during a run only while no message edits the graph. It is empty on a moved-from Runtime.
+    [[nodiscard]] RuntimeGraph graph() const;
 
     /// The scheduler as a block handle. Its settings, such as `timeout_ms`, are read like any block's. The handle keeps
     /// the scheduler and the graph's plugin loader alive after the Runtime is destroyed, and it is invalid on a
