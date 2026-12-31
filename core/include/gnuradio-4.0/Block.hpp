@@ -2615,17 +2615,15 @@ public:
         std::size_t free = std::numeric_limits<std::size_t>::max(); // the least free space
     };
 
-    /// the smallest ring and the least free space of the connected synchronous outputs. Both are the maximum of
-    /// std::size_t when the block has none.
+    /// prepareStreams() reserves on every synchronous output, even after its last reader
+    /// disconnects. With no readers the whole ring is free, but its size still bounds a reservation.
     [[nodiscard]] SyncOutputRoom syncOutputRoom() {
         SyncOutputRoom room;
         for_each_port(
             [&room]<PortLike TPort>(TPort& port) {
                 if constexpr (std::remove_cvref_t<TPort>::kIsSynch) {
-                    if (port.isConnected()) {
-                        room.ring = std::min(room.ring, port.bufferSize());
-                        room.free = std::min(room.free, port.streamWriter().available());
-                    }
+                    room.ring = std::min(room.ring, port.bufferSize());
+                    room.free = std::min(room.free, port.available());
                 }
             },
             outputPorts<PortType::STREAM>(&self()));
