@@ -2008,3 +2008,41 @@ const boost::ut::suite<"graph editing and listing"> graphEditingTests = [] {
         runtime->stop();
     };
 };
+
+const boost::ut::suite<"graph documents and type lists"> graphDocumentTests = [] {
+    using namespace boost::ut;
+    using namespace gr;
+    using namespace qa_runtime;
+
+    "a graph saved and loaded again runs the same"_test = [] {
+        registerTestBlocks();
+        RuntimeGraph original;
+        auto         source = original.emplace("qa::RampSource", "source", {{"n_samples", gr::Size_t{1000U}}});
+        auto         scale  = original.emplace("qa::Scale", "scale", {{"gain", 3.0f}});
+        auto         sink   = original.emplace("qa::RecordingSink", "saved-sink");
+        expect(fatal(source.has_value() && scale.has_value() && sink.has_value()));
+        expect(original.connect(*source, "out", *scale, "in", {.minBufferSize = 8192UZ}).has_value());
+        expect(original.connect(*scale, "out", *sink, "in").has_value());
+
+        const auto document = original.toYaml();
+        expect(fatal(document.has_value())) << messageOf(document);
+        auto loaded = RuntimeGraph::fromYaml(*document);
+        expect(fatal(loaded.has_value())) << messageOf(loaded);
+        const std::vector<RuntimeEdge> edges = loaded->edges();
+        expect(eq(edges.size(), 2UZ));
+        expect(std::ranges::any_of(edges, [](const RuntimeEdge& edge) { return edge.edge.minBufferSize == 8192UZ; }));
+
+        auto runtime = Runtime::create(std::move(*loaded));
+        expect(fatal(runtime.has_value())) << messageOf(runtime);
+        expect(runtime->runAndWait().has_value());
+        const Collected received = takeCollected("saved-sink");
+        expect(fatal(eq(received.samples.size(), 1000UZ)));
+        expect(eq(received.samples.back(), 3.0f * 999.0f));
+    };
+
+    "the listed types are the ones a graph and a runtime take"_test = [] {
+        registerTestBlocks();
+        expect(std::ranges::contains(RuntimeGraph::availableBlockTypes(), "qa::Scale"));
+        expect(std::ranges::contains(RuntimeGraph::availableSchedulerTypes(), Runtime::kDefaultScheduler));
+    };
+};

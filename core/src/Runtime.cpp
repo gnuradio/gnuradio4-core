@@ -19,6 +19,7 @@
 #include <deque>
 #include <format>
 #include <functional>
+#include <iterator>
 #include <map>
 #include <mutex>
 #include <ranges>
@@ -754,6 +755,40 @@ std::expected<RuntimeGraph, RuntimeError> RuntimeGraph::fromYaml(std::shared_ptr
         return std::unexpected(localError("the graph-file reader threw an exception of unknown type", where));
     }
 }
+
+std::expected<RuntimeGraph, RuntimeError> RuntimeGraph::fromYaml(std::string_view document, const std::map<std::string, property_map, std::less<>>& overrides) { return fromYaml(nullptr, document, overrides); }
+
+std::expected<std::string, RuntimeError> RuntimeGraph::toYaml() const {
+    constexpr std::string_view where = "RuntimeGraph::toYaml";
+    const Graph* const         graph = Impl::graphOf(_impl);
+    if (graph == nullptr) {
+        return std::unexpected(localError("graph handle is empty", where));
+    }
+    try {
+        return gr::saveGrc(*_impl->loader, *graph);
+    } catch (const gr::exception& error) {
+        return std::unexpected(localError(error.message, where));
+    } catch (const std::exception& error) {
+        return std::unexpected(localError(error.what(), where));
+    }
+}
+
+std::vector<std::string> RuntimeGraph::availableBlockTypes(const PluginLoader& loader) {
+    std::vector<std::string> types = loader.availableBlocks();
+    std::ranges::copy(loader.definitionForBlockName() | std::views::keys, std::back_inserter(types));
+    std::ranges::sort(types);
+    types.erase(std::ranges::unique(types).begin(), types.end()); // a recipe can carry the name of a registered type
+    return types;
+}
+
+std::vector<std::string> RuntimeGraph::availableBlockTypes() { return availableBlockTypes(gr::globalPluginLoader()); }
+
+std::vector<std::string> RuntimeGraph::availableSchedulerTypes(const PluginLoader& loader) {
+    detail::registerShippedSchedulers();
+    return loader.availableSchedulers();
+}
+
+std::vector<std::string> RuntimeGraph::availableSchedulerTypes() { return availableSchedulerTypes(gr::globalPluginLoader()); }
 
 Runtime::Runtime(std::unique_ptr<Impl> impl) noexcept : _impl(std::move(impl)) {}
 

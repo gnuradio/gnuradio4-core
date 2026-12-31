@@ -258,6 +258,22 @@ public:
     /// them. A name no block carries, a name two blocks share and a key a block does not declare are errors.
     [[nodiscard]] static std::expected<RuntimeGraph, RuntimeError> fromYaml(std::shared_ptr<PluginLoader> loader, std::string_view document, const std::map<std::string, property_map, std::less<>>& overrides = {});
 
+    /// Loads a graph document through the process's loader.
+    [[nodiscard]] static std::expected<RuntimeGraph, RuntimeError> fromYaml(std::string_view document, const std::map<std::string, property_map, std::less<>>& overrides = {});
+
+    /// The graph as a document `fromYaml()` reads. The document keeps an edge's `minBufferSize` and not its weight or
+    /// name. A block built from a recipe is saved as its type and parameters, without edits made through `interior()`.
+    /// Call it only while no scheduler runs the graph. A running graph answers a `Get` on
+    /// `Runtime::kGraphGRCEndpoint` with its document.
+    [[nodiscard]] std::expected<std::string, RuntimeError> toYaml() const;
+
+    /// The types `emplace()` takes, recipes among them, and the types `Runtime::create()` takes, sorted: those of
+    /// `loader`, or of the process's loader.
+    [[nodiscard]] static std::vector<std::string> availableBlockTypes(const PluginLoader& loader);
+    [[nodiscard]] static std::vector<std::string> availableBlockTypes();
+    [[nodiscard]] static std::vector<std::string> availableSchedulerTypes(const PluginLoader& loader);
+    [[nodiscard]] static std::vector<std::string> availableSchedulerTypes();
+
 private:
     friend class Runtime;
     struct Impl;
