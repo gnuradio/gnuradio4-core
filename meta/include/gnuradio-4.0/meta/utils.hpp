@@ -623,15 +623,19 @@ inline std::string makePortableTypeName(std::string_view name) {
         } else if (view[cursor] == '>') {
             depth--;
         } else if (view[cursor] == ',' && depth == 0) {
-            auto param = trimmed(view.substr(0, cursor));
-            params.push_back(makePortableTypeName(param));
+            params.push_back(makePortableTypeName(trimmed(view.substr(0, cursor))));
             view.remove_prefix(cursor + 1);
             cursor = 0;
             continue;
         }
         cursor++;
     }
-    params.push_back(makePortableTypeName(trimmed(view)));
+    // Elide only the default double axis. A portable float64 can denote a distinct std::float64_t
+    // and must survive a second pass when the registry builds an alias.
+    const auto last = trimmed(view);
+    if (!(base == "gr::DataSet" and params.size() == 1UZ and (last == "double" or last == local_type_name<double>()))) {
+        params.push_back(makePortableTypeName(last));
+    }
     auto join = [](const auto& range, std::string_view sep = ", ") -> std::string {
         std::string out;
         auto        it2  = std::ranges::begin(range);

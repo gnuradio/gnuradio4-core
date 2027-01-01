@@ -28,6 +28,13 @@ repositories that build against an installed core SDK:
 
 ## Building
 
+**Upgrading to independent DataSet axes.** Rebuild the host, Blocks and all plugins that
+exchange `gr::DataSet` records together against the same Core SDK. The new
+`DataSet<T, TAxis = double>` keeps the portable name of `DataSet<T>` and plugin ABI
+version 21. An older plugin can load and advertise the same port name, yet fail to
+connect because its C++ stream buffer type differs. Replace old plugin binaries
+before starting the rebuilt host.
+
 GNU Radio 4 core uses modern C++ (C++23), and is tested for
 
 - CMake (>= 3.27),
