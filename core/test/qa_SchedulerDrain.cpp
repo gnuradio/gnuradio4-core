@@ -1159,6 +1159,25 @@ const boost::ut::suite<"end-of-stream drain"> drainTests = [] {
         expect(eq(downstream.streamReader().available(), held + block.epilogueWritten)) << "the output does not hold what the epilogue wrote";
     };
 
+    "the last reader disconnecting still bounds the stop epilogue by the output ring"_test = [] {
+        gr::PortOut<int>           upstream;
+        gr::PortIn<int>            downstream;
+        qa_drain::TailInterpolator block;
+        const std::size_t          ring  = qa_drain::connectBetween(block, upstream, downstream);
+        const std::size_t          nTail = ring / qa_drain::kInterpolation + 1UZ;
+        expect(fatal(le(nTail, upstream.bufferSize())));
+        expect(fatal(block.changeStateTo(RUNNING).has_value()));
+        qa_drain::publishSamples(upstream, nTail);
+        expect(fatal(downstream.disconnect().has_value()));
+
+        expect(block.work().status == gr::work::Status::DONE);
+        expect(block.state() == STOPPED);
+        expect(eq(block.epilogueTail, nTail));
+        expect(eq(block.epilogueSpan, ring));
+        expect(eq(block.epilogueWritten, ring - ring % qa_drain::kInterpolation));
+        expect(!upstream.isConnected());
+    };
+
     "a block whose tail needs more than its output ring is handed the whole ring"_test = [] {
         gr::PortOut<int>           upstream;
         gr::PortIn<int>            downstream;
@@ -1283,6 +1302,31 @@ const boost::ut::suite<"end-of-stream drain"> drainTests = [] {
         expect(eq(block.firstHanded, room)) << "the fuller output's span is not its room";
         expect(eq(block.secondHanded, room)) << "the emptier output's span is not the fuller one's room";
         expect(eq(secondDownstream.streamReader().available(), room));
+    };
+
+    "a disconnected smaller output bounds both epilogue spans at the end of the stream"_test = [] {
+        gr::PortOut<int>        upstream;
+        gr::PortIn<int>         firstDownstream;
+        gr::PortIn<int>         secondDownstream;
+        qa_drain::TwoOutputTail block;
+        expect(fatal(block.first.connect(firstDownstream).has_value()));
+        const std::size_t ring  = block.first.bufferSize();
+        const std::size_t nTail = ring + 1UZ;
+        expect(fatal(upstream.resizeBuffer(2UZ * ring).has_value()));
+        expect(fatal(block.second.resizeBuffer(2UZ * ring).has_value()));
+        expect(fatal(upstream.connect(block.in).has_value()));
+        expect(fatal(block.second.connect(secondDownstream).has_value()));
+        block.init(std::make_shared<gr::Sequence>());
+
+        qa_drain::publishSamples(upstream, nTail);
+        upstream.publishEoSTag(gr::property_map{{gr::tag::END_OF_STREAM.key(), true}});
+        block.in.min_samples = nTail + 1UZ; // the stream ends before the block can take its tail
+        expect(fatal(firstDownstream.disconnect().has_value()));
+
+        expect(block.work().status == gr::work::Status::DONE);
+        expect(eq(block.firstHanded, ring));
+        expect(eq(block.secondHanded, ring));
+        expect(eq(secondDownstream.streamReader().available(), ring));
     };
 
     "a block without an epilogue reports the tail its input's min_samples drops at the end of the stream"_test = [] {
