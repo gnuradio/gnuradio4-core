@@ -47,7 +47,7 @@
 // port through virtual calls whether that ring is host-accessible and for the identity that tells one ring from another.
 // ABI 20 adds plugin declaration lookup and separates type declarations from instance metadata in BlockModel.
 // ABI 21 holds a port's sample rate as a double in PortMetaInfo.
-// ABI 22 adds the exported name to Graph's list of exports.
+// ABI 22 adds to DynamicPort the mark of an exported port and to Graph's list of exports the exported name.
 #define GR_PLUGIN_CURRENT_ABI_VERSION 22
 
 namespace gr {

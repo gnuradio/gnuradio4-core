@@ -1354,7 +1354,8 @@ static_assert(std::is_default_constructible_v<PortOut<float>>);
  */
 class DynamicPort {
 public:
-    std::int16_t priority; // → dependents of a higher-prio port should be scheduled first (Q: make this by order of ports?)
+    std::int16_t priority;              // → dependents of a higher-prio port should be scheduled first (Q: make this by order of ports?)
+    bool         exportedAbove = false; // on a port of a subgraph: the graph above exports the port again
     std::size_t  min_samples;
     std::size_t  max_samples;
     PortMetaInfo metaInfo;
@@ -1579,12 +1580,13 @@ public:
     DynamicPort& operator=(const DynamicPort& arg) = delete;
     ~DynamicPort()                                 = default;
 
-    DynamicPort(DynamicPort&& other) noexcept : priority(other.priority), min_samples(other.min_samples), max_samples(other.max_samples), metaInfo(other.metaInfo), _accessor(std::move(other._accessor)) {}
+    DynamicPort(DynamicPort&& other) noexcept : priority(other.priority), exportedAbove(other.exportedAbove), min_samples(other.min_samples), max_samples(other.max_samples), metaInfo(other.metaInfo), _accessor(std::move(other._accessor)) {}
     auto& operator=(DynamicPort&& other) noexcept {
         auto tmp = std::move(other);
         std::swap(_accessor, tmp._accessor);
         std::swap(metaInfo, tmp.metaInfo);
         std::swap(priority, tmp.priority);
+        std::swap(exportedAbove, tmp.exportedAbove);
         std::swap(min_samples, tmp.min_samples);
         std::swap(max_samples, tmp.max_samples);
         return *this;

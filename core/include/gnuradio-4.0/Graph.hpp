@@ -208,7 +208,7 @@ void forEachEdge(const GraphLike auto& root, Fn&& function, Edge::EdgeState filt
 template<typename TSelf, typename TSubGraph = TSelf>
 class GraphWrapper : public BlockWrapper<TSelf> {
 protected:
-    static std::optional<Message> subgraphExportHandler(void* context, Message message) {
+    static std::optional<Message> subgraphExportHandler(BlockModel* context, Message message) {
         auto*       wrapper             = static_cast<GraphWrapper*>(context);
         const auto& data                = message.data.value();
         const auto  uniqueBlockName     = data.at("uniqueBlockName").value_or(std::string_view{});
@@ -255,6 +255,12 @@ public:
 
     GraphWrapper(TSubGraph&& original) : BlockWrapper<TSelf>(std::move(original)) { initExportPorts(); }
 
+    ~GraphWrapper() override {
+        for (const auto& exported : graph()->_exportedPorts) { // an inner subgraph that a caller still holds can then withdraw its exports
+            std::ignore = findPortInBlock(exported.blockName, exported.direction, exported.portName).transform([](DynamicPort* port) { port->exportedAbove = false; });
+        }
+    }
+
     [[nodiscard]] std::expected<void, Error> exportPort(bool exportFlag, std::string_view uniqueBlockName, PortDirection portDirection, std::string_view portName, std::string_view exportedName, std::source_location location = std::source_location::current()) override {
         // the stream paths through a recipe composite follow its exports, and a worker reads a port's paths without a
         // lock while the run goes on; nothing holds the workers for the export endpoint
@@ -288,9 +294,13 @@ public:
             if (published == portCollection.end()) {
                 return std::unexpected(Error("Port was not exported, while it is registered as such"));
             }
+            if (std::get<gr::DynamicPort>(*published).exportedAbove) { // the graph above refers to the port as well
+                return std::unexpected(Error(std::format("The graph above {} exports its port {} again; withdraw that export first", this->uniqueName(), entry->exportedName), location));
+            }
             exports.erase(entry);
             portCollection.erase(published);
         }
+        port.value()->exportedAbove = exportFlag;
 
         if (_composite != nullptr) { // the stream paths through a recipe composite follow its exports
             attachStreamPaths();
@@ -645,13 +655,17 @@ public:
     // The block's own inputs and the inputs that its outputs feed are disconnected: the samples, tags and messages queued
     // there are dropped, as at the input of an edge that removeEdgeBySourcePort() removes. A source of the block then waits
     // on its other readers alone, also while the caller holds the block. addEdge() can list an edge of the block into an
-    // input that reads another source. That input keeps its source. An edge at a port that this graph exports belongs to
-    // the parent graph, and its input keeps its ring and its samples
+    // input that reads another source. That input keeps its source. A block whose port the graph exports cannot be
+    // removed: the wrapper refers to the port inside the block. The error leaves the graph as it was, and exportPort()
+    // withdraws the export. An edge of the parent graph at the withdrawn port keeps its ring and its samples
     std::expected<std::shared_ptr<BlockModel>, Error> removeBlockByName(std::string_view uniqueName) {
         auto it = std::ranges::find_if(_blocks, [&uniqueName](const auto& block) { return block->uniqueName() == uniqueName; });
 
         if (it == _blocks.end()) {
             return std::unexpected(Error(std::format("Block {} was not found in {}", uniqueName, this->unique_name)));
+        }
+        if (exportsPortOf(uniqueName)) {
+            return std::unexpected(Error(std::format("Block {} in {} exports a port and cannot be removed; withdraw the export first", uniqueName, this->unique_name)));
         }
 
         for (const Edge& edge : _edges) {

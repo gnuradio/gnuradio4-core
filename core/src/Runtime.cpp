@@ -690,16 +690,6 @@ std::expected<void, RuntimeError> RuntimeGraph::remove(const BlockHandle& block)
     if (graph == nullptr || !block.valid()) {
         return std::unexpected(localError("graph handle or block handle is empty", "RuntimeGraph::remove"));
     }
-    if (_impl->owner) {
-        for (const auto& [blockName, direction, portName, exportedName] : std::vector(graph->_exportedPorts)) { // a copy, which exportPort() leaves as it is
-            if (blockName != block.uniqueName()) {
-                continue;
-            }
-            if (auto withdrawn = _impl->owner->exportPort(false, blockName, direction, portName, {}); !withdrawn) {
-                return std::unexpected(toRuntimeError(withdrawn.error()));
-            }
-        }
-    }
     return graph->removeBlockByName(block.uniqueName()).transform([](const std::shared_ptr<BlockModel>&) {}).transform_error(toRuntimeError);
 }
 

@@ -234,10 +234,10 @@ public:
     [[nodiscard]] std::expected<void, RuntimeError> disconnect(const BlockHandle& sourceBlock, std::string_view sourcePort, //
         const BlockHandle& destinationBlock, std::string_view destinationPort);
 
-    /// Removes a block of this graph, its edges and its exported ports. A block of a nested graph is removed through
-    /// `interior()`. An edge of an outer graph to a withdrawn port stays, and the next start is an error until
-    /// `disconnect()` removes it. When an outer subgraph exports a port of the block again, withdraw that export before
-    /// the removal: it refers to the block.
+    /// Removes a block of this graph and its edges. A block of a nested graph is removed through `interior()`. The
+    /// removal of a block with an exported port is an error and changes nothing: call `unexportInputPort()` or
+    /// `unexportOutputPort()` first. An edge of an outer graph to a withdrawn port stays, and the next start is an error
+    /// until `disconnect()` removes it.
     [[nodiscard]] std::expected<void, RuntimeError> remove(const BlockHandle& block);
 
     /// The edges of this graph, without those of its nested graphs.

@@ -261,7 +261,7 @@ fields. An empty collection keeps its name and reports `instantiated: false`.
 Sample bounds describe instantiated ports only.
 
 Plugin ABI 22 requires a coordinated rebuild of hosts, schedulers and block libraries.
-ABI 19 hosts and plugins lack the declaration lookup interface. ABI 20 hosts and plugins hold a port's sample rate as a float. ABI 21 hosts and plugins lack the exported name in a graph's list of exports. Rebuild all plugins with the same SDK as the host before switching plugin directories.
+ABI 19 hosts and plugins lack the declaration lookup interface. ABI 20 hosts and plugins hold a port's sample rate as a float. ABI 21 hosts and plugins lack the mark of an exported port and the exported name in a graph's list of exports. Rebuild all plugins with the same SDK as the host before switching plugin directories.
 Remove `gr::Drawable` and `gr::Visible` from block definitions. Keep rendering and layout
 in the consumer. Keep type declarations in the block source and application-authored metadata in the instance map.
 Use a clean plugin directory for each SDK. The loader checks the plugin interface and block

@@ -515,6 +515,8 @@ struct EnumTraits<gr::work::Status> {
 
 namespace gr {
 
+class BlockModel;
+
 template<typename TBlock, typename TDecayedBlock = std::remove_cvref_t<TBlock>>
 inline void checkBlockContracts();
 
@@ -569,9 +571,9 @@ struct BlockBase {
     MsgPortOutBuiltin& (*_cbMsgOut)(void*)                                  = nullptr;
 
     // Hook for GraphWrapper to handle subgraph export port messages on any block type
-    using SubgraphExportHandler                  = std::optional<Message> (*)(void* context, Message);
+    using SubgraphExportHandler                  = std::optional<Message> (*)(BlockModel* wrapper, Message);
     SubgraphExportHandler _subgraphExportHandler = nullptr;
-    void*                 _subgraphExportContext = nullptr;
+    BlockModel*           _subgraphExportContext = nullptr; // the wrapper of a graph or of a scheduler. Its ports are the exported ports
 
     std::map<std::string, PropertyCallback> propertyCallbacks;
 
