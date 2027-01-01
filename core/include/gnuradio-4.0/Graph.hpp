@@ -208,13 +208,6 @@ void forEachEdge(const GraphLike auto& root, Fn&& function, Edge::EdgeState filt
 template<typename TSelf, typename TSubGraph = TSelf>
 class GraphWrapper : public BlockWrapper<TSelf> {
 protected:
-    struct PortNameMapper {
-        std::string internalName;
-        std::string exportedName;
-    };
-    std::unordered_multimap<std::string, PortNameMapper> _exportedInputPortsForBlock;
-    std::unordered_multimap<std::string, PortNameMapper> _exportedOutputPortsForBlock;
-
     static std::optional<Message> subgraphExportHandler(void* context, Message message) {
         auto*       wrapper             = static_cast<GraphWrapper*>(context);
         const auto& data                = message.data.value();
@@ -232,19 +225,13 @@ protected:
 
         const auto portDirection = portDirectionString == "input" ? PortDirection::INPUT : PortDirection::OUTPUT;
 
-        if (*exportFlag) {
-            const auto exportedName = data.at("exportedName").value_or(std::string_view{});
-            if (exportedName.data() == nullptr) {
-                message.data = std::unexpected(Error{std::format("Invalid definition for exportName in the kSubgraphExportPort message {}", message)});
-                return message;
-            }
-            if (auto result = wrapper->exportPort(*exportFlag, uniqueBlockName, portDirection, portName, exportedName); !result.has_value()) {
-                message.data = std::unexpected(result.error());
-            }
-        } else {
-            if (auto result = wrapper->exportPort(*exportFlag, uniqueBlockName, portDirection, portName, {}); !result.has_value()) {
-                message.data = std::unexpected(result.error());
-            }
+        const auto exportedName = *exportFlag ? data.at("exportedName").value_or(std::string_view{}) : std::string_view{};
+        if (*exportFlag && exportedName.data() == nullptr) {
+            message.data = std::unexpected(Error{std::format("Invalid definition for exportName in the kSubgraphExportPort message {}", message)});
+            return message;
+        }
+        if (auto result = wrapper->exportPort(*exportFlag, uniqueBlockName, portDirection, portName, exportedName); !result.has_value()) {
+            message.data = std::unexpected(result.error());
         }
 
         message.endpoint = graph::property::kSubgraphExportedPort;
@@ -274,8 +261,9 @@ public:
         if (_composite != nullptr && lifecycle::isActive(this->state())) {
             return std::unexpected(Error(std::format("recipe composite {}: export of port {} in block {} not allowed while running", this->uniqueName(), portName, uniqueBlockName), location));
         }
-        auto [infoIt, infoFound] = findExportedPortInfo(uniqueBlockName, portDirection, portName);
-        if (infoFound == exportFlag) {
+        auto&      exports = graph()->_exportedPorts;
+        const auto entry   = std::ranges::find_if(exports, [&](const auto& exported) { return exported.blockName == uniqueBlockName && exported.direction == portDirection && exported.portName == portName; });
+        if ((entry != exports.end()) == exportFlag) {
             return std::unexpected(Error(std::format("Port {} in block {} export status already as desired {}", portName, uniqueBlockName, exportFlag)));
         }
 
@@ -284,8 +272,7 @@ public:
             return std::unexpected(port.error());
         }
 
-        auto& bookkeepingCollection = portDirection == PortDirection::INPUT ? _exportedInputPortsForBlock : _exportedOutputPortsForBlock;
-        auto& portCollection        = portDirection == PortDirection::INPUT ? this->_dynamicInputPorts : this->_dynamicOutputPorts;
+        auto& portCollection = portDirection == PortDirection::INPUT ? this->_dynamicInputPorts : this->_dynamicOutputPorts;
         if (exportFlag) {
             if (portDirection == PortDirection::INPUT) { // the input would read either this source or the parent graph's
                 const auto feedsPort = [&](const Edge& edge) { return edge.destinationBlock() && edge.destinationBlock()->uniqueName() == uniqueBlockName && edge.destinationBlock()->dynamicInputPort(edge.destinationPortDefinition()).value_or(nullptr) == port.value(); };
@@ -293,20 +280,16 @@ public:
                     return std::unexpected(Error(std::format("input {} of block {} cannot be exported: edge {} ends at it", portName, uniqueBlockName, *feeding), location));
                 }
             }
-            bookkeepingCollection.emplace(uniqueBlockName, PortNameMapper{std::string(portName), std::string(exportedName)});
-            graph()->_exportedPorts.push_back({std::string(uniqueBlockName), portDirection, std::string(portName)});
+            exports.push_back({std::string(uniqueBlockName), portDirection, std::string(portName), std::string(exportedName)});
             auto& createdDynamicPort                                    = portCollection.emplace_back(gr::DynamicPort(port.value()->weakRef()));
             std::get<gr::DynamicPort>(createdDynamicPort).metaInfo.name = exportedName;
         } else {
-            auto exportedPortName = infoIt->second.exportedName;
-            bookkeepingCollection.erase(infoIt);
-            std::erase_if(graph()->_exportedPorts, [&](const auto& entry) { return entry.blockName == uniqueBlockName && entry.direction == portDirection && entry.portName == portName; });
-            auto portIt = std::ranges::find_if(portCollection, [&exportedPortName](const auto& portOrCollection) { return BlockModel::portName(portOrCollection) == exportedPortName; });
-            if (portIt != portCollection.end()) {
-                portCollection.erase(portIt);
-            } else {
+            const auto published = std::ranges::find_if(portCollection, [&port](const auto& own) { return std::get<gr::DynamicPort>(own) == *port.value(); });
+            if (published == portCollection.end()) {
                 return std::unexpected(Error("Port was not exported, while it is registered as such"));
             }
+            exports.erase(entry);
+            portCollection.erase(published);
         }
 
         if (_composite != nullptr) { // the stream paths through a recipe composite follow its exports
@@ -328,32 +311,21 @@ public:
         }
     };
 
-    [[nodiscard]] gr::property_map exportedPortsFor(const auto& collection) {
-        auto fillMetaInformation = [](property_map& dest, auto& bookkeepingCollection) {
-            std::string      previousUniqueName;
-            gr::property_map collectedPortNames;
-            for (const auto& [blockUniqueName, portNameMap] : bookkeepingCollection) {
-                if (previousUniqueName != blockUniqueName && !collectedPortNames.empty()) {
-                    dest[convert_string_domain(previousUniqueName)] = std::move(collectedPortNames);
-                    collectedPortNames.clear();
-                }
-                collectedPortNames[convert_string_domain(portNameMap.internalName)] = gr::property_map{
-                    {"exportedName", portNameMap.exportedName} //
-                };
-                previousUniqueName = blockUniqueName;
+    [[nodiscard]] gr::property_map exportedPortsFor(PortDirection direction) {
+        std::map<std::string, gr::property_map> portsOfBlocks;
+        for (const auto& exported : graph()->_exportedPorts) {
+            if (exported.direction == direction) {
+                portsOfBlocks[exported.blockName][convert_string_domain(exported.portName)] = gr::property_map{{"exportedName", exported.exportedName}};
             }
-            if (!collectedPortNames.empty()) {
-                dest[convert_string_domain(previousUniqueName)] = std::move(collectedPortNames);
-                collectedPortNames.clear();
-            }
-        };
-
+        }
         property_map result;
-        fillMetaInformation(result, collection);
+        for (auto& [blockName, ports] : portsOfBlocks) {
+            result[convert_string_domain(blockName)] = std::move(ports);
+        }
         return result;
     }
-    [[nodiscard]] gr::property_map exportedInputPorts() final { return exportedPortsFor(_exportedInputPortsForBlock); }
-    [[nodiscard]] gr::property_map exportedOutputPorts() final { return exportedPortsFor(_exportedOutputPortsForBlock); }
+    [[nodiscard]] gr::property_map exportedInputPorts() final { return exportedPortsFor(PortDirection::INPUT); }
+    [[nodiscard]] gr::property_map exportedOutputPorts() final { return exportedPortsFor(PortDirection::OUTPUT); }
 
     /// Attaches a recipe's parameters: a call on the composite's settings that names a parameter re-evaluates the
     /// expressions that read it and sets the derived values on the inner blocks. Every binding target must resolve
@@ -418,11 +390,11 @@ private:
             }
         }
         std::vector<DynamicPort*> leaving;
-        for (const auto& [uniqueName, mapper] : _exportedOutputPortsForBlock) {
-            BlockModel* block = blockOf(uniqueName);
-            if (DynamicPort* port = outputOf(block, mapper.internalName); port != nullptr && block->dropTagKeysAtOutput(*port, prefix, true)) {
+        for (const auto& exported : inner->_exportedPorts) {
+            BlockModel* block = exported.direction == PortDirection::OUTPUT ? blockOf(exported.blockName) : nullptr;
+            if (DynamicPort* port = outputOf(block, exported.portName); port != nullptr && block->dropTagKeysAtOutput(*port, prefix, true)) {
                 leaving.push_back(port);
-                _droppingOutputs.push_back(InnerPort{.blockName = uniqueName, .portName = mapper.internalName});
+                _droppingOutputs.push_back(InnerPort{.blockName = exported.blockName, .portName = exported.portName});
             }
         }
         const auto leaves = [&leaving](const Edge& edge) {
@@ -430,8 +402,8 @@ private:
             return port.has_value() && std::ranges::any_of(leaving, [&port](const DynamicPort* exported) { return *exported == **port; });
         };
         std::vector<settings::detail::StreamEntry> entries;
-        for (const auto& [uniqueName, _] : _exportedInputPortsForBlock) {
-            BlockModel* entry = blockOf(uniqueName);
+        for (const auto& exported : inner->_exportedPorts) {
+            BlockModel* entry = exported.direction == PortDirection::INPUT ? blockOf(exported.blockName) : nullptr;
             if (entry == nullptr || std::ranges::any_of(entries, [entry](const settings::detail::StreamEntry& known) { return known.entry == &settings::detail::settingsOf(*entry); })) {
                 continue;
             }
@@ -505,17 +477,6 @@ private:
 
         return portDirection == PortDirection::INPUT ? block.value()->dynamicInputPort(portName) : block.value()->dynamicOutputPort(portName);
     }
-
-    auto findExportedPortInfo(std::string_view uniqueBlockName, PortDirection portDirection, std::string_view portName) const {
-        auto& bookkeepingCollection = portDirection == PortDirection::INPUT ? _exportedInputPortsForBlock : _exportedOutputPortsForBlock;
-        const auto& [from, to]      = bookkeepingCollection.equal_range(std::string(uniqueBlockName));
-        for (auto it = from; it != to; it++) {
-            if (it->second.internalName == portName) {
-                return std::make_pair(it, true);
-            }
-        }
-        return std::make_pair(bookkeepingCollection.end(), false);
-    }
 };
 
 // One thread at a time edits a stopped graph and sets the port keys of its blocks: a port key's check reads the
@@ -529,11 +490,12 @@ struct Graph : Block<Graph> {
 
     gr::PluginLoader* _pluginLoader = nullptr;
 
-    // a block port that the graph's wrapper exports to the parent graph
+    // a block port that the graph's wrapper exports to the parent graph. The wrapper holds one DynamicPort for each entry
     struct ExportedPort {
         std::string   blockName;
         PortDirection direction;
         std::string   portName;
+        std::string   exportedName;
     };
     std::vector<ExportedPort> _exportedPorts;
 
@@ -569,7 +531,7 @@ public:
         : gr::Block<gr::Graph>(std::move(other)),                             //
           _edges(std::move(other._edges)), _blocks(std::move(other._blocks)), //
           _progress(std::move(other._progress)),                              //
-          _pluginLoader(std::exchange(other._pluginLoader, nullptr)), _exportedPorts(std::move(other._exportedPorts)), _settingsLinks(std::move(other._settingsLinks)) {
+          _pluginLoader(std::exchange(other._pluginLoader, nullptr)), _settingsLinks(std::move(other._settingsLinks)) {
         for (const std::unique_ptr<SettingsLink>& link : _settingsLinks) {
             link->graph = this;
         }
@@ -584,6 +546,11 @@ public:
     [[nodiscard]] std::span<std::shared_ptr<BlockModel>>       blocks() noexcept { return _blocks; }
     [[nodiscard]] std::span<const Edge>                        edges() const noexcept { return _edges; }
     [[nodiscard]] std::span<Edge>                              edges() noexcept { return _edges; }
+
+    // whether the wrapper of this graph exports a port of the named block
+    [[nodiscard]] bool exportsPortOf(std::string_view uniqueName) const {
+        return std::ranges::any_of(_exportedPorts, [uniqueName](const ExportedPort& exported) { return exported.blockName == uniqueName; });
+    }
 
     void clear() {
         unlinkAllSettings();

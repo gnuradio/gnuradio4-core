@@ -384,7 +384,7 @@ protected:
         std::ranges::copy(_outerProgress, std::back_inserter(_exportedProgress));
         _exportedBlocks.clear();
         graph::forEachBlock<block::Category::TransparentBlockGroup>(*_graph, [this](auto& block) {
-            if (std::ranges::any_of(_graph->_exportedPorts, [&block](const auto& entry) { return entry.blockName == block->uniqueName(); })) {
+            if (_graph->exportsPortOf(block->uniqueName())) {
                 _exportedBlocks.push_back(block.get());
             }
         });
