@@ -57,7 +57,7 @@ std::expected<std::pair<std::shared_ptr<BlockModel>, std::shared_ptr<BlockModel>
     if (found == _blocks.end()) {
         return std::unexpected(Error(std::format("Block {} was not found in {}", uniqueName, this->unique_name)));
     }
-    if (std::ranges::any_of(_exportedPorts, [&uniqueName](const ExportedPort& exported) { return exported.blockName == uniqueName; })) {
+    if (exportsPortOf(uniqueName)) {
         return std::unexpected(Error(std::format("Block {} in {} exports a port and cannot be replaced", uniqueName, this->unique_name)));
     }
     const std::shared_ptr<BlockModel> replaced = *found;

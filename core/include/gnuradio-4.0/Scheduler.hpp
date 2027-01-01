@@ -384,7 +384,7 @@ protected:
         std::ranges::copy(_outerProgress, std::back_inserter(_exportedProgress));
         _exportedBlocks.clear();
         graph::forEachBlock<block::Category::TransparentBlockGroup>(*_graph, [this](auto& block) {
-            if (std::ranges::any_of(_graph->_exportedPorts, [&block](const auto& entry) { return entry.blockName == block->uniqueName(); })) {
+            if (_graph->exportsPortOf(block->uniqueName())) {
                 _exportedBlocks.push_back(block.get());
             }
         });
@@ -1039,6 +1039,9 @@ private:
             if (!block || !std::ranges::contains(_graph->blocks(), block)) {
                 return std::unexpected(Error("native edit invalidated branch ownership"));
             }
+            if (_graph->exportsPortOf(block->uniqueName())) {
+                return std::unexpected(Error("branch has an exported port"));
+            }
             blocks.push_back(std::move(block));
         }
         for (const auto& edge : _graph->edges()) {
@@ -1161,6 +1164,12 @@ public:
     [[nodiscard]] std::expected<meta::indirect<Graph>, Error> exchange(meta::indirect<Graph>&& newGraph, const profiling::Options& option = {}) {
         using enum lifecycle::State;
         const auto oldState = this->state();
+
+        // the wrapper of this scheduler refers to the ports that it exports, inside the graph's blocks. The check reads the
+        // wrapper and not the graph, which another thread can be exchanging
+        if (BlockModel* wrapper = this->_subgraphExportContext; wrapper != nullptr && !(wrapper->dynamicInputPorts().empty() && wrapper->dynamicOutputPorts().empty())) {
+            return std::unexpected(Error(std::format("exchange(): the graph of the scheduler '{}' exports ports; withdraw the exports first", this->unique_name)));
+        }
 
         if (isOnOwnWorkerThread()) {
             // a message handler on a worker of this scheduler cannot wait for the job count to reach zero. Its own count

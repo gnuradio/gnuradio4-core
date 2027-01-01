@@ -1426,6 +1426,19 @@ const boost::ut::suite<"edits by message"> messageEditTests = [] {
         const gr::Message exported = session.ask(gr::graph::property::kSubgraphExportPort, {{"uniqueBlockName", interiorName.front()}, {"portDirection", std::string("output")}, {"portName", std::string("out")}, {"exportFlag", std::string("yes")}}, gr::message::Command::Set, subgraphName);
         expect(!exported.data.has_value()) << "an exportFlag that is not a bool is accepted";
 
+        // a block whose port is exported is deleted once the export is withdrawn, and what is left runs
+        const gr::property_map removal{{"uniqueName", interiorName.front()}, {"_targetGraph", subgraphName}};
+        std::ignore = session.refuse(kRemoveBlock, kBlockRemoved, removal);
+        expect(qa_edit::blockModel(inner, interiorName.front()) != nullptr && subgraph->dynamicOutputPort("out").has_value()) << "the refused removal changed the subgraph";
+        const gr::Message withdrawn = session.ask(gr::graph::property::kSubgraphExportPort, {{"uniqueBlockName", interiorName.front()}, {"portDirection", std::string("output")}, {"portName", std::string("out")}, {"exportFlag", false}}, gr::message::Command::Set, subgraphName);
+        expect(withdrawn.data.has_value()) << "the export is not withdrawn";
+        std::ignore = session.accept(kRemoveBlock, kBlockRemoved, removal);
+        expect(qa_edit::blockModel(inner, interiorName.front()) == nullptr) << "the removed block is in the subgraph";
+        expect(qa_edit::receivesMore(innerSink)) << "the rest of the subgraph does not run";
+        session.stop();
+        session.run();
+        expect(qa_edit::receivesMore(innerSink)) << "the subgraph does not run again";
+
         session.stop();
         session.expectOneReplyEach();
     };

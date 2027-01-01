@@ -1979,6 +1979,8 @@ const boost::ut::suite<"graph editing and listing"> graphEditingTests = [] {
         auto scale = inner->emplace("qa::Scale", "scale");
         expect(fatal(scale.has_value()));
         expect(inner->exportOutputPort(*scale, "out").has_value());
+        expect(!inner->remove(*scale).has_value()) << "a block with an exported port is removed";
+        expect(inner->unexportOutputPort(*scale, "out").has_value());
         expect(inner->remove(*scale).has_value());
         expect(subgraph->outputPortNames().empty());
 
